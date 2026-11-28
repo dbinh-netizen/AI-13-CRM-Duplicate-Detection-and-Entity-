@@ -42,12 +42,37 @@ def test_missing_legal_name_has_no_name_evidence(
 
 
 def test_valid_matching_names_have_name_evidence():
-    """Tên hợp lệ giống nhau vẫn được tính tương đồng."""
+    """Tên hợp lệ giống nhau có bằng chứng exact matching."""
 
     left = make_record("TEST-A", "CONG TY ABC")
     right = make_record("TEST-B", "CONG TY ABC")
 
     result = compare_pair(left, right)
+
+    assert result is not None
+    assert result["similarity_score"] == 95.0
+
+    assert any(
+        "Trùng khớp Tên chuẩn hóa" in reason
+        for reason in result["reasons"]
+    )
+
+    assert not any(
+        "Tương đồng Tên" in reason
+        for reason in result["reasons"]
+    )
+
+
+def test_valid_matching_names_have_fuzzy_evidence():
+    """Tên hợp lệ có bằng chứng tương đồng khi bật fuzzy."""
+
+    left = make_record("TEST-A", "CONG TY ABC")
+    right = make_record("TEST-B", "CONG TY ABC")
+
+    result = compare_pair(left, right, enable_fuzzy=True)
+
+    assert result is not None
+    assert result["similarity_score"] == 95.0
 
     assert any(
         "Tương đồng Tên" in reason
