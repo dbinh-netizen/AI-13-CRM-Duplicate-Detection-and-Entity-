@@ -1,0 +1,87 @@
+
+name: W05 Integration & Test CI
+
+on:
+  push:
+    branches: ["main", "develop", "feat/**", "chore/**"]
+  pull_request:
+    branches: ["main", "develop"]
+
+jobs:
+  verify-integration:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: crm_user
+          POSTGRES_PASSWORD: crm_password_test
+          POSTGRES_DB: songnhat_crm_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U crm_user -d songnhat_crm_db"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip check
+
+      - name: Verify test dependencies
+        run: |
+          python -m pip show fastapi starlette httpx pytest sqlalchemy psycopg2-binary
+          python -c "from fastapi.testclient import TestClient; print('TestClient import OK')"
+
+      - name: Verify PostgreSQL connection
+        env:
+          DATABASE_URL: postgresql+psycopg2://crm_user:crm_password_test@localhost:5432/songnhat_crm_db
+        run: |
+          python -c "from backend.database import engine; c = engine.connect(); print(c.exec_driver_sql('SELECT version()').scalar()); c.close()"
+
+      - name: Verify PostgreSQL migrations
+        env:
+          DATABASE_URL: postgresql+psycopg2://crm_user:crm_password_test@localhost:5432/songnhat_crm_db
+        run: |
+          python -m alembic upgrade head
+          python -m alembic current
+          python -m alembic heads
+
+      - name: Verify PostgreSQL triggers
+        env:
+          APP_ENV: integration
+          DATABASE_URL: postgresql+psycopg2://crm_user:crm_password_test@localhost:5432/songnhat_crm_db
+          SECRET_KEY: ci_test_secret_key_only
+          ALGORITHM: HS256
+          ACCESS_TOKEN_EXPIRE_MINUTES: 480
+          POSTGRES_TRIGGER_TEST: "1"
+        run: |
+          python -m scripts.verify_postgresql_triggers
+
+      - name: Run regression test suite
+        env:
+          APP_ENV: integration
+          DATABASE_URL: sqlite:///${{ runner.temp }}/ai13_ci_test.db
+          SECRET_KEY: ci_test_secret_key_only
+          ALGORITHM: HS256
+          ACCESS_TOKEN_EXPIRE_MINUTES: 480
+          MAX_ROWS_PER_FILE: 5000
+          CANDIDATE_CEILING: 200000
+          SUSPECTED_THRESHOLD: 65.0
+          HIGH_CONFIDENCE_THRESHOLD: 85.0
+          FRESHNESS_THRESHOLD_BUSINESS_DAYS: 2
+        run: |
+          python -m pytest -v

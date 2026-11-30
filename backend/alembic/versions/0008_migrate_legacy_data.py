@@ -86,7 +86,7 @@ def upgrade() -> None:
             conn.execute(
                 text(
                     "INSERT INTO source_systems (id, source_code, source_name, system_type, entity_type, is_active, created_at, updated_at) "
-                    "VALUES (:id, :code, :name, :stype, :pool, 1, :now, :now)"
+                    "VALUES (:id, :code, :name, :stype, :pool, TRUE, :now, :now)"
                 ),
                 {"id": sys_id, "code": code, "name": name, "stype": stype, "pool": pool, "now": now_iso},
             )
@@ -144,7 +144,7 @@ def upgrade() -> None:
                     "INSERT INTO matching_runs ("
                     "id, run_code, entity_pool, status, policy_id, total_candidates, ceiling_breached, "
                     "started_at, completed_at, executed_by, notes, created_at"
-                    ") VALUES (:id, :code, :pool, 'RUNNING', :pol_id, 0, 0, :now, NULL, NULL, :notes, :now)"
+                    ") VALUES (:id, :code, :pool, 'RUNNING', :pol_id, 0, FALSE, :now, NULL, NULL, :notes, :now)"
                 ),
                 {"id": run_id, "code": run_code, "pool": pool, "pol_id": BASELINE_POLICY_ID, "now": now_iso, "notes": notes},
             )
@@ -164,7 +164,7 @@ def upgrade() -> None:
             conn.execute(
                 text(
                     "INSERT INTO run_sources (id, matching_run_id, import_batch_id, source_system_id, snapshot_cutoff, is_complete, created_at) "
-                    "VALUES (:id, :mid, :bid, :sid, :now, 1, :now)"
+                    "VALUES (:id, :mid, :bid, :sid, :now, TRUE, :now)"
                 ),
                 {"id": str(uuid.uuid4()), "mid": m_run_id, "bid": b_id, "sid": s_id, "now": now_iso},
             )
@@ -172,12 +172,7 @@ def upgrade() -> None:
     # -------------------------------------------------------------
     # 5. MIGRATE LEGACY SOURCE RECORDS
     # -------------------------------------------------------------
-    has_legacy_sources = False
-    try:
-        conn.execute(text("SELECT 1 FROM legacy_source_records LIMIT 1"))
-        has_legacy_sources = True
-    except Exception:
-        has_legacy_sources = False
+    has_legacy_sources = sa.inspect(conn).has_table("legacy_source_records")
 
     legacy_records = []
     if has_legacy_sources:
@@ -361,7 +356,7 @@ def upgrade() -> None:
             text(
                 "INSERT INTO source_record_versions ("
                 "id, source_record_id, version_number, import_batch_id, row_anchor_hash, raw_payload, checksum, effective_from, is_current, created_at"
-                ") VALUES (:id, :srid, 1, :bid, :anchor, :payload, :chk, :now, 1, :now)"
+                ") VALUES (:id, :srid, 1, :bid, :anchor, :payload, :chk, :now, TRUE, :now)"
             ),
             {
                 "id": srv_id,
@@ -416,12 +411,7 @@ def upgrade() -> None:
     # -------------------------------------------------------------
     # 6. MIGRATE LEGACY CANDIDATE PAIRS
     # -------------------------------------------------------------
-    has_legacy_pairs = False
-    try:
-        conn.execute(text("SELECT 1 FROM legacy_candidate_pairs LIMIT 1"))
-        has_legacy_pairs = True
-    except Exception:
-        has_legacy_pairs = False
+    has_legacy_pairs = sa.inspect(conn).has_table("legacy_candidate_pairs")
 
     legacy_pairs = []
     if has_legacy_pairs:
@@ -479,7 +469,7 @@ def upgrade() -> None:
                 "total_score, decision_tier, proposed_category, legacy_pair_id, legacy_reasons_raw, "
                 "is_migrated_legacy, created_at"
                 ") VALUES ("
-                ":id, :mid, :lid, :rid, :pool, :score, :tier, 'MERGE_CANDIDATE', :lpid, :reasons, 1, :now"
+                ":id, :mid, :lid, :rid, :pool, :score, :tier, 'MERGE_CANDIDATE', :lpid, :reasons, TRUE, :now"
                 ")"
             ),
             {
@@ -503,7 +493,7 @@ def upgrade() -> None:
                 "id, candidate_pair_id, rule_name, field_name, similarity_score, "
                 "evidence_direction, evidence_weight, is_legacy_evidence, provenance, created_at"
                 ") VALUES ("
-                ":id, :cpid, 'LEGACY_HEURISTIC', 'legacy_reasons', NULL, NULL, NULL, 1, 'LEGACY_MIGRATION', :now"
+                ":id, :cpid, 'LEGACY_HEURISTIC', 'legacy_reasons', NULL, NULL, NULL, TRUE, 'LEGACY_MIGRATION', :now"
                 ")"
             ),
             {"id": str(uuid.uuid4()), "cpid": cand_pair_id, "now": now_iso},
@@ -529,12 +519,7 @@ def upgrade() -> None:
     # -------------------------------------------------------------
     # 8. MIGRATE LEGACY AUDIT LOGS
     # -------------------------------------------------------------
-    has_legacy_audit = False
-    try:
-        conn.execute(text("SELECT 1 FROM legacy_audit_logs LIMIT 1"))
-        has_legacy_audit = True
-    except Exception:
-        has_legacy_audit = False
+    has_legacy_audit = sa.inspect(conn).has_table("legacy_audit_logs")
 
     if has_legacy_audit:
         legacy_audits = conn.execute(
@@ -562,7 +547,7 @@ def upgrade() -> None:
                     "hash_generated_at_migration, created_at"
                     ") VALUES ("
                     ":id, 'LEGACY_AUDIT', NULL, :actor, 'CANDIDATE_PAIR', :target, :action, :payload, "
-                    "NULL, :hash, 1, 1, :created"
+                    "NULL, :hash, TRUE, TRUE, :created"
                     ")"
                 ),
                 {
@@ -584,7 +569,7 @@ def upgrade() -> None:
         "SELECT cp.id FROM candidate_pairs cp "
         "LEFT JOIN source_records sl ON cp.left_source_record_id = sl.id "
         "LEFT JOIN source_records sr ON cp.right_source_record_id = sr.id "
-        "WHERE cp.is_migrated_legacy = 1 AND (sl.id IS NULL OR sr.id IS NULL)"
+        "WHERE cp.is_migrated_legacy = TRUE AND (sl.id IS NULL OR sr.id IS NULL)"
     )
     mismatches = conn.execute(mismatch_query).fetchall()
     if mismatches:
@@ -595,7 +580,7 @@ def upgrade() -> None:
         "SELECT cp.id FROM candidate_pairs cp "
         "JOIN source_records sl ON cp.left_source_record_id = sl.id "
         "JOIN source_records sr ON cp.right_source_record_id = sr.id "
-        "WHERE cp.is_migrated_legacy = 1 AND (cp.entity_type != sl.entity_type OR cp.entity_type != sr.entity_type)"
+        "WHERE cp.is_migrated_legacy = TRUE AND (cp.entity_type != sl.entity_type OR cp.entity_type != sr.entity_type)"
     )
     pool_mismatches = conn.execute(pool_mismatch_query).fetchall()
     if pool_mismatches:
