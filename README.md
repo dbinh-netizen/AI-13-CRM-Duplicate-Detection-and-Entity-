@@ -122,7 +122,19 @@ pytest -v
 
 ---
 
-## 4. Quy tắc Nghiệp vụ Bắt buộc (Business Invariants)
+## 4. W04 — Exact Matching Interface
+
+- Contract đầu vào: danh sách normalized records; hàm công khai `generate_exact_candidate_pairs(records)` cũng nhận raw records và tự chuẩn hóa.
+- Contract đầu ra: `{total_records, total_candidates, candidates}`; mỗi candidate gồm `left_source_key`, `right_source_key`, `entity_pool`, `similarity_score`, `proposed_category`, `reasons`, `conflicts`, `review_state`.
+- Exact matching: `GET /api/candidates/exact`.
+- Fuzzy matching: mặc định tắt; `enable_fuzzy=False` trong `compare_pair`.
+- Integration fixture: xem `test_exact_candidate_pair_fixture` trong `tests/test_matching_pipeline.py`.
+
+> Người phụ trách `main.py` và `database.py` kiểm tra lại các lệnh trên trên một máy sạch rồi cập nhật nếu khác.
+
+---
+
+## 5. Quy tắc Nghiệp vụ Bắt buộc (Business Invariants)
 
 1. **Phân lập Entity Pool:**
    - Account: So sánh trong nội bộ nguồn và giữa CRM_A với CRM_B.
@@ -137,3 +149,43 @@ pytest -v
    - Truy vết xuất xứ qua `import_batches`, `source_record_versions`, và `audit_events`.
 4. **Không Cắt ngọn mờ ám (No Silent Truncation):**
    - Tối đa 200.000 candidate pairs mỗi full run; vượt ngưỡng kích hoạt cờ `ceiling_breached = TRUE`.
+
+---
+
+## 6. Phân công theo vai trò (10 thành viên)
+
+Danh sách việc **thay đổi mỗi tuần** nên nằm trên Jira, không ghi vào README. Bảng dưới chỉ ghi vị trí và thư mục phụ trách, ít thay đổi. Người phụ trách điền tên GitHub vào cột cuối.
+
+| Vị trí (tag Jira) | Việc chính | Thư mục / file | Người phụ trách |
+|---|---|---|---|
+| PM | Chia thẻ KAN mỗi tuần, theo dõi tiến độ, giữ `main` ổn định | Jira, `README.md`, `CONTRIBUTING.md` | `@...` |
+| BA | Phân tích nghiệp vụ, bảng đối chiếu yêu cầu RFP | `docs/business_requirements/` | `@...` |
+| DB | Thiết kế ERD và bảng dữ liệu | `backend/models.py`, `backend/database.py`, `docs/database_erd/` | `@...` |
+| DATA | Đọc CSV, kiểm tra dữ liệu, chuẩn hóa tiếng Việt | `backend/services/intake.py`, `normalizer.py`, `data/sample_csv/` | `@...` |
+| AI | Khớp chính xác và khớp mờ, chấm điểm, tạo cặp ứng viên | `backend/services/matcher.py` | `@...` |
+| BE (2 người) | API, duyệt hai cấp, xuất crosswalk, phân quyền | `backend/api/`, `schemas.py`, `services/resolver.py`, `exporter.py`, `security.py` | `@...`, `@...` |
+| FE - Dashboard | Giao diện tổng quan, danh sách, nhập CSV | `frontend/index.html` | `@...` |
+| FE - Review | Giao diện đối chiếu và duyệt cặp nghi trùng | `frontend/duplicate_review.html` | `@...` |
+| QA | Kế hoạch kiểm thử, test tự động, bộ đáp án | `tests/`, `docs/test_plans/`, `data/sample_csv/ground_truth_pairs.csv` | `@...` |
+
+### Làm việc hằng tuần với Jira
+1. Đầu tuần, PM tạo thẻ mới tên `[Wxx][ROLE] Việc cần làm`, mô tả theo mẫu trong `CONTRIBUTING.md` (có ghi rõ file/thư mục làm việc).
+2. Thành viên xem thẻ của vai trò mình trên bảng Jira, tạo nhánh `feature/KAN-xx-ten-ngan` từ `main`, làm xong mở Pull Request.
+3. Thiết kế giao diện mẫu (KAN-8) nằm ở `docs/ui_designs/crm_dashboard_prototype.html`.
+
+---
+
+## 7. Quy tắc làm việc chung
+
+- Không push thẳng lên `main`. Mỗi task Jira một nhánh `feature/KAN-xx-ten-ngan`, mở Pull Request, **người khác duyệt** rồi mới merge.
+- Thẻ Jira: mở PR thì chuyển **In Review**, merge xong mới chuyển **Done**.
+- Chi tiết xem `CONTRIBUTING.md`.
+- Repo **public**: chỉ dùng dữ liệu mẫu do nhóm tự tạo (tên, SĐT, mã số thuế đều giả). Không commit `.env`, `venv/`, `__pycache__/`, `data/*.db`.
+
+---
+
+## 8. Dữ liệu mẫu và đáp án
+
+- `data/sample_csv/ground_truth_pairs.csv` ghi đáp án các cặp đã gán nhãn để đo precision và recall. Cột: `pair_id,record_a,record_b,label,note`.
+- `label` nhận một trong bốn giá trị: `duplicate` (cùng thực thể), `related` (liên quan nhưng khác nhau), `distinct` (khác nhau), `insufficient` (chưa đủ bằng chứng).
+- Phân quyền và quy tắc không tự duyệt: `backend/security.py`.
