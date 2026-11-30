@@ -1,9 +1,19 @@
 import os
-import hashlib
+import json
 from backend.database import engine, SessionLocal
 from backend.models import Base, SourceRecord, BatchRowResult
 from backend.services.intake_processor import run_intake_pipeline
 from backend.services.storage_adapter import StorageAdapter
+
+
+def _load_external_manifest(csv_filepath: str):
+    """Đọc file manifest độc lập đi kèm CSV (ví dụ foo.csv -> foo.manifest.json) nếu có."""
+    base, _ = os.path.splitext(csv_filepath)
+    manifest_path = f"{base}.manifest.json"
+    if not os.path.exists(manifest_path):
+        return None
+    with open(manifest_path, "r", encoding="utf-8") as mf:
+        return json.load(mf)
 
 
 def run_full_ingestion():
@@ -28,14 +38,8 @@ def run_full_ingestion():
         with open(filepath, "rb") as f:
             data_bytes = f.read()
 
-        # Tạo manifest chuẩn từ file nguồn trước khi nạp
-        lines = [ln for ln in data_bytes.decode("utf-8-sig").splitlines() if ln.strip()]
-        expected_rows = max(len(lines) - 1, 0)
-        manifest = {
-            "expected_row_count": expected_rows,
-            "expected_checksum": hashlib.sha256(data_bytes).hexdigest(),
-            "is_complete": True,
-        }
+        # Chỉ nhận manifest độc lập từ bên ngoài, không tự tạo từ chính file CSV tiếp nhận
+        manifest = _load_external_manifest(filepath)
 
         res = run_intake_pipeline(
             file_bytes=data_bytes,
@@ -45,7 +49,7 @@ def run_full_ingestion():
             processed_hashes=processed_hashes,
         )
         processed_hashes.add(res["file_hash"])
-        db_stats = adapter.save_pipeline_result(res, manifest=manifest)
+        db_stats = adapter.save_pipeline_result(res, manifest=manifest, require_manifest=False)
 
         print(
             f"[{os.path.basename(filepath)}] Trạng thái: {db_stats['status']} | "

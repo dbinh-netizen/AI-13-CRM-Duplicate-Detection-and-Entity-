@@ -99,17 +99,14 @@ class StorageAdapter:
         stats: dict,
         file_hash: str,
         manifest: Optional[dict] = None,
+        require_manifest: bool = False,
     ) -> dict:
         """
         Kiểm tra tính đầy đủ của Batch Manifest và Snapshot trước khi commit vào DB.
-        Phát hiện các lỗi:
-        - INCOMPLETE_BATCH: Số dòng thực tế nhận được nhỏ hơn số dòng khai báo trong manifest.
-        - CHECKSUM_MISMATCH: Mã băm file không khớp với manifest.
-        - INCOMPLETE_SNAPSHOT: Snapshot bị đánh dấu chưa hoàn tất (is_complete=False).
-        - ROW_RECONCILIATION_MISMATCH: Tổng accepted + quarantined + rejected != total_received.
+        Xác thực chặt chẽ kiểu dữ liệu của is_complete và expected_row_count.
         """
-        manifest = manifest or {}
         errors = []
+        manifest_provided = manifest is not None
 
         total_received = stats.get("total_received", 0)
         valid_count = stats.get("valid_count", 0)
@@ -122,26 +119,72 @@ class StorageAdapter:
                 f"accepted({valid_count}) + quarantined({quarantine_count}) + rejected({rejected_count})"
             )
 
+        if not manifest_provided:
+            if require_manifest:
+                errors.append("MISSING_MANIFEST: External batch manifest is required")
+            return {
+                "is_valid": len(errors) == 0,
+                "manifest_provided": False,
+                "is_complete_snapshot": False if require_manifest else None,
+                "snapshot_cutoff": datetime.now(timezone.utc).isoformat(),
+                "expected_row_count": None,
+                "actual_row_count": total_received,
+                "file_checksum": file_hash,
+                "errors": errors,
+            }
+
+        if not isinstance(manifest, dict):
+            errors.append("INVALID_MANIFEST_FORMAT: manifest must be a JSON object")
+            return {
+                "is_valid": False,
+                "manifest_provided": True,
+                "is_complete_snapshot": False,
+                "snapshot_cutoff": datetime.now(timezone.utc).isoformat(),
+                "expected_row_count": None,
+                "actual_row_count": total_received,
+                "file_checksum": file_hash,
+                "errors": errors,
+            }
+
+        # Validate is_complete phải là boolean
+        is_complete = manifest.get("is_complete")
+        if not isinstance(is_complete, bool):
+            errors.append(
+                f"INVALID_MANIFEST_TYPE: is_complete must be boolean, got {type(is_complete).__name__}"
+            )
+        elif is_complete is False:
+            errors.append("INCOMPLETE_SNAPSHOT: Snapshot marked as incomplete (is_complete=False)")
+
+        # Validate expected_row_count phải là số nguyên không âm (loại trừ bool vì bool là subclass của int trong Python)
         expected_rows = manifest.get("expected_row_count")
-        if expected_rows is not None and total_received != int(expected_rows):
+        if isinstance(expected_rows, bool) or not isinstance(expected_rows, int) or expected_rows < 0:
+            errors.append(
+                f"INVALID_MANIFEST_TYPE: expected_row_count must be non-negative int, got {expected_rows!r}"
+            )
+        elif total_received != expected_rows:
             errors.append(
                 f"INCOMPLETE_BATCH: expected_row_count={expected_rows}, actual_received={total_received}"
             )
 
+        # Validate expected_checksum nếu có khai báo trong manifest
         expected_checksum = manifest.get("expected_checksum")
-        if expected_checksum and expected_checksum.strip().lower() != file_hash.lower():
-            errors.append(
-                f"CHECKSUM_MISMATCH: expected={expected_checksum}, actual={file_hash}"
-            )
+        if expected_checksum is not None:
+            if not isinstance(expected_checksum, str) or not expected_checksum.strip():
+                errors.append("INVALID_MANIFEST_TYPE: expected_checksum must be a non-empty string")
+            elif expected_checksum.strip().lower() != file_hash.lower():
+                errors.append(
+                    f"CHECKSUM_MISMATCH: expected={expected_checksum}, actual={file_hash}"
+                )
 
-        if manifest.get("is_complete") is False:
-            errors.append("INCOMPLETE_SNAPSHOT: Snapshot marked as incomplete (is_complete=False)")
-
+        valid_expected_rows = (
+            expected_rows if isinstance(expected_rows, int) and not isinstance(expected_rows, bool) else None
+        )
         return {
             "is_valid": len(errors) == 0,
-            "is_complete_snapshot": len(errors) == 0,
+            "manifest_provided": True,
+            "is_complete_snapshot": len(errors) == 0 and is_complete is True,
             "snapshot_cutoff": manifest.get("snapshot_cutoff") or datetime.now(timezone.utc).isoformat(),
-            "expected_row_count": expected_rows if expected_rows is not None else total_received,
+            "expected_row_count": valid_expected_rows,
             "actual_row_count": total_received,
             "file_checksum": file_hash,
             "errors": errors,
@@ -151,10 +194,12 @@ class StorageAdapter:
         self,
         pipeline_result: dict,
         manifest: Optional[dict] = None,
+        require_manifest: bool = False,
     ) -> dict:
         """
-        Lưu kết quả từ run_intake_pipeline() vào DB, kiểm soát Batch Manifest / Snapshot
-        và trả về gói thống nhất cho FastAPI.
+        Lưu kết quả từ run_intake_pipeline() vào DB theo cơ chế Append-Only Versioning:
+- Bảo toàn raw record_payload gốc trên SourceRecord (tôn trọng Immutability Trigger 0010).
+- Ghi nhận phiên bản cập nhật mới vào SourceRecordVersion khi trùng source_key.
         """
         entity_pool = pipeline_result.get("dataset_type", "ACCOUNT")
         filename = pipeline_result.get("filename", "unknown.csv")
@@ -166,8 +211,14 @@ class StorageAdapter:
         valid_records = pipeline_result.get("valid_records", [])
         normalized_records = pipeline_result.get("normalized_records", [])
         quarantine_records = pipeline_result.get("quarantine_records", [])
+        rejected_records = pipeline_result.get("rejected_records", [])
 
-        manifest_check = self.validate_batch_manifest(stats, file_hash, manifest)
+        manifest_check = self.validate_batch_manifest(
+            stats=stats,
+            file_hash=file_hash,
+            manifest=manifest,
+            require_manifest=require_manifest,
+        )
 
         if pipeline_result.get("status") == "SKIPPED_IDEMPOTENT":
             logger.info("[INTAKE] Bỏ qua file trùng lặp trong cùng phiên: %s", filename)
@@ -222,30 +273,61 @@ class StorageAdapter:
                     manifest_report=manifest_check,
                 )
 
-            # Nếu batch/snapshot không đầy đủ -> ghi nhận batch FAILED để audit và chặn ghi vào source_records
+            # Nếu batch/snapshot không hợp lệ -> ghi nhận FAILED batch + BatchRowResult REJECTED tương ứng
             if not manifest_check["is_valid"]:
                 error_summary = "; ".join(manifest_check["errors"])
                 logger.error("[INCOMPLETE_BATCH] Từ chối nạp batch '%s': %s", batch_code, error_summary)
+                rejected_total = stats.get("total_received", 0)
 
                 if not existing_batch:
-                    failed_batch = ImportBatch(
+                    target_batch = ImportBatch(
                         batch_code=batch_code,
                         source_system_id=primary_sys.id,
                         batch_type="CSV_INGESTION",
                         file_name=filename,
                         file_checksum=file_hash,
                         file_size_bytes=file_size,
-                        total_rows_received=stats.get("total_received", 0),
+                        total_rows_received=rejected_total,
                         total_rows_valid=0,
                         total_rows_quarantined=0,
-                        total_rows_rejected=stats.get("total_received", 0),
+                        total_rows_rejected=rejected_total,
                         status="FAILED",
                         notes=error_summary,
                     )
-                    self.db.add(failed_batch)
+                    self.db.add(target_batch)
                 else:
-                    existing_batch.status = "FAILED"
-                    existing_batch.notes = error_summary
+                    target_batch = existing_batch
+                    target_batch.status = "FAILED"
+                    target_batch.total_rows_received = rejected_total
+                    target_batch.total_rows_valid = 0
+                    target_batch.total_rows_quarantined = 0
+                    target_batch.total_rows_rejected = rejected_total
+                    target_batch.notes = error_summary
+                    self.db.query(BatchRowResult).filter(
+                        BatchRowResult.import_batch_id == target_batch.id
+                    ).delete(synchronize_session=False)
+                self.db.flush()
+
+                all_incoming = valid_records + quarantine_records + rejected_records
+                used_rej_rows = set()
+                for idx, item in enumerate(all_incoming, start=2):
+                    r_num = _extract_row_number(item.get("row_anchor", ""), idx)
+                    while r_num in used_rej_rows:
+                        r_num += 1
+                    used_rej_rows.add(r_num)
+                    raw_item = item.get("raw_payload", {})
+                    self.db.add(
+                        BatchRowResult(
+                            import_batch_id=target_batch.id,
+                            row_number=r_num,
+                            source_key=item.get("stable_key"),
+                            row_status="REJECTED",
+                            quarantine_reason=error_summary,
+                            raw_row_hash=_sha256_json(raw_item),
+                            raw_row_data=raw_item,
+                            source_record_id=None,
+                        )
+                    )
 
                 self.db.commit()
                 return self._build_handoff_payload(
@@ -261,7 +343,7 @@ class StorageAdapter:
                         "inserted": 0,
                         "updated": 0,
                         "quarantined": 0,
-                        "rejected": stats.get("total_received", 0),
+                        "rejected": rejected_total,
                         "skipped": False,
                     },
                     manifest_report=manifest_check,
@@ -275,6 +357,9 @@ class StorageAdapter:
                 batch.total_rows_rejected = rejected
                 batch.status = "VALIDATING"
                 batch.notes = json.dumps(manifest_check, ensure_ascii=False)
+                self.db.query(BatchRowResult).filter(
+                    BatchRowResult.import_batch_id == batch.id
+                ).delete(synchronize_session=False)
             else:
                 batch = ImportBatch(
                     batch_code=batch_code,
@@ -333,11 +418,10 @@ class StorageAdapter:
                 )
 
                 if existing:
-                    existing.import_batch_id = batch.id
-                    existing.entity_subtype = entity_subtype
-                    existing.status = "ACTIVE"
-                    existing.record_payload = payload_to_store
+                    # KHÔNG ghi đè SourceRecord.record_payload để tuân thủ Immutability Trigger (Migration 0010).
+                    # Chỉ tạo SourceRecordVersion mới (Append-Only Versioning) để bảo toàn lịch sử & provenance.
                     db_record = existing
+                    now_utc = datetime.now(timezone.utc)
 
                     current_ver = (
                         self.db.query(SourceRecordVersion)
@@ -347,22 +431,27 @@ class StorageAdapter:
                         )
                         .first()
                     )
-                    next_ver_num = (current_ver.version_number + 1) if current_ver else 1
-                    if current_ver:
-                        current_ver.is_current = False
+                    next_ver_num = (current_ver.version_number + 1) if current_ver else 2
 
-                    self.db.add(
-                        SourceRecordVersion(
-                            source_record_id=db_record.id,
-                            version_number=next_ver_num,
-                            import_batch_id=batch.id,
-                            row_anchor_hash=anchor_hash,
-                            raw_payload=raw,
-                            checksum=row_checksum,
-                            is_current=True,
+                    if not current_ver or current_ver.checksum != row_checksum:
+                        if current_ver:
+                            current_ver.is_current = False
+                            if current_ver.effective_from and now_utc > current_ver.effective_from:
+                                current_ver.effective_to = now_utc
+
+                        self.db.add(
+                            SourceRecordVersion(
+                                source_record_id=db_record.id,
+                                version_number=next_ver_num,
+                                import_batch_id=batch.id,
+                                row_anchor_hash=anchor_hash,
+                                raw_payload=payload_to_store,
+                                checksum=row_checksum,
+                                effective_from=now_utc,
+                                is_current=True,
+                            )
                         )
-                    )
-                    updated += 1
+                        updated += 1
                 else:
                     db_record = SourceRecord(
                         source_system_id=row_sys.id,
@@ -382,7 +471,7 @@ class StorageAdapter:
                             version_number=1,
                             import_batch_id=batch.id,
                             row_anchor_hash=anchor_hash,
-                            raw_payload=raw,
+                            raw_payload=payload_to_store,
                             checksum=row_checksum,
                             is_current=True,
                         )
@@ -439,6 +528,27 @@ class StorageAdapter:
                     )
                 )
                 quarantined += 1
+
+            for rej in rejected_records:
+                raw_rej = rej.get("raw_payload", {})
+                r_num = _extract_row_number(rej.get("row_anchor", ""), row_seq)
+                while r_num in used_row_numbers:
+                    r_num += 1
+                used_row_numbers.add(r_num)
+                row_seq = r_num + 1
+
+                self.db.add(
+                    BatchRowResult(
+                        import_batch_id=batch.id,
+                        row_number=r_num,
+                        source_key=rej.get("stable_key"),
+                        row_status="REJECTED",
+                        quarantine_reason=rej.get("reason"),
+                        raw_row_hash=_sha256_json(raw_rej),
+                        raw_row_data=raw_rej,
+                        source_record_id=None,
+                    )
+                )
 
             batch.status = "COMPLETED"
             self.db.commit()
@@ -505,14 +615,16 @@ class StorageAdapter:
                 .all()
             )
 
-            provenance_intact = True
             missing_provenance_keys = []
-            for rec in source_records:
-                payload = rec.record_payload or {}
+            verified_count = 0
+
+            for ver in versions:
+                rec = session.query(SourceRecord).filter(SourceRecord.id == ver.source_record_id).first()
+                payload = ver.raw_payload or (rec.record_payload if rec else {}) or {}
                 prov = payload.get("_provenance", {})
                 norm = payload.get("_normalized", {})
                 has_raw = any(k in payload for k in ("legal_name", "full_name"))
-                has_prov = all([
+                has_prov = bool(rec) and all([
                     prov.get("batch_code") == batch.batch_code,
                     prov.get("source_system"),
                     prov.get("record_type") == rec.entity_type,
@@ -520,15 +632,22 @@ class StorageAdapter:
                     bool(norm),
                     has_raw,
                 ])
-                if not has_prov:
-                    provenance_intact = False
-                    missing_provenance_keys.append(rec.source_key)
+                if has_prov:
+                    verified_count += 1
+                else:
+                    missing_provenance_keys.append(rec.source_key if rec else str(ver.source_record_id))
 
+            # Nếu không có bản ghi nguồn nào để xác minh -> provenance_intact phải là False
+            provenance_intact = (verified_count > 0) and (len(missing_provenance_keys) == 0)
+
+            # Đối soát chặt chẽ cả tổng row_results lẫn từng nhóm VALID / QUARANTINED / REJECTED
             counts_balanced = (
                 batch.total_rows_received
                 == (batch.total_rows_valid + batch.total_rows_quarantined + batch.total_rows_rejected)
+                and len(row_results) == batch.total_rows_received
                 and len(db_valid_rows) == batch.total_rows_valid
                 and len(db_quarantined_rows) == batch.total_rows_quarantined
+                and len(db_rejected_rows) == batch.total_rows_rejected
             )
 
             return {
@@ -581,7 +700,7 @@ class StorageAdapter:
                 "reasons_breakdown": stats.get("quarantine_reasons", {}),
                 "items": quarantine_records,
             },
-            # Giữ các khóa phẳng để tương thích ngược với run_ingestion.py
+            # Giữ nguyên toàn bộ các khóa phẳng như cấu trúc ban đầu
             "inserted": db_ops["inserted"],
             "updated": db_ops["updated"],
             "quarantined": db_ops["quarantined"],
