@@ -19,7 +19,8 @@
 ```bash
 cp .env.example .env
 ```
-*(Nếu chạy FastAPI trực tiếp trên máy host thay vì trong container, sửa `POSTGRES_HOST=localhost` và `DATABASE_URL=postgresql://crm_user:crm_password_change_me@localhost:5432/songnhat_crm_db` trong file `.env`).*
+*(Nếu chạy FastAPI trực tiếp trên máy host thay vì trong container, sửa `POSTGRES_HOST=localhost` và `DATABASE_URL=postgresql+psycopg2://crm_user:crm_password_change_me@localhost:5432/songnhat_crm_db` trong file `.env`).*
+
 
 ### Bước 2: Khởi động PostgreSQL
 ```bash

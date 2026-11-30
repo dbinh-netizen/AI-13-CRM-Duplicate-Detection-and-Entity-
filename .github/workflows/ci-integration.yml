@@ -41,24 +41,27 @@ jobs:
           python -m pip install -r requirements.txt
           python -m pip check
 
+
+
       - name: Verify test dependencies
         run: |
-          python -m pip show fastapi starlette httpx pytest
+          python -m pip show fastapi starlette httpx pytest sqlalchemy psycopg2-binary
           python -c "from fastapi.testclient import TestClient; print('TestClient import OK')"
 
       - name: Verify PostgreSQL connection
         env:
-          DATABASE_URL: postgresql://crm_user:crm_password_test@localhost:5432/songnhat_crm_db
+          DATABASE_URL: postgresql+psycopg2://crm_user:crm_password_test@localhost:5432/songnhat_crm_db
         run: |
           python -c "from backend.database import engine; c = engine.connect(); print(c.exec_driver_sql('SELECT version()').scalar()); c.close()"
 
       - name: Verify PostgreSQL migrations
         env:
-          DATABASE_URL: postgresql://crm_user:crm_password_test@localhost:5432/songnhat_crm_db
+          DATABASE_URL: postgresql+psycopg2://crm_user:crm_password_test@localhost:5432/songnhat_crm_db
         run: |
           python -m alembic upgrade head
           python -m alembic current
           python -m alembic heads
+
 
       - name: Run regression test suite
         env:
