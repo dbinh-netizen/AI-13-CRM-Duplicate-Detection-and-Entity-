@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 from backend.canonical.constants import CanonicalStatus, MembershipStatus
 from backend.models.canonical import CanonicalEntity, CanonicalMembership
 from backend.models.governance import AuditEvent
-from backend.models.intake import SourceRecord, SourceSystem
+from backend.models.intake import SourceRecord, SourceRecordVersion, SourceSystem
 from backend.models.matching import CandidatePair
 from backend.models.review import CandidateCluster, CandidateClusterMember, ReviewDecision, ReviewTask
 
@@ -90,6 +90,23 @@ class CanonicalActivationService:
             m.valid_to = now_dt
             superseded.append(m)
         return superseded
+
+    def _get_current_version_id(
+        self,
+        session: Session,
+        source_record_id: Union[UUID, str],
+    ) -> Optional[UUID]:
+        """Resolve the latest SourceRecordVersion ID for a source record (Annex C)."""
+        rec_uuid = UUID(str(source_record_id))
+        return session.execute(
+            select(SourceRecordVersion.id)
+            .where(SourceRecordVersion.source_record_id == rec_uuid)
+            .order_by(
+                SourceRecordVersion.is_current.desc(),
+                SourceRecordVersion.version_number.desc(),
+            )
+            .limit(1)
+        ).scalar_one_or_none()
 
     def _find_active_membership(
         self,
@@ -263,6 +280,7 @@ class CanonicalActivationService:
                     id=mem_id,
                     canonical_entity_id=canonical_id,
                     source_record_id=rec_id,
+                    source_record_version_id=self._get_current_version_id(session, rec_id),
                     entity_type=entity_type,
                     valid_from=now_dt,
                     valid_to=None,
@@ -324,6 +342,7 @@ class CanonicalActivationService:
                         id=mem_id,
                         canonical_entity_id=canon_id,
                         source_record_id=rec_id,
+                        source_record_version_id=self._get_current_version_id(session, rec_id),
                         entity_type=entity_type,
                         valid_from=now_dt,
                         valid_to=None,
@@ -392,6 +411,7 @@ class CanonicalActivationService:
                 id=mem_id,
                 canonical_entity_id=canon_id,
                 source_record_id=rec_id,
+                source_record_version_id=self._get_current_version_id(session, rec_id),
                 entity_type=entity_type,
                 valid_from=now_dt,
                 valid_to=None,
@@ -469,6 +489,22 @@ class CanonicalActivationService:
             ).scalars().all()
         )
 
+        # Batch-load latest SourceRecordVersion IDs for all candidate records
+        rec_ids_all = [r.id for r in all_records]
+        latest_ver_by_rec: Dict[UUID, UUID] = {}
+        if rec_ids_all:
+            ver_rows = session.execute(
+                select(SourceRecordVersion.id, SourceRecordVersion.source_record_id)
+                .where(SourceRecordVersion.source_record_id.in_(rec_ids_all))
+                .order_by(
+                    SourceRecordVersion.is_current.desc(),
+                    SourceRecordVersion.version_number.desc(),
+                )
+            ).all()
+            for vr in ver_rows:
+                if vr.source_record_id not in latest_ver_by_rec:
+                    latest_ver_by_rec[vr.source_record_id] = vr.id
+
         activated_count = 0
         canon_count = 0
         mem_count = 0
@@ -495,6 +531,7 @@ class CanonicalActivationService:
                 id=mem_id,
                 canonical_entity_id=canon_id,
                 source_record_id=rec.id,
+                source_record_version_id=latest_ver_by_rec.get(rec.id),
                 entity_type=entity_type,
                 valid_from=now_dt,
                 valid_to=None,

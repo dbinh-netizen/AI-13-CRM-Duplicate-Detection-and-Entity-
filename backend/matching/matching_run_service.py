@@ -37,7 +37,7 @@ from sqlalchemy.orm import Session
 from backend.matching.blocking_engine import BlockingCandidatePair, EntityPool
 from backend.matching.evidence_builder import EvidencePackage, EvidenceItemRecord
 from backend.models.governance import AuditEvent
-from backend.models.intake import MatchingRun
+from backend.models.intake import MatchingRun, SourceRecordVersion
 from backend.models.matching import CandidatePair, CandidateBlockingPath, CandidatePairEvidence
 
 logger = logging.getLogger(__name__)
@@ -450,6 +450,29 @@ class MatchingRunService:
                         existing_evidence_set.add((eq.candidate_pair_id, eq.rule_name, eq.field_name))
 
             # 5. Prepare CandidatePair mappings
+            # Resolve latest SourceRecordVersion IDs for all participant records (Annex C)
+            participant_rec_ids: Set[UUID] = set()
+            for cand in candidates:
+                participant_rec_ids.add(UUID(str(cand.left_source_record_id)))
+                participant_rec_ids.add(UUID(str(cand.right_source_record_id)))
+
+            current_ver_by_record: Dict[UUID, UUID] = {}
+            if participant_rec_ids:
+                ver_rows = session.execute(
+                    select(
+                        SourceRecordVersion.id,
+                        SourceRecordVersion.source_record_id,
+                    )
+                    .where(SourceRecordVersion.source_record_id.in_(list(participant_rec_ids)))
+                    .order_by(
+                        SourceRecordVersion.is_current.desc(),
+                        SourceRecordVersion.version_number.desc(),
+                    )
+                ).all()
+                for vr in ver_rows:
+                    if vr.source_record_id not in current_ver_by_record:
+                        current_ver_by_record[vr.source_record_id] = vr.id
+
             # Map candidate tuple to score from evidence packages if available
             score_by_pair: Dict[Tuple[str, str], float] = {
                 (pkg.left_source_record_id, pkg.right_source_record_id): pkg.total_score
@@ -480,6 +503,8 @@ class MatchingRunService:
                             "matching_run_id": run_uuid,
                             "left_source_record_id": left_uuid,
                             "right_source_record_id": right_uuid,
+                            "left_source_record_version_id": current_ver_by_record.get(left_uuid),
+                            "right_source_record_version_id": current_ver_by_record.get(right_uuid),
                             "entity_type": match_run.entity_pool,
                             "total_score": total_score,
                             "decision_tier": tier,

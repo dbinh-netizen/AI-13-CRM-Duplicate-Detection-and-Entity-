@@ -49,6 +49,7 @@ logger = logging.getLogger(__name__)
 class AdjudicationAction(str, Enum):
     APPROVE = "APPROVE"
     REJECT = "REJECT"
+    DEFER = "DEFER"
     REQUEST_MORE_EVIDENCE = "REQUEST_MORE_EVIDENCE"
 
 
@@ -200,6 +201,60 @@ class ApprovalService:
             )
 
         # -------------------------------------------------------------------
+        # Action: DEFER (RFP REV 01 / Walkthrough Step 3)
+        # -------------------------------------------------------------------
+        if request.action == AdjudicationAction.DEFER:
+            decision_id = uuid.uuid4()
+            decision = ReviewDecision(
+                id=decision_id,
+                review_task_id=t_uuid,
+                decision_type=proposal.decision_type,
+                proposed_by=proposer_uuid,
+                approved_by=a_uuid,
+                proposed_at=proposal.submitted_at,
+                approved_at=now_dt,
+                status="DEFERRED",
+                decision_rationale=proposal.decision_rationale,
+                adjudication_notes=request.adjudication_notes or "Deferred pending additional supporting evidence.",
+                evidence_snapshot=proposal.evidence_snapshot,
+                created_at=now_dt,
+            )
+            session.add(decision)
+
+            task.status = "DEFERRED"
+            task.updated_at = now_dt
+
+            self._record_audit(
+                session=session,
+                action="UPDATE",
+                event_type="DECISION_DEFERRED",
+                target_id=str(decision_id),
+                actor=actor_username,
+                details={
+                    "task_code": task.task_code,
+                    "decision_type": proposal.decision_type,
+                    "proposed_by": str(proposer_uuid),
+                    "approved_by": str(a_uuid),
+                    "status": "DEFERRED",
+                    "notes": request.adjudication_notes,
+                },
+            )
+            session.commit()
+
+            return AdjudicationResultView(
+                decision_id=str(decision_id),
+                task_id=str(task.id),
+                task_code=task.task_code,
+                action_taken="DEFER",
+                status="DEFERRED",
+                proposed_by=str(proposer_uuid),
+                approved_by=str(a_uuid),
+                decision_type=proposal.decision_type,
+                adjudication_notes=decision.adjudication_notes,
+                adjudicated_at=now_dt,
+            )
+
+        # -------------------------------------------------------------------
         # Action: APPROVE
         # -------------------------------------------------------------------
         if request.action == AdjudicationAction.APPROVE:
@@ -227,6 +282,7 @@ class ApprovalService:
                 status="APPROVED",
                 decision_rationale=proposal.decision_rationale,
                 adjudication_notes=request.adjudication_notes,
+                evidence_snapshot=proposal.evidence_snapshot,
                 created_at=now_dt,
             )
             session.add(decision)
@@ -294,6 +350,7 @@ class ApprovalService:
                 status="REJECTED",
                 decision_rationale=proposal.decision_rationale,
                 adjudication_notes=f"REJECTED: {request.rejection_reason}. {request.adjudication_notes or ''}".strip(),
+                evidence_snapshot=proposal.evidence_snapshot,
                 created_at=now_dt,
             )
             session.add(decision)

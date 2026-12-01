@@ -351,7 +351,18 @@ class ContactAccountResolver:
                     )
                 )
             elif len(candidate_matches) >= 2 and (candidate_matches[0].score - candidate_matches[1].score < 0.15) and candidate_matches[1].score >= 0.5:
-                # Ambiguous: 2 top candidates too close in score
+                # Ambiguous: 2 top candidates too close in score -> persist HELD relationship edge (RFP REV 06 / Step 5)
+                top = candidate_matches[0]
+                if canon_contact_id and canon_contact_id != top.canonical_account_id:
+                    self._persist_relationship(
+                        session=session,
+                        from_id=UUID(canon_contact_id),
+                        to_id=UUID(top.canonical_account_id),
+                        rel_type=RelationshipTypeEnum.PERSON_WORKS_FOR_COMPANY.value,
+                        now_dt=now_dt,
+                        status="HELD",
+                        from_source_record_id=contact.id,
+                    )
                 results.append(
                     ContactResolutionResult(
                         contact_source_record_id=str(contact.id),
@@ -382,6 +393,8 @@ class ContactAccountResolver:
                         to_id=UUID(top.canonical_account_id),
                         rel_type=rel_type,
                         now_dt=now_dt,
+                        status="ACTIVE",
+                        from_source_record_id=contact.id,
                     )
 
                 results.append(
@@ -401,8 +414,18 @@ class ContactAccountResolver:
                     )
                 )
             else:
-                # Moderate score between 0.35 and 0.65 -> PENDING_REVIEW
+                # Moderate score between 0.35 and 0.65 -> PENDING_REVIEW -> persist HELD relationship edge
                 top = candidate_matches[0]
+                if canon_contact_id and canon_contact_id != top.canonical_account_id:
+                    self._persist_relationship(
+                        session=session,
+                        from_id=UUID(canon_contact_id),
+                        to_id=UUID(top.canonical_account_id),
+                        rel_type=RelationshipTypeEnum.PERSON_WORKS_FOR_COMPANY.value,
+                        now_dt=now_dt,
+                        status="HELD",
+                        from_source_record_id=contact.id,
+                    )
                 results.append(
                     ContactResolutionResult(
                         contact_source_record_id=str(contact.id),
@@ -429,29 +452,49 @@ class ContactAccountResolver:
         to_id: UUID,
         rel_type: str,
         now_dt: datetime,
+        status: str = "ACTIVE",
+        from_source_record_id: Optional[UUID] = None,
     ) -> None:
-        """Insert active EntityRelationship edge if not already present."""
-        existing = session.execute(
+        """Insert EntityRelationship edge (ACTIVE/HELD) and mark prior differing edges SUPERSEDED (RFP REV 06)."""
+        existing_same = session.execute(
             select(EntityRelationship).where(
                 and_(
                     EntityRelationship.from_canonical_id == from_id,
                     EntityRelationship.to_canonical_id == to_id,
                     EntityRelationship.relationship_type == rel_type,
-                    EntityRelationship.status == "ACTIVE",
+                    EntityRelationship.status == status,
                     EntityRelationship.valid_to.is_(None),
                 )
             )
         ).scalar_one_or_none()
 
-        if not existing:
-            rel = EntityRelationship(
-                id=uuid.uuid4(),
-                from_canonical_id=from_id,
-                to_canonical_id=to_id,
-                relationship_type=rel_type,
-                valid_from=now_dt,
-                valid_to=None,
-                status="ACTIVE",
-                created_at=now_dt,
+        if existing_same:
+            return
+
+        # Supersede any prior ACTIVE or HELD relationship for this contact to a different account or status
+        prior_edges = session.execute(
+            select(EntityRelationship).where(
+                and_(
+                    EntityRelationship.from_canonical_id == from_id,
+                    EntityRelationship.relationship_type == rel_type,
+                    EntityRelationship.status.in_(("ACTIVE", "HELD")),
+                    EntityRelationship.valid_to.is_(None),
+                )
             )
-            session.add(rel)
+        ).scalars().all()
+        for prev in prior_edges:
+            prev.status = "SUPERSEDED"
+            prev.valid_to = now_dt
+
+        rel = EntityRelationship(
+            id=uuid.uuid4(),
+            from_canonical_id=from_id,
+            to_canonical_id=to_id,
+            from_source_record_id=from_source_record_id,
+            relationship_type=rel_type,
+            valid_from=now_dt,
+            valid_to=None,
+            status=status,
+            created_at=now_dt,
+        )
+        session.add(rel)
