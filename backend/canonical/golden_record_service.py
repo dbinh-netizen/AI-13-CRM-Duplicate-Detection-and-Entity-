@@ -224,6 +224,21 @@ class GoldenRecordService:
             winning_rec_id = chosen["source_record_id"]
             winning_ver = chosen["version"]
 
+            # Resolve review_decision_id from winning membership (if any) & serialize competing values (RFP REV 04)
+            winning_decision_id = next(
+                (m.review_decision_id for m in memberships if m.source_record_id == winning_rec_id),
+                None,
+            )
+            competing_payload = [
+                {
+                    "source_record_id": str(c["source_record_id"]),
+                    "source_system": c["source_system_code"],
+                    "value": c["value"],
+                    "priority_weight": c["priority_weight"],
+                }
+                for c in candidate_values
+            ]
+
             # Save to canonical_fields
             # Supersede old current field
             existing_field = session.execute(
@@ -238,6 +253,9 @@ class GoldenRecordService:
 
             if existing_field:
                 if existing_field.field_value == winning_val:
+                    existing_field.precedence_rule = policy.strategy.value
+                    existing_field.review_decision_id = winning_decision_id
+                    existing_field.competing_values = competing_payload
                     consolidated_result[field_name] = winning_val
                     continue
                 existing_field.is_current = False
@@ -249,6 +267,9 @@ class GoldenRecordService:
                 canonical_entity_id=c_uuid,
                 field_name=field_name,
                 field_value=winning_val,
+                precedence_rule=policy.strategy.value,
+                review_decision_id=winning_decision_id,
+                competing_values=competing_payload,
                 valid_from=now_dt,
                 valid_to=None,
                 is_current=True,

@@ -498,8 +498,8 @@ def main():
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
 
-            require(revision == "0010", "Unexpected revision.")
-            passed("PG-01", "Alembic revision 0010")
+            require(revision == "0011", f"Unexpected revision: {revision}")
+            passed("PG-01", "Alembic revision 0011")
 
             triggers = set(connection.execute(
                 text("""

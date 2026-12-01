@@ -462,6 +462,7 @@ class CanonicalExportService:
         resolution_results: Optional[List[ContactResolutionResult]] = None,
         requested_by_id: Optional[UUID] = None,
         job_code: Optional[str] = None,
+        permitted_audience: str = "INTERNAL_OPERATIONS",
     ) -> ThreeFileOutputReport:
         """Execute complete export producing the 3 primary crosswalk CSVs + process audit PDF."""
         now_dt = datetime.now(timezone.utc)
@@ -473,6 +474,9 @@ class CanonicalExportService:
             job_code=code,
             export_type="OFFICIAL_P2_5_DELIVERABLES",
             status="PROCESSING",
+            permitted_audience=permitted_audience,
+            extraction_at=now_dt,
+            unresolved_count=0,
             requested_by=requested_by_id or self._get_or_create_system_user(session),
             started_at=now_dt,
             created_at=now_dt,
@@ -497,33 +501,34 @@ class CanonicalExportService:
         file3 = self.export_full_process_pdf(session, reconciliation, export_job_id=code)
 
         total_rows = file1.row_count + file2.row_count
-        export_job.status = "COMPLETED"
-        export_job.total_items_exported = total_rows
-        export_job.completed_at = datetime.now(timezone.utc)
-        export_job.file_path = str(self.export_dir.resolve())
-        export_job.file_checksum = hashlib.sha256(
-            f"{file1.file_checksum}:{file2.file_checksum}:{file3.file_checksum}".encode("utf-8")
-        ).hexdigest()
-
-        session.flush()
-
-        return ThreeFileOutputReport(
-            export_job_id=str(job_id),
-            job_code=code,
-            output_directory=str(self.export_dir.resolve()),
-            exported_files=[file1, file2, file3],
-            pdf_report=file3,
-            reconciliation=reconciliation,
+        unresolved_total = (
+            reconciliation.contact_resolutions_unresolved
+            + reconciliation.contact_resolutions_ambiguous
+            + reconciliation.contact_resolutions_conflict
+            + reconciliation.contact_resolutions_pending_review
         )
-
-        total_rows = file1.row_count + file2.row_count
         export_job.status = "COMPLETED"
         export_job.total_items_exported = total_rows
+        export_job.unresolved_count = unresolved_total
         export_job.completed_at = datetime.now(timezone.utc)
         export_job.file_path = str(self.export_dir.resolve())
         export_job.file_checksum = hashlib.sha256(
             f"{file1.file_checksum}:{file2.file_checksum}:{file3.file_checksum}".encode("utf-8")
         ).hexdigest()
+
+        # Mark prior COMPLETED export jobs of the same type as SUPERSEDED (RFP REV 07 / Step 5)
+        prior_jobs = session.execute(
+            select(ExportJob).where(
+                and_(
+                    ExportJob.export_type == export_job.export_type,
+                    ExportJob.status == "COMPLETED",
+                    ExportJob.id != job_id,
+                )
+            )
+        ).scalars().all()
+        for prev_job in prior_jobs:
+            prev_job.status = "SUPERSEDED"
+            prev_job.superseded_by_job_id = job_id
 
         session.flush()
 

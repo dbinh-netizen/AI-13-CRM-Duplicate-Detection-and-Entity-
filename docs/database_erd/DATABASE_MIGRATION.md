@@ -722,5 +722,29 @@ backend/alembic/versions/
 ├── 0006_create_canonical_resolution.py     (canonical_entities, memberships, fields, provenance, relationships)
 ├── 0007_create_governance_and_export.py    (audit_events, retention_policies, deletion_ledger, export_jobs, manifest)
 ├── 0008_migrate_legacy_data.py             (Transforms and reconciles legacy records; evidence fields remain NULL)
-└── 0009_seed_initial_governance_data.py    (Seeds 3 roles, permissions, default VN normalization policy)
+├── 0009_seed_initial_governance_data.py    (Seeds 3 roles, permissions, default VN normalization policy)
+├── 0010_w05_contract_alignment_and_immutability.py (Contract v0.2 & RFP alignment + SQL immutability triggers)
+└── 0011_rfp_walkthrough_completeness.py    (RFP REV 01/04/06/07, Annex C & Walkthrough Principles completeness)
 ```
+
+---
+
+## 6. Reconciliation Between Revisions 0009, 0010, and 0011 (BLK-PM-02 & RFP Completeness)
+
+- **Head Revision:** `0011 (head)` (`0009 -> 0010 -> 0011`). Total tables remain unchanged: **33 core business tables + 3 legacy staging tables + `alembic_version` (37 total)**.
+- **Changes introduced in `0010`:**
+  1. `source_records`: Added `entity_level`, `access_label`, `eligibility_status` + `chk_source_rec_eligibility`.
+  2. `source_identifiers`: Added `verification_status`, `valid_from`, `valid_to` + `chk_ident_temporal_validity`.
+  3. `candidate_pairs`: Made `total_score` nullable; added `version`, `same_entity_blocked`, `weak_evidence_only`.
+  4. `candidate_pair_evidence`: Added `method`, `sharing`, `blocks_same_entity`, `sufficient_alone`, `explanation`, `explanation_source`.
+  5. `review_decisions`: Added `subject`, `is_active`, `is_latest`, `evidence_snapshot`; made `approved_by`/`approved_at` nullable for W05 proposals; enforced `chk_no_self_approval` and `chk_approved_requires_approver`.
+  6. `entity_relationships`: Made `from_canonical_id`/`to_canonical_id` nullable; added `from_source_record_id`, `to_source_record_id`, `affiliation_id`.
+  7. `canonical_entities`: Added `redirect_to_canonical_id`, `retired_at`, `retirement_reason` + `RETIRED` status.
+  8. **SQL Triggers (SQLite & PostgreSQL):** `trg_source_records_immutable_raw`, `trg_review_decisions_no_update`/`_no_delete`, `trg_audit_events_no_update`/`_no_delete`.
+- **Changes introduced in `0011` (Safely Reversible):**
+  1. `entity_relationships.status`: Added `'HELD'` and `'SUPERSEDED'` to `chk_rel_status` (Walkthrough Step 5, RFP REV 06).
+  2. `export_jobs`: Added `'SUPERSEDED'` to `chk_export_status` + added `permitted_audience`, `extraction_at`, `unresolved_count`, `superseded_by_job_id` (Walkthrough Step 5, RFP REV 07, Annex C).
+  3. `canonical_memberships`: Added `source_record_version_id` FK to `source_record_versions.id` (Annex C, RFP REV 06).
+  4. `review_tasks` & `review_decisions`: Added `'DEFERRED'` to `chk_task_status` and `chk_decision_status` (Walkthrough Step 3, RFP REV 01), preserving SQLite immutability triggers on `review_decisions`.
+  5. `canonical_fields`: Added `precedence_rule`, `review_decision_id` FK, and `competing_values` JSON (RFP REV 04, Annex C).
+  6. `candidate_pairs`: Added `left_source_record_version_id` and `right_source_record_version_id` FKs to `source_record_versions.id` (Annex C).

@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 from sqlalchemy import (
-    Column, String, Boolean, Text, ForeignKey,
+    Column, String, Boolean, Text, JSON, ForeignKey,
     CheckConstraint, UniqueConstraint, ForeignKeyConstraint
 )
 from backend.models.base import Base, GUIDType, ISOUtcDateTime
@@ -49,6 +49,7 @@ class CanonicalMembership(Base):
     id = Column(GUIDType, primary_key=True, default=uuid.uuid4)
     canonical_entity_id = Column(GUIDType, nullable=False, index=True)
     source_record_id = Column(GUIDType, nullable=False, index=True)
+    source_record_version_id = Column(GUIDType, ForeignKey("source_record_versions.id", ondelete="RESTRICT"), nullable=True, index=True)
     entity_type = Column(String(50), nullable=False, index=True)
     valid_from = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     valid_to = Column(ISOUtcDateTime, nullable=True)
@@ -66,6 +67,9 @@ class CanonicalField(Base):
     canonical_entity_id = Column(GUIDType, ForeignKey("canonical_entities.id", ondelete="CASCADE"), nullable=False, index=True)
     field_name = Column(String(100), nullable=False, index=True)
     field_value = Column(Text, nullable=True)
+    precedence_rule = Column(String(100), nullable=True)
+    review_decision_id = Column(GUIDType, ForeignKey("review_decisions.id", ondelete="SET NULL"), nullable=True, index=True)
+    competing_values = Column(JSON, nullable=True)
     valid_from = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     valid_to = Column(ISOUtcDateTime, nullable=True)
     is_current = Column(Boolean, nullable=False, default=True, index=True)
@@ -95,7 +99,7 @@ class EntityRelationship(Base):
         CheckConstraint("from_canonical_id IS NULL OR to_canonical_id IS NULL OR from_canonical_id <> to_canonical_id", name="chk_no_self_relationship"),
         CheckConstraint("from_source_record_id IS NULL OR to_source_record_id IS NULL OR from_source_record_id <> to_source_record_id", name="chk_no_self_source_relationship"),
         CheckConstraint("valid_to IS NULL OR valid_to > valid_from", name="chk_rel_temporal_validity"),
-        CheckConstraint("status IN ('ACTIVE', 'TERMINATED', 'DISPUTED')", name="chk_rel_status"),
+        CheckConstraint("status IN ('ACTIVE', 'HELD', 'SUPERSEDED', 'TERMINATED', 'DISPUTED')", name="chk_rel_status"),
     )
 
     id = Column(GUIDType, primary_key=True, default=uuid.uuid4)
