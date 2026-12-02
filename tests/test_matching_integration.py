@@ -274,4 +274,3 @@ def test_matching_pipeline_status(
 
     assert body["status"] == expected_status
     assert "report" in body
-

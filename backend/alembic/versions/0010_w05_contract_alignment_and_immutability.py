@@ -148,7 +148,7 @@ def upgrade() -> None:
         op.execute("""
             CREATE OR REPLACE FUNCTION fn_prevent_raw_update() RETURNS TRIGGER AS $$
             BEGIN
-                IF NEW.record_payload IS DISTINCT FROM OLD.record_payload THEN
+                IF CAST(NEW.record_payload AS TEXT) IS DISTINCT FROM CAST(OLD.record_payload AS TEXT) THEN
                     RAISE EXCEPTION 'IMMUTABILITY_VIOLATION: raw record_payload cannot be updated';
                 END IF;
                 RETURN NEW;

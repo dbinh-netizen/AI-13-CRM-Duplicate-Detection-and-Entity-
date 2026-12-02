@@ -111,7 +111,7 @@ def run_w05_verification():
             left_rec = session.query(SourceRecord).filter_by(id=sample_pair.left_source_record_id).first()
             right_rec = session.query(SourceRecord).filter_by(id=sample_pair.right_source_record_id).first()
             assert left_rec is not None and right_rec is not None
-            
+
             left_sys = session.query(SourceSystem).filter_by(id=left_rec.source_system_id).first()
             right_sys = session.query(SourceSystem).filter_by(id=right_rec.source_system_id).first()
             left_batch = session.query(ImportBatch).filter_by(id=left_rec.import_batch_id).first()
