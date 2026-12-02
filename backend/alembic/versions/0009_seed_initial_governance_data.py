@@ -110,7 +110,7 @@ def upgrade() -> None:
         if not exists:
             conn.execute(
                 text("INSERT INTO retention_policies (id, policy_name, target_table, entity_type, retention_days, action_on_expiry, is_active, created_at) "
-                     "VALUES (:id, :name, :tbl, :etype, :days, :action, 1, :now)"),
+                     "VALUES (:id, :name, :tbl, :etype, :days, :action, TRUE, :now)"),
                 {"id": str(uuid.uuid4()), "name": pol_name, "tbl": target_tbl, "etype": ent_type, "days": days, "action": action, "now": now_iso},
             )
 

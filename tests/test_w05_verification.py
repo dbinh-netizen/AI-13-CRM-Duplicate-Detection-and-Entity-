@@ -164,10 +164,10 @@ def test_w05_02_raw_storage_normalized_keys_batch_metadata(w05_db):
     queried_rec = w05_db.query(SourceRecord).filter_by(source_key="ACC-FPT-001").first()
     assert queried_rec is not None
     assert queried_rec.record_payload["tax_code"] == "0101248141"
-    
+
     queried_sys = w05_db.query(SourceSystem).filter_by(id=queried_rec.source_system_id).first()
     assert queried_sys.source_code == "CRM_A"
-    
+
     queried_batch = w05_db.query(ImportBatch).filter_by(id=queried_rec.import_batch_id).first()
     assert queried_batch.batch_code == "BATCH-W05-001"
 
