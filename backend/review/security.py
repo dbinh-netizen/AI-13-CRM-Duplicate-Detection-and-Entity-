@@ -23,7 +23,8 @@ from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional, Set, Union
 from uuid import UUID
 
-from fastapi import Depends, HTTPException, Header, status
+from fastapi import Depends, HTTPException, Header, Security, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 # Secret key for JWT signing (can be overridden via environment variable)
@@ -184,16 +185,30 @@ def verify_independent_approver(proposer_id: Union[str, UUID], approver_id: Unio
 # 4. FastAPI Dependency Injections for Authentication & RBAC
 # ---------------------------------------------------------------------------
 
-def get_current_user(authorization: Optional[str] = Header(None)) -> UserContext:
+bearer_scheme = HTTPBearer(
+    auto_error=False,
+    scheme_name="BearerAuth",
+    description="JWT Bearer token (HMAC-SHA256). Required for Review, Approval, Candidate Detail/Summary/Evidence, and CSV Upload.",
+)
+
+
+def get_current_user(
+    bearer_creds: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
+    authorization: Optional[str] = Header(None, include_in_schema=False),
+) -> UserContext:
     """Extract and validate authenticated UserContext from Authorization Bearer header."""
-    if not authorization:
+    raw_auth = authorization
+    if not raw_auth and bearer_creds is not None:
+        raw_auth = f"{bearer_creds.scheme} {bearer_creds.credentials}"
+
+    if not raw_auth:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing Authorization header.",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    scheme, _, token = authorization.partition(" ")
+    scheme, _, token = raw_auth.partition(" ")
     if scheme.lower() != "bearer" or not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

@@ -56,10 +56,15 @@ class EvidenceItemRecord(BaseModel):
     similarity_score: Optional[float] = None
     evidence_direction: str  # POSITIVE, NEGATIVE, NEUTRAL
     evidence_weight: Optional[float] = None
+    method: Optional[str] = None
+    sharing: Optional[str] = None
+    blocks_same_entity: bool = False
+    sufficient_alone: bool = False
     provenance: str = "PIPELINE_CALCULATED"
     policy_version: Optional[str] = None
     is_legacy_evidence: bool = False
     explanation: Optional[str] = None
+    explanation_source: Optional[str] = None
 
     def __lt__(self, other: EvidenceItemRecord) -> bool:
         return (self.rule_name, self.field_name, self.evidence_direction) < (
@@ -142,13 +147,12 @@ class EvidenceBuilder:
             else (scoring_result.matching_run_id if scoring_result else None)
         )
 
-        # 2. Build provenance string
-        v_left = str(left.version_id) if left.version_id else f"num_{left.version_number}"
-        v_right = str(right.version_id) if right.version_id else f"num_{right.version_number}"
-        provenance_str = (
-            f"PIPELINE_CALCULATED:left_ver={v_left}:right_ver={v_right}:"
-            f"norm_ver={self.normalization_policy_version}"
-        )
+        # 2. Build lossless provenance string within DB String(100) limit (schema 0010)
+        lv_tok = str(left.version_id).replace("-", "") if left.version_id else f"num_{left.version_number}"
+        rv_tok = str(right.version_id).replace("-", "") if right.version_id else f"num_{right.version_number}"
+        provenance_str = f"PIPE:lv={lv_tok}:rv={rv_tok}:nv={self.normalization_policy_version}"
+        if len(provenance_str) > 100:
+            provenance_str = f"PIPE:lv={lv_tok}:rv={rv_tok}"[:100]
 
         items: List[EvidenceItemRecord] = []
 

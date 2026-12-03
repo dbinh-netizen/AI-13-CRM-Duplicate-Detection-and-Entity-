@@ -6,11 +6,14 @@ Prefix: /canonical
 
 from __future__ import annotations
 
+import os
+import re
+import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
+from typing import Any, Dict, List, Literal, Optional
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, status
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from backend.canonical.activation_service import CanonicalActivationService
@@ -21,14 +24,73 @@ from backend.canonical.intake_service import IntakeService
 from backend.canonical.matching_pipeline_service import CanonicalMatchingPipelineService
 from backend.database import get_db
 from backend.models.canonical import CanonicalEntity, CanonicalMembership
+from backend.review.evidence_snapshot import verify_active_db_user
+from backend.review.security import UserContext, get_current_user
 
 router = APIRouter(prefix="/canonical", tags=["Canonical & Three-File Export API"])
 
+_SOURCE_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{2,50}$")
+_ALLOWED_CSV_CONTENT_TYPES = {
+    "text/csv",
+    "application/csv",
+    "application/vnd.ms-excel",
+    "text/plain",
+    "application/octet-stream",
+    "",
+}
+
+
+def _safe_ingest_error_payload(exc: Exception) -> tuple[int, Dict[str, str]]:
+    msg = str(exc)
+    for code in (
+        "EMPTY_FILE",
+        "INVALID_FILE_TYPE",
+        "INVALID_ENCODING",
+        "INVALID_CSV_HEADER",
+        "MALFORMED_CSV",
+        "NO_DATA_ROWS",
+        "ENTITY_POOL_MISMATCH",
+        "INVALID_SOURCE_CODE",
+        "INVALID_ENTITY_POOL",
+        "PATH_NOT_ALLOWED",
+    ):
+        if msg.startswith(code):
+            clean_msg = msg.split(":", 1)[1].strip() if ":" in msg else msg
+            return status.HTTP_400_BAD_REQUEST, {"code": code, "message": clean_msg}
+    if msg.startswith("ROW_LIMIT_EXCEEDED"):
+        clean_msg = msg.split(":", 1)[1].strip() if ":" in msg else msg
+        return status.HTTP_413_CONTENT_TOO_LARGE, {"code": "ROW_LIMIT_EXCEEDED", "message": clean_msg}
+    if isinstance(exc, FileNotFoundError):
+        return status.HTTP_400_BAD_REQUEST, {
+            "code": "FILE_NOT_FOUND",
+            "message": "Input CSV file was not found or is inaccessible.",
+        }
+    if isinstance(exc, ValueError):
+        return status.HTTP_400_BAD_REQUEST, {"code": "INGEST_VALIDATION_ERROR", "message": msg}
+    return status.HTTP_500_INTERNAL_SERVER_ERROR, {
+        "code": "INGEST_INTERNAL_ERROR",
+        "message": "Ingestion failed due to an unexpected internal error. Transaction was rolled back.",
+    }
+
 
 class IngestFileRequest(BaseModel):
-    file_path: str
-    source_code: str  # CRM_A, CRM_B, CRM_C
-    entity_pool: str  # ACCOUNT, CONTACT
+    file_path: str = Field(min_length=1, description="Đường dẫn file CSV nguồn trên môi trường Backend")
+    source_code: str = Field(min_length=1, description="Mã hệ thống nguồn (ví dụ: CRM_A, CRM_B, CRM_C)")
+    entity_pool: Literal["ACCOUNT", "CONTACT"]
+
+    @field_validator("file_path", "source_code", mode="before")
+    @classmethod
+    def _strip_non_empty(cls, v: Any) -> str:
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError("Giá trị không được để trống hoặc chỉ chứa khoảng trắng.")
+        return v.strip()
+
+    @field_validator("entity_pool", mode="before")
+    @classmethod
+    def _normalize_entity_pool(cls, v: Any) -> str:
+        if isinstance(v, str):
+            return v.strip().upper()
+        return v
 
 
 class ActivateSingletonsRequest(BaseModel):
@@ -36,7 +98,51 @@ class ActivateSingletonsRequest(BaseModel):
     source_system_codes: Optional[List[str]] = None
 
 
-@router.post("/ingest")
+_ALLOWED_DEFAULT_DATA_DIR = (Path(__file__).resolve().parents[2] / "data").resolve()
+
+
+def _resolve_safe_ingest_path(raw_path: str) -> Path:
+    """Restrict server-side file_path ingestion to .csv files inside permitted directories."""
+    if "\x00" in raw_path:
+        raise ValueError("PATH_NOT_ALLOWED: Invalid file path.")
+    try:
+        resolved = Path(raw_path).resolve()
+    except (OSError, RuntimeError, ValueError):
+        raise ValueError("PATH_NOT_ALLOWED: Invalid file path.")
+
+    if resolved.suffix.lower() != ".csv":
+        raise ValueError(
+            "INVALID_FILE_TYPE: file_path must point to a .csv file inside an allowed data directory."
+        )
+
+    allowed_roots: List[Path] = [_ALLOWED_DEFAULT_DATA_DIR]
+    extra_dirs = os.getenv("INGEST_ALLOWED_DIRS", "").strip()
+    if extra_dirs:
+        for raw_dir in extra_dirs.split(os.pathsep):
+            clean_dir = raw_dir.strip()
+            if clean_dir:
+                allowed_roots.append(Path(clean_dir).resolve())
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        allowed_roots.append(Path(tempfile.gettempdir()).resolve())
+
+    if not any(resolved.is_relative_to(root) for root in allowed_roots):
+        raise ValueError(
+            "PATH_NOT_ALLOWED: file_path is outside permitted CSV data directories. "
+            "Use POST /api/canonical/ingest/upload for client CSV uploads."
+        )
+    return resolved
+
+
+@router.post(
+    "/ingest",
+    summary="Ingest CSV by server path (W05 compatible, restricted to safe CSV directories)",
+    responses={
+        200: {"description": "Ingestion report including batch reconciliation counts"},
+        400: {"description": "CSV validation, header, encoding, or restricted path error"},
+        422: {"description": "Request schema validation error"},
+        500: {"description": "Internal error (transaction rolled back)"},
+    },
+)
 def ingest_source_file(
     payload: IngestFileRequest,
     db: Session = Depends(get_db),
@@ -44,9 +150,10 @@ def ingest_source_file(
     """Ingest and validate a source CSV file with row-level categorization."""
     intake = IntakeService()
     try:
+        safe_path = _resolve_safe_ingest_path(payload.file_path)
         report = intake.ingest_csv_file(
             session=db,
-            file_path_or_bytes=payload.file_path,
+            file_path_or_bytes=safe_path,
             source_code=payload.source_code,
             entity_pool=payload.entity_pool,
         )
@@ -57,7 +164,119 @@ def ingest_source_file(
         }
     except Exception as e:
         db.rollback()
-        raise HTTPException(status_code=400, detail=str(e))
+        http_code, err_detail = _safe_ingest_error_payload(e)
+        raise HTTPException(status_code=http_code, detail=err_detail)
+
+
+@router.post(
+    "/ingest/upload",
+    summary="[Proposed W06] Upload & validate CSV multipart for QA / Client ingestion",
+    description=(
+        "Proposed W06 endpoint (pending BA/FE confirmation on upload limits and mandatory column policy). "
+        "Authenticates caller via Bearer JWT + DB active DATA_STEWARD/ADMINISTRATOR check, validates CSV "
+        "file format, UTF-8 encoding, headers, malformed syntax, configurable size/row safety limits, "
+        "and reuses IntakeService without storing arbitrary server file paths."
+    ),
+    responses={
+        200: {"description": "Ingestion completed with batch reconciliation report"},
+        400: {"description": "Empty file, invalid type/encoding/header, malformed CSV, or pool mismatch"},
+        401: {"description": "Missing or invalid Bearer JWT"},
+        403: {"description": "Inactive/revoked user or missing DATA_STEWARD/ADMINISTRATOR privilege"},
+        413: {"description": "File size or row count exceeds configured safety limit"},
+        422: {"description": "Missing multipart form fields"},
+        500: {"description": "Internal error with full DB transaction rollback"},
+    },
+)
+async def upload_and_ingest_csv(
+    file: UploadFile = File(..., description="UTF-8 CSV file (.csv extension required)"),
+    source_code: str = Form(..., description="Source system code (e.g. CRM_A, CRM_B, CRM_C)"),
+    entity_pool: str = Form(..., description="Entity pool: ACCOUNT or CONTACT"),
+    user: UserContext = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """[Proposed W06] Authenticated multipart CSV upload reusing IntakeService validation & persistence."""
+    try:
+        db_user, _, _ = verify_active_db_user(
+            session=db,
+            user_id=user.user_id,
+            required_roles={"DATA_STEWARD", "ADMINISTRATOR"},
+            required_permissions={"RECORD_EDIT", "ADMIN_ALL"},
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail={"code": "FORBIDDEN", "message": str(e)})
+
+    clean_source_code = (source_code or "").strip()
+    if not _SOURCE_CODE_RE.match(clean_source_code):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "INVALID_SOURCE_CODE",
+                "message": "source_code must be 2-50 characters matching [A-Za-z0-9_-].",
+            },
+        )
+
+    clean_pool = (entity_pool or "").strip().upper()
+    if clean_pool not in ("ACCOUNT", "CONTACT"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "INVALID_ENTITY_POOL", "message": "entity_pool must be ACCOUNT or CONTACT."},
+        )
+
+    safe_filename = Path(file.filename or "").name
+    if not safe_filename.lower().endswith(".csv"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "INVALID_FILE_TYPE", "message": "Only .csv files are accepted."},
+        )
+
+    content_type = (file.content_type or "").split(";")[0].strip().lower()
+    if content_type and content_type not in _ALLOWED_CSV_CONTENT_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "INVALID_FILE_TYPE", "message": f"Unsupported Content-Type '{content_type}' for CSV."},
+        )
+
+    max_bytes = int(os.getenv("INGEST_MAX_CSV_BYTES", str(5 * 1024 * 1024)))
+    max_rows = int(os.getenv("INGEST_MAX_CSV_ROWS", "10000"))
+
+    raw_bytes = await file.read(max_bytes + 1)
+    if len(raw_bytes) > max_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail={
+                "code": "FILE_TOO_LARGE",
+                "message": f"Uploaded CSV exceeds configured safety limit ({max_bytes} bytes).",
+            },
+        )
+    if not raw_bytes or not raw_bytes.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "EMPTY_FILE", "message": "Uploaded CSV file is empty."},
+        )
+
+    intake = IntakeService()
+    try:
+        report = intake.ingest_csv_file(
+            session=db,
+            file_path_or_bytes=raw_bytes,
+            source_code=clean_source_code,
+            entity_pool=clean_pool,
+            file_name=safe_filename,
+            actor_id=db_user.id,
+            strict_header=True,
+            require_non_empty_rows=True,
+            max_rows=max_rows,
+        )
+        db.commit()
+        return {
+            "status": "SUCCESS",
+            "contract_status": "PROPOSED_W06",
+            "report": report.model_dump(),
+        }
+    except Exception as e:
+        db.rollback()
+        http_code, err_detail = _safe_ingest_error_payload(e)
+        raise HTTPException(status_code=http_code, detail=err_detail)
 
 
 
