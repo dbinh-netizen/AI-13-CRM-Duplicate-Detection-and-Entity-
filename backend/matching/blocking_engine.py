@@ -62,6 +62,8 @@ class SourceRecordInput(BaseModel):
     source_record_id: Union[UUID, str]
     source_system_code: str
     entity_type: str  # ACCOUNT or CONTACT
+    entity_subtype: Optional[str] = None
+    entity_level: Optional[str] = None
     source_key: Optional[str] = None
     version_id: Optional[Union[UUID, str]] = None
     version_number: int = 1

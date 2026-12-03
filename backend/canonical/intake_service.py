@@ -82,16 +82,24 @@ class IntakeService:
         """
         Ingest a CSV source file (File A, B, or C) with rigorous row-level validation.
         """
+        source_code = str(source_code or "").strip()
+        if not source_code:
+            raise ValueError("INVALID_SOURCE_CODE: source_code must not be empty.")
+
         pool = kwargs.get("entity_pool", entity_type)
         entity_pool = str(pool).upper().strip()
         if entity_pool not in ("ACCOUNT", "CONTACT"):
-            raise ValueError(f"Invalid entity_type '{entity_type}'. Must be ACCOUNT or CONTACT.")
+            raise ValueError(f"INVALID_ENTITY_POOL: Invalid entity_type '{pool}'. Must be ACCOUNT or CONTACT.")
+
+        strict_header: bool = bool(kwargs.get("strict_header", False))
+        require_non_empty_rows: bool = bool(kwargs.get("require_non_empty_rows", False))
+        max_rows: Optional[int] = kwargs.get("max_rows")
 
         # Read content bytes
         if isinstance(file_path_or_bytes, (str, Path)):
             p = Path(file_path_or_bytes)
-            if not p.exists():
-                raise FileNotFoundError(f"Input file not found at '{file_path_or_bytes}'.")
+            if not p.exists() or not p.is_file():
+                raise FileNotFoundError("Input CSV file not found or inaccessible.")
             content_bytes = p.read_bytes()
             if not file_name:
                 file_name = p.name
@@ -99,16 +107,29 @@ class IntakeService:
             content_bytes = file_path_or_bytes
             if not file_name:
                 file_name = f"upload_{source_code}_{uuid.uuid4().hex[:6]}.csv"
+            else:
+                file_name = Path(file_name).name
+
+        if not content_bytes or not content_bytes.strip():
+            raise ValueError("EMPTY_FILE: Uploaded or target CSV file is empty.")
+        if b"\x00" in content_bytes:
+            raise ValueError("INVALID_FILE_TYPE: Binary NUL bytes detected; valid UTF-8 CSV required.")
 
         file_checksum = hashlib.sha256(content_bytes).hexdigest()
         file_size_bytes = len(content_bytes)
 
-        # 1. Resolve or register SourceSystem
+        # 1. Resolve or register SourceSystem (enforce entity_pool consistency)
         source_sys = session.execute(
             select(SourceSystem).where(SourceSystem.source_code == source_code)
         ).scalar_one_or_none()
 
-        if not source_sys:
+        if source_sys is not None:
+            if source_sys.entity_type and source_sys.entity_type.upper() != entity_pool:
+                raise ValueError(
+                    f"ENTITY_POOL_MISMATCH: SourceSystem '{source_code}' is registered for "
+                    f"'{source_sys.entity_type}', not '{entity_pool}'."
+                )
+        else:
             source_sys = SourceSystem(
                 id=uuid.uuid4(),
                 source_code=source_code,
@@ -166,13 +187,47 @@ class IntakeService:
         # 2. Decode UTF-8
         try:
             text_data = content_bytes.decode("utf-8-sig")  # Handles BOM gracefully
-        except UnicodeDecodeError as e:
-            raise ValueError(f"File '{file_name}' violates UTF-8 encoding requirement: {e}")
+        except UnicodeDecodeError:
+            raise ValueError(f"INVALID_ENCODING: File '{file_name}' violates UTF-8 encoding requirement.")
 
-        # 3. Parse CSV rows
-        reader = csv.DictReader(io.StringIO(text_data))
-        if not reader.fieldnames:
-            raise ValueError(f"File '{file_name}' contains no readable header.")
+        # 3. Parse and validate CSV structure before persisting ImportBatch
+        if strict_header and (text_data.count('"') % 2 != 0):
+            raise ValueError("MALFORMED_CSV: Unclosed quote character detected in CSV payload.")
+
+        try:
+            reader = csv.DictReader(io.StringIO(text_data))
+            fieldnames = reader.fieldnames
+            if not fieldnames:
+                raise ValueError(f"INVALID_CSV_HEADER: File '{file_name}' contains no readable header.")
+
+            normalized_headers = [str(h).strip() for h in fieldnames if h is not None]
+            if strict_header:
+                if not normalized_headers or any(not h for h in normalized_headers):
+                    raise ValueError("INVALID_CSV_HEADER: Empty column name detected in CSV header.")
+                if len(set(normalized_headers)) != len(normalized_headers):
+                    raise ValueError("INVALID_CSV_HEADER: Duplicate column names detected in CSV header.")
+                if not ({"source_key", "id", "code"} & set(normalized_headers)):
+                    raise ValueError(
+                        "INVALID_CSV_HEADER: CSV header must include 'source_key' (or compatible key column 'id'/'code')."
+                    )
+
+            parsed_rows: List[Dict[Any, Any]] = []
+            for row in reader:
+                if strict_header:
+                    if None in row or any(v is None for v in row.values()):
+                        raise ValueError(
+                            "MALFORMED_CSV: Row column count does not match CSV header."
+                        )
+                parsed_rows.append(row)
+                if max_rows is not None and len(parsed_rows) > max_rows:
+                    raise ValueError(
+                        f"ROW_LIMIT_EXCEEDED: CSV row count exceeds configured safety limit ({max_rows} rows)."
+                    )
+        except csv.Error as e:
+            raise ValueError(f"MALFORMED_CSV: CSV syntax error: {e}")
+
+        if require_non_empty_rows and len(parsed_rows) == 0:
+            raise ValueError("NO_DATA_ROWS: CSV file contains header only with zero data rows.")
 
         now_dt = datetime.now(timezone.utc)
         batch_id = uuid.uuid4()
@@ -201,13 +256,17 @@ class IntakeService:
         total_rejected = 0
         row_validation_reports: List[RowValidationResult] = []
 
-        for idx, row in enumerate(reader, start=1):
+        for idx, row in enumerate(parsed_rows, start=1):
             total_received += 1
             row_errors: List[str] = []
             row_status = "VALID"
 
-            # Clean raw keys and values
-            clean_row = {str(k).strip(): str(v).strip() for k, v in row.items() if k is not None}
+            # Clean raw keys and values (preserve None as empty string rather than "None")
+            clean_row = {
+                str(k).strip(): ("" if v is None else str(v)).strip()
+                for k, v in row.items()
+                if k is not None
+            }
             row_json_str = json.dumps(clean_row, sort_keys=True, ensure_ascii=False)
             row_hash = hashlib.sha256(row_json_str.encode("utf-8")).hexdigest()
 
