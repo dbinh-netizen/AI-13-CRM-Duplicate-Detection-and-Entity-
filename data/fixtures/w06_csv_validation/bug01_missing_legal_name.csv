@@ -1,0 +1,4 @@
+source_key,source_system,entity_type,legal_name,tax_code,phone,email,address
+ACC-BUG01-01,CRM_A,COMPANY,,0317788991,0908111222,nolegal@co.vn,"50 NTMK, HCM"
+ACC-OPT-02,CRM_A,COMPANY,Thieu Optional,0317788992,,,
+ACC-OPT-03,CRM_A,COMPANY,Sai Format Optional,0317788993,090abc123,bad@@mail,88 Dong Khoi
