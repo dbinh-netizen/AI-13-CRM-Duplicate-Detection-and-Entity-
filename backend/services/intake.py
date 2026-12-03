@@ -1,4 +1,5 @@
-"""[PHẦN VIỆC: ĐỌC & KIỂM TRA DỮ LIỆU ĐẦU VÀO CSV]"""
+﻿from __future__ import annotations
+"""[PHáº¦N VIá»†C: Äá»ŒC & KIá»‚M TRA Dá»® LIá»†U Äáº¦U VÃ€O CSV]"""
 from pathlib import Path
 import pandas as pd
 
@@ -12,3 +13,4 @@ def load_all_csv_records() -> list[dict]:
             df = pd.read_csv(path, dtype=str).fillna("")
             records.extend(df.to_dict(orient="records"))
     return records
+
