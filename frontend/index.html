@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SongNhat CRM — Phát hiện Trùng lặp & Đối chiếu Thực thể (W05)</title>
+  <title>SongNhat CRM — Đối chiếu Thực thể & Approver Queue (W06)</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -625,7 +625,7 @@
         <div class="flex items-center gap-2">
           <span class="font-bold text-white text-sm tracking-tight">SongNhat CRM</span>
           <span
-            class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-brand-500/20 text-brand-300 border border-brand-400/30 font-semibold">W05</span>
+            class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-brand-500/20 text-brand-300 border border-brand-400/30 font-semibold">W06</span>
         </div>
         <p class="text-[11px] text-slate-400 truncate">
           Identity Resolution Platform
@@ -692,6 +692,16 @@
           class="sb-hide px-1.5 py-0.5 text-[10px] font-mono tnum rounded bg-amber-500/20 text-amber-300">0</span>
       </button>
 
+      <button onclick="switchScreen('approver')" id="nav-approver" data-tip="Approver Queue (Phê duyệt W06)"
+        class="nav-item w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-[13px] font-medium text-slate-300 hover:bg-brand-500/15 hover:text-white">
+        <span class="flex items-center gap-3">
+          <i class="fa-solid fa-gavel w-4 text-center text-emerald-400"></i>
+          <span class="sb-hide">Approver Queue</span>
+        </span>
+        <span id="nav-count-approver"
+          class="sb-hide px-1.5 py-0.5 text-[10px] font-mono tnum rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">0</span>
+      </button>
+
       <a id="nav-steward-workspace" href="#" data-tip="Trang Đối chiếu Chi tiết (S7)"
         class="nav-item w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-[13px] font-medium text-brand-200 bg-brand-500/15 border border-brand-400/30 hover:bg-brand-500/25 hover:text-white mt-2">
         <span class="flex items-center gap-3">
@@ -728,9 +738,7 @@
       <div class="flex items-center gap-2">
         <i class="fa-solid fa-shield-halved text-brand-400"></i>
         <span>
-          <strong>Bản thử nghiệm W05:</strong> Đề xuất chưa có hiệu lực • Bảo
-          toàn 100% dữ liệu gốc (<code class="font-mono text-brand-300">raw</code>) • Không có nút Approve / Activate /
-          Merge
+          <strong>SongNhat CRM W06 (Maker–Checker):</strong> Đề xuất chưa phê duyệt luôn có <code class="font-mono text-amber-300">is_active=false</code> (chưa phải Canonical Identity) • Bảo toàn 100% <code class="font-mono text-brand-300">raw</code> • Tách bạch tuyệt đối Live API / Mock
         </span>
       </div>
       <span id="ribbon-reconcile-pill" class="font-mono text-[10px] px-2 py-0.5 rounded bg-white/10 text-brand-200">
@@ -772,12 +780,13 @@
             K</span>
         </button>
 
-        <!-- Read-only W05 Role Badge (No Approver Switcher per CL-01..CL-05) -->
-        <span
-          class="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-brand-50 dark:bg-brand-900/30 border border-brand-200 dark:border-brand-800 text-brand-700 dark:text-brand-300 text-xs font-semibold"
-          title="Phạm vi W05: Chỉ Data Steward đối chiếu và ghi đề xuất (chưa kích hoạt)">
-          <i class="fa-solid fa-user-pen text-[11px]"></i>Data Steward
-        </span>
+        <!-- W06 JWT Auth & Role Indicator -->
+        <button id="btn-auth-status" onclick="switchScreen('approver')"
+          class="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-brand-400 text-xs font-semibold transition-colors"
+          title="Nhấn để cấu hình Bearer JWT cho Approver Queue">
+          <i class="fa-solid fa-key text-[11px] text-amber-500"></i>
+          <span id="header-auth-label">Chưa gắn JWT</span>
+        </button>
 
         <!-- QA State Switcher (Live / Mock / Loading / Empty / Error) -->
         <select id="qa-state-select" onchange="handleQaStateSwitch(this.value)"
@@ -998,7 +1007,7 @@
                     class="p-3.5 rounded-xl bg-white/[0.08] border border-white/15 hover:bg-white/[0.13] transition-all">
                     <div
                       class="flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider text-brand-200 font-semibold">
-                      <span>BUG-W04-02 Check</span>
+                      <span>Đối soát BUG-W05-01</span>
                       <span id="hero-recon-badge" class="font-mono text-emerald-300">KHỚP 100%</span>
                     </div>
                     <div class="text-base font-bold font-mono tnum text-white mt-1">
@@ -1020,6 +1029,11 @@
                     class="px-4 py-2.5 rounded-lg border border-white/25 bg-white/10 hover:bg-white/20 text-white text-xs font-medium flex items-center gap-2 transition-all">
                     <i class="fa-solid fa-file-arrow-up"></i>
                     Nạp CSV & Kiểm thử
+                  </button>
+                  <button onclick="switchScreen('approver')"
+                    class="px-4 py-2.5 rounded-lg border border-emerald-300/40 bg-emerald-500/20 hover:bg-emerald-500/30 text-white text-xs font-semibold flex items-center gap-2 transition-all">
+                    <i class="fa-solid fa-gavel text-emerald-300"></i>
+                    Mở Approver Queue (W06)
                   </button>
                   <button onclick="toggleApiInspector()"
                     class="px-3.5 py-2.5 rounded-lg border border-white/20 bg-brand-950/45 hover:bg-brand-950/70 text-brand-100 text-xs font-mono flex items-center gap-1.5 transition-all">
@@ -1614,6 +1628,10 @@
                   class="pair-status-pill px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
                   Đã đề xuất (chưa hiệu lực)
                 </button>
+                <button onclick="setPairStatusTab('held')" data-pstatus="held"
+                  class="pair-status-pill px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                  Tạm giữ (Held)
+                </button>
                 <button onclick="togglePairBlockedOnly()" id="btn-pair-blocked"
                   class="px-3 py-1.5 rounded-lg text-xs font-medium border border-rose-200 dark:border-rose-800 bg-rose-50/70 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300">
                   <i class="fa-solid fa-ban mr-1"></i>Chỉ cặp bị chặn xung đột
@@ -1903,6 +1921,178 @@
             </div>
           </div>
         </section>
+
+        <!-- ==================== SCREEN 6: APPROVER QUEUE (W06 - KAN-70) ==================== -->
+        <section id="screen-approver" class="space-y-5 hidden">
+          <div class="corp-card p-5 space-y-4">
+            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <h2 class="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <i class="fa-solid fa-gavel text-brand-600"></i>
+                    Approver Queue — Hàng đợi Phê duyệt Độc lập (W06)
+                  </h2>
+                  <span id="approver-total-badge"
+                    class="font-mono text-xs px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 tnum">0 chờ duyệt</span>
+                  <span id="approver-endpoint-badge"
+                    class="font-mono text-[10px] px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">Chưa kết nối</span>
+                </div>
+                <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Xem xét đề xuất từ Data Steward (Maker–Checker: người duyệt phải khác người đề xuất). Đề xuất chưa phê duyệt luôn gắn <code class="font-mono text-amber-600 dark:text-amber-400">is_active = false</code>, không hiển thị như Canonical Identity đã có hiệu lực.
+                </p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 shrink-0">
+                <button onclick="loadApproverQueue(false)"
+                  class="btn-primary px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5">
+                  <i class="fa-solid fa-arrows-rotate"></i> Tải lại Approval API
+                </button>
+              </div>
+            </div>
+
+            <!-- Bearer Token Bar (For Live RBAC & 401/403 Testing) -->
+            <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2.5">
+              <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span class="font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                  <i class="fa-solid fa-shield-halved text-brand-600"></i>
+                  Xác thực Approval API (<code class="font-mono">Authorization: Bearer &lt;JWT&gt;</code>)
+                </span>
+                <span id="approver-identity-pill" class="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                  Chưa có token — gọi API sẽ trả về 401 Unauthorized
+                </span>
+              </div>
+              <div class="flex flex-col sm:flex-row gap-2">
+                <input id="approver-token-input" type="password"
+                  placeholder="Dán JWT Bearer Token của Approver (hoặc để trống để kiểm thử trạng thái 401 Unauthorized)..."
+                  class="flex-1 px-3 py-2 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 focus:outline-none focus:border-brand-600" />
+                <button onclick="saveApproverToken()"
+                  class="btn-primary px-3.5 py-2 rounded-lg text-xs font-semibold shrink-0">
+                  <i class="fa-solid fa-key mr-1"></i> Áp dụng Token
+                </button>
+                <button onclick="clearApproverToken()"
+                  class="btn-outline px-3 py-2 rounded-lg text-xs font-medium shrink-0">
+                  Xóa Token (Test 401)
+                </button>
+              </div>
+            </div>
+
+            <!-- PR #20 Blocker / Compatibility Banner -->
+            <div id="approver-blocker-banner"
+              class="hidden rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50/90 dark:bg-amber-950/45 px-4 py-3 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
+              <i class="fa-solid fa-circle-info text-amber-600 mt-0.5 shrink-0"></i>
+              <div id="approver-blocker-text"></div>
+            </div>
+
+            <!-- Queue Filters -->
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
+              <div class="md:col-span-4 relative">
+                <i class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
+                <input id="approver-search-input" oninput="renderApproverQueueList()"
+                  placeholder="Tìm mã task, Steward, lý do, mã cặp..."
+                  class="w-full pl-8 pr-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 focus:outline-none focus:border-brand-600" />
+              </div>
+              <div class="md:col-span-3">
+                <select id="approver-filter-pool" onchange="renderApproverQueueList()"
+                  class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
+                  <option value="ALL">Nhóm thực thể: Tất cả</option>
+                  <option value="ACCOUNT">ACCOUNT</option>
+                  <option value="CONTACT">CONTACT</option>
+                </select>
+              </div>
+              <div class="md:col-span-3">
+                <select id="approver-filter-decision" onchange="renderApproverQueueList()"
+                  class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
+                  <option value="ALL">Loại quyết định: Tất cả</option>
+                  <option value="DUPLICATE">DUPLICATE (same_entity)</option>
+                  <option value="RELATED">RELATED (related_but_distinct)</option>
+                  <option value="DISTINCT">DISTINCT (Khác biệt)</option>
+                  <option value="INSUFFICIENT_EVIDENCE">INSUFFICIENT_EVIDENCE</option>
+                </select>
+              </div>
+              <label class="md:col-span-2 inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 cursor-pointer select-none">
+                <input type="checkbox" id="approver-filter-warnings" onchange="renderApproverQueueList()"
+                  class="rounded border-slate-300 text-rose-600 focus:ring-rose-500" />
+                <span class="truncate">Stale / Conflict</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- APPROVER STATE 1: LOADING -->
+          <div id="approver-state-loading" class="hidden corp-card p-10 text-center space-y-3">
+            <div class="spinner-ring mx-auto"></div>
+            <div class="text-sm font-semibold text-slate-900 dark:text-white">Đang tải Approver Queue từ Backend...</div>
+            <p class="text-xs text-slate-500 font-mono">GET /api/review/proposals/pending → fallback /api/review/queue</p>
+          </div>
+
+          <!-- APPROVER STATE 2: UNAUTHORIZED (401 / 403) -->
+          <div id="approver-state-unauthorized"
+            class="hidden corp-card p-8 text-center max-w-2xl mx-auto space-y-3.5 border-amber-300 dark:border-amber-800">
+            <div class="w-12 h-12 rounded-2xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-800 flex items-center justify-center mx-auto">
+              <i class="fa-solid fa-lock text-lg"></i>
+            </div>
+            <h3 class="text-base font-bold text-slate-900 dark:text-white">Yêu cầu Xác thực / Phân quyền Approver (401 / 403)</h3>
+            <p id="approver-unauth-msg"
+              class="text-xs font-mono text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2 inline-block">
+              Missing Authorization header.
+            </p>
+            <p class="text-xs text-slate-500 dark:text-slate-400 max-w-lg mx-auto">
+              Approval API yêu cầu JWT hợp lệ kèm vai trò <code class="font-mono font-semibold">APPROVER</code> hoặc <code class="font-mono font-semibold">ADMINISTRATOR</code>. Giao diện không tự động dùng dữ liệu Mock khi thiếu quyền.
+            </p>
+            <div>
+              <button onclick="document.getElementById('approver-token-input').focus()"
+                class="btn-primary px-4 py-2 rounded-lg text-xs font-semibold">
+                <i class="fa-solid fa-key mr-1.5"></i>Nhập Bearer JWT ở thanh trên
+              </button>
+            </div>
+          </div>
+
+          <!-- APPROVER STATE 3: ERROR -->
+          <div id="approver-state-error"
+            class="hidden corp-card p-8 text-center max-w-2xl mx-auto space-y-3.5 border-rose-200 dark:border-rose-800">
+            <div class="w-12 h-12 rounded-2xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 flex items-center justify-center mx-auto">
+              <i class="fa-solid fa-triangle-exclamation text-lg"></i>
+            </div>
+            <h3 class="text-base font-bold text-slate-900 dark:text-white">Không thể tải Approver Queue từ Backend</h3>
+            <p id="approver-error-msg"
+              class="text-xs font-mono text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-lg px-3 py-2 inline-block">
+              Network Error
+            </p>
+            <div>
+              <button onclick="loadApproverQueue(false)"
+                class="btn-primary px-4 py-2 rounded-lg text-xs font-semibold">
+                <i class="fa-solid fa-rotate-right mr-1.5"></i>Thử lại Approval API
+              </button>
+            </div>
+          </div>
+
+          <!-- APPROVER STATE 4: EMPTY -->
+          <div id="approver-state-empty" class="hidden corp-card p-10 text-center max-w-xl mx-auto space-y-3">
+            <div class="w-12 h-12 rounded-2xl bg-brand-50 dark:bg-brand-900/40 text-brand-600 dark:text-brand-400 border border-brand-200 dark:border-brand-800 flex items-center justify-center mx-auto">
+              <i class="fa-solid fa-check-double text-lg"></i>
+            </div>
+            <h3 class="text-sm font-bold text-slate-900 dark:text-white">Không có đề xuất nào đang chờ phê duyệt</h3>
+            <p class="text-xs text-slate-500 dark:text-slate-400">
+              Backend phản hồi hợp lệ (<code class="font-mono">200 OK</code>) nhưng hàng đợi chờ duyệt hiện đang trống. Khi Data Steward gửi đề xuất mới, mục đó sẽ xuất hiện tại đây.
+            </p>
+            <button onclick="loadApproverQueue(false)" class="btn-outline px-4 py-1.5 rounded-lg text-xs font-semibold">
+              Kiểm tra lại
+            </button>
+          </div>
+
+          <!-- APPROVER QUEUE LIST -->
+          <div id="approver-queue-list" class="space-y-4"></div>
+
+          <!-- RECENT ADJUDICATION RESULTS (FROM BACKEND) -->
+          <div id="approver-history-card" class="hidden corp-card p-5 space-y-3">
+            <div class="flex items-center justify-between">
+              <h3 class="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                <i class="fa-solid fa-stamp text-emerald-600"></i>
+                Kết quả Phê duyệt từ Backend (Phiên hiện tại)
+              </h3>
+              <span class="text-[11px] font-mono text-slate-400">POST /api/review/tasks/{task_id}/adjudicate</span>
+            </div>
+            <div id="approver-history-list" class="divide-y divide-slate-100 dark:divide-slate-800 text-xs"></div>
+          </div>
+        </section>
       </div>
     </main>
   </div>
@@ -1948,6 +2138,47 @@
           <button id="btn-modal-submit-proposal" onclick="submitStewardProposal()"
             class="btn-primary px-4 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5">
             <i class="fa-solid fa-paper-plane"></i>Ghi nhận Đề xuất (Proposed)
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== APPROVER EVIDENCE & ADJUDICATION DRAWER (W06) ==================== -->
+  <div id="approver-modal" role="dialog" aria-modal="true"
+    onclick="if (event.target === this) closeApproverModal();"
+    class="fixed inset-0 bg-slate-950/60 backdrop-blur-xs z-50 hidden items-center justify-end">
+    <div
+      class="w-full max-w-3xl bg-white dark:bg-slate-900 h-full shadow-2xl border-l border-slate-200 dark:border-slate-800 flex flex-col justify-between">
+      <div
+        class="p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-950">
+        <div>
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-[11px] font-semibold px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">Approver Evidence Review</span>
+            <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">is_active = false (chưa kích hoạt)</span>
+          </div>
+          <h3 id="approver-modal-title" class="text-base font-bold text-slate-900 dark:text-white mt-1">
+            Kiểm tra Bằng chứng & Phê duyệt Đề xuất
+          </h3>
+        </div>
+        <button onclick="closeApproverModal()" class="btn-outline w-8 h-8 rounded-lg flex items-center justify-center">
+          <i class="fa-solid fa-xmark text-xs"></i>
+        </button>
+      </div>
+
+      <div id="approver-modal-body" class="p-6 space-y-5 flex-1 overflow-y-auto text-xs"></div>
+
+      <div
+        class="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex flex-wrap items-center justify-between gap-3">
+        <div class="text-[11px] text-slate-500 dark:text-slate-400">
+          <i class="fa-solid fa-shield-halved text-brand-600 mr-1"></i>
+          Gửi quyết định trực tiếp lên <code class="font-mono">POST /api/review/tasks/{task_id}/adjudicate</code>
+        </div>
+        <div class="flex items-center gap-2">
+          <button onclick="closeApproverModal()" class="btn-outline px-3.5 py-2 rounded-lg text-xs font-medium">Đóng</button>
+          <button id="btn-submit-adjudication" onclick="submitAdjudication()"
+            class="btn-primary px-4 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5">
+            <i class="fa-solid fa-gavel"></i> Xác nhận Quyết định Approver
           </button>
         </div>
       </div>
@@ -2081,9 +2312,29 @@
         dot: "bg-brand-500",
       },
       proposed: {
-        label: "Đã đề xuất (chưa có hiệu lực)",
+        label: "Đã đề xuất (chưa hiệu lực)",
         cls: "bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800",
         dot: "bg-amber-500",
+      },
+      held: {
+        label: "Tạm giữ (Held)",
+        cls: "bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800",
+        dot: "bg-rose-500",
+      },
+      pending_approval: {
+        label: "Chờ Approver duyệt (is_active=false)",
+        cls: "bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800",
+        dot: "bg-amber-500",
+      },
+      approved: {
+        label: "Đã phê duyệt (Approved)",
+        cls: "bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800",
+        dot: "bg-emerald-500",
+      },
+      needs_more_evidence: {
+        label: "Cần bổ sung bằng chứng",
+        cls: "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800",
+        dot: "bg-indigo-500",
       },
       approved_duplicate: {
         label: "Đã duyệt: trùng (dự phòng)",
@@ -2621,11 +2872,50 @@
     }
 
     /* ==================== FASTAPI ADAPTER (W04 + W05 COMPATIBLE) ==================== */
+    const BACKEND_RULE_LABELS = {
+      RULE_TAX_ID: "Mã số thuế",
+      RULE_TAX_CODE: "Mã số thuế",
+      RULE_COMPANY_NAME: "Tên doanh nghiệp",
+      RULE_LEGAL_NAME: "Tên pháp lý",
+      RULE_CONTACT_NAME: "Tên người liên hệ",
+      RULE_PHONE: "Số điện thoại",
+      RULE_EMAIL: "Email",
+      RULE_ADDRESS: "Địa chỉ",
+      RULE_CONFLICT_DETECTION: "Cảnh báo xung đột",
+    };
+
     const FastApiAdapter = {
-      normalizeStatus(state) {
-        if (state === "OPEN") return "new";
-        if (state === "IN_PROGRESS") return "under_review";
-        return state ?? null;
+      normalizeStatus(state, hasConflict = false) {
+        const up = String(state || "").toUpperCase();
+        if (up === "OPEN" || up === "NEW") return "new";
+        if (up === "IN_PROGRESS" || up === "UNDER_REVIEW") return "under_review";
+        if (up === "HELD" || up === "ON_HOLD" || up === "CONFLICT_HOLD") return "held";
+        if (up === "PENDING_APPROVAL" || up === "PROPOSED" || up === "SUBMITTED") return "proposed";
+        if (up === "APPROVED") return "approved";
+        if (up === "REJECTED") return "rejected";
+        if (up === "NEEDS_MORE_EVIDENCE") return "needs_more_evidence";
+        if (!up && hasConflict) return "held";
+        return up ? up.toLowerCase() : "under_review";
+      },
+
+      buildBackendReason(item, direction) {
+        if (typeof item.explanation === "string" && item.explanation.trim()) {
+          return item.explanation.trim();
+        }
+        const ruleLbl = BACKEND_RULE_LABELS[item.rule_name] || item.rule_name || "Quy tắc đối sánh";
+        const dirLbl =
+          direction === "NEGATIVE"
+            ? "Xung đột / Giảm tin cậy"
+            : direction === "POSITIVE"
+              ? "Khớp ủng hộ"
+              : "Tín hiệu trung tính";
+        const scorePart = item.similarity_score != null ? `điểm ${item.similarity_score}` : "chưa có điểm";
+        const weightPart = item.evidence_weight != null ? `trọng số ${item.evidence_weight}` : "";
+        const rawCompare =
+          item.left_raw_value != null || item.right_raw_value != null
+            ? ` [${item.left_raw_value ?? "—"} ↔ ${item.right_raw_value ?? "—"}]`
+            : "";
+        return `${dirLbl} • ${ruleLbl} (${item.field_name ?? "—"}): ${scorePart}${weightPart ? " • " + weightPart : ""}${rawCompare}`;
       },
 
       adapt(recJson, pairJson, sourceSystems = new Map()) {
@@ -2653,7 +2943,7 @@
             id: r.id,
             sourceKey: r.source_key ?? "",
             sourceSystemId: r.source_system_id,
-            source: sourceSystems.get(r.source_system_id) || "Chưa rõ nguồn",
+            source: sourceSystems.get(r.source_system_id) || payload.source_system || "Chưa rõ nguồn",
             pool,
             entityLevel: r.entity_subtype ?? null,
             recordPayload: r.record_payload,
@@ -2663,13 +2953,19 @@
             phone: rawObj.phone || "—",
             email: rawObj.email || "—",
             address: rawObj.address || "—",
-            normalized: r.normalized || {},
+            normalized: r.normalized || {
+              legal_name_cmp: norm(rawObj.legal_name),
+              tax_id_cmp: String(rawObj.tax_id || "").trim(),
+              phone_cmp: normPhone(rawObj.phone),
+              email_cmp: String(rawObj.email || "").trim().toLowerCase(),
+              address_cmp: norm(rawObj.address),
+            },
           };
         });
 
         const byId = Object.fromEntries(records.map((r) => [r.id, r]));
 
-        const pairs = rawCands.map((c) => {
+        const pairs = rawCands.map((c, idx) => {
           const recA = byId[c.left_source_record_id];
           const recB = byId[c.right_source_record_id];
           if (!c.id || !recA || !recB) {
@@ -2680,43 +2976,64 @@
           const evidenceById = new Map();
           for (const item of [...(c.evidence || []), ...(c.conflicts || [])]) {
             const direction = String(item.evidence_direction || "").toUpperCase();
+            const isConflict =
+              conflictIds.has(item.id) ||
+              direction === "NEGATIVE" ||
+              String(item.rule_name || "").toUpperCase().includes("CONFLICT") ||
+              Boolean(item.blocks_same_entity);
             const ev = {
               ...item,
-              isConflict: conflictIds.has(item.id),
+              isConflict,
               evidence_id: item.id,
               kind: item.rule_name || "—",
-              polarity: ({ POSITIVE: "supporting", NEGATIVE: "conflicting", NEUTRAL: "neutral" })[direction] || "—",
-              strength: item.strength ?? null,
-              sufficient_alone: item.sufficient_alone ?? null,
+              polarity: ({ POSITIVE: "supporting", NEGATIVE: "conflicting", NEUTRAL: "neutral" })[direction] || "neutral",
+              strength: item.strength ?? (Number(item.evidence_weight) >= 0.25 ? "strong" : "weak"),
+              sufficient_alone: item.sufficient_alone ?? false,
               sharing: item.sharing ?? null,
-              blocks_same_entity: item.blocks_same_entity ?? null,
-              explanation_source: item.explanation_source ?? null,
-              explanation: [
-                `Field: ${item.field_name ?? "—"}`,
-                `Score: ${item.similarity_score ?? "—"}`,
-                `Weight: ${item.evidence_weight ?? "—"}`,
-                `Policy: ${item.policy_version ?? "—"}`,
-                `Provenance: ${typeof item.provenance === "string" ? item.provenance : item.provenance == null ? "—" : JSON.stringify(item.provenance)}`,
-              ].join(" • "),
+              blocks_same_entity: item.blocks_same_entity ?? (isConflict && Number(item.similarity_score) === 0 ? true : false),
+              explanation_source: item.explanation_source ?? (item.policy_version ? `policy:${item.policy_version}` : "backend_rule"),
+              explanation: this.buildBackendReason(item, direction),
             };
             evidenceById.set(item.id ?? Symbol(), ev);
           }
           const evidence = [...evidenceById.values()];
+          const hasConflict = evidence.some((e) => e.isConflict);
+          const blockedFlag =
+            c.same_entity_blocked != null
+              ? Boolean(c.same_entity_blocked)
+              : evidence.some((e) => e.blocks_same_entity);
+          const positiveRules = evidence
+            .filter((e) => e.polarity === "supporting")
+            .map((e) => `${BACKEND_RULE_LABELS[e.kind] || e.kind} (${e.similarity_score ?? "—"})`);
+          const conflictRules = evidence
+            .filter((e) => e.isConflict)
+            .map((e) => `${e.field_name || e.kind}`);
+          const matchingReason = [
+            c.proposed_category ? `Đề xuất hệ thống: ${c.proposed_category}` : null,
+            c.decision_tier ? `Mức tin cậy: ${c.decision_tier}` : null,
+            positiveRules.length ? `Khớp từ Backend: ${positiveRules.join(", ")}` : null,
+            conflictRules.length ? `Cảnh báo xung đột: ${conflictRules.join(", ")}` : null,
+          ].filter(Boolean).join(" • ");
+
           return {
             pairId: c.id,
+            displayCode: `PAIR-${String(idx + 1).padStart(3, "0")}`,
             pool,
-            status: this.normalizeStatus(c.review_state),
+            status: this.normalizeStatus(c.review_state, false),
             reviewState: c.review_state ?? null,
             reviewTasks: c.review_tasks ?? [],
             proposedCategory: c.proposed_category ?? null,
             decisionTier: c.decision_tier ?? null,
+            version: c.version ?? null,
+            matchingReason,
+            hasConflict,
             ranking: {
               value: c.similarity_score ?? null,
               label: "similarity_score",
               calibrated: false,
             },
-            sameEntityBlocked: c.same_entity_blocked ?? null,
-            weakEvidenceOnly: c.weak_evidence_only ?? null,
+            sameEntityBlocked: blockedFlag,
+            weakEvidenceOnly: c.weak_evidence_only ?? false,
             recA,
             recB,
             evidence,
@@ -2812,7 +3129,7 @@
 
     /* ==================== GLOBAL VIEW STATE & CONNECTION UI ==================== */
     function renderGlobalState() {
-      const screens = ["overview", "records", "pairs", "intake", "proposals"];
+      const screens = ["overview", "records", "pairs", "intake", "proposals", "approver"];
       document
         .getElementById("global-loading")
         .classList.toggle("hidden", uiGlobalState !== "LOADING");
@@ -2853,10 +3170,15 @@
           "font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-200";
         sDot.className = "w-2 h-2 rounded-full bg-rose-500";
       } else if (isLiveApiMode && uiGlobalState === "LOADING") {
-        hBadge.textContent = "Đang tải Live FastAPI";
+        hBadge.className =
+          "px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 font-semibold text-[11px] flex items-center gap-1.5 shrink-0";
+        hBadge.innerHTML =
+          '<span class="w-1.5 h-1.5 rounded-full bg-brand-500 animate-pulse"></span><span>Đang tải Live FastAPI</span>';
         sText.textContent = "Đang tải dữ liệu";
-        sPill.textContent = "LOADING";
-        sDot.className = "w-2 h-2 bg-slate-400 rounded-full";
+        sPill.textContent = "SYNC";
+        sPill.className =
+          "font-mono text-[10px] px-1.5 py-0.5 rounded bg-brand-500/20 text-brand-200";
+        sDot.className = "w-2 h-2 bg-brand-400 rounded-full";
       } else if (isLiveApiMode) {
         hBadge.className =
           "px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-semibold text-[11px] flex items-center gap-1.5 shrink-0";
@@ -3094,14 +3416,16 @@
       el.classList.toggle("hidden");
       if (!el.classList.contains("hidden")) {
         const stats = computeMetrics();
+        const pair2 = CANDIDATE_PAIRS[1] || null;
         document.getElementById("api-inspector-json").textContent =
           JSON.stringify(
             {
-              reconciliation: {
+              bug_w05_01_reconciliation: {
                 ...API_META,
+                mode: isLiveApiMode ? "LIVE_ONLY_NO_MOCK_FALLBACK" : "EXPLICIT_MOCK_MODE",
                 ui_records_total: stats.totalRec,
                 ui_candidates_total: stats.totalPairs,
-                bug_w04_02_matched: stats.apiMatched,
+                counts_matched_100pct: stats.apiMatched,
                 synced_at: lastSyncTime,
               },
               pool_breakdown: {
@@ -3110,13 +3434,39 @@
                 account_candidates: stats.accPairs,
                 contact_candidates: stats.conPairs,
               },
-              status_summary_w05: {
+              status_breakdown: {
                 new: stats.stNew,
                 under_review: stats.stReview,
+                held: stats.stHeld,
                 proposed_not_active: stats.stProposed,
+                conflict_flagged: stats.conflictPairs,
                 same_entity_blocked: stats.blockedPairs,
-                approved_total: null,
               },
+              pair_002_reconciliation: pair2
+                ? {
+                    display_code: pair2.displayCode || "PAIR-002",
+                    candidate_uuid: pair2.pairId,
+                    left_record: {
+                      uuid: pair2.recA.id,
+                      source_key: pair2.recA.sourceKey,
+                      source_system: pair2.recA.source,
+                      legal_name: pair2.recA.name,
+                      tax_id: pair2.recA.taxId,
+                    },
+                    right_record: {
+                      uuid: pair2.recB.id,
+                      source_key: pair2.recB.sourceKey,
+                      source_system: pair2.recB.source,
+                      legal_name: pair2.recB.name,
+                      tax_id: pair2.recB.taxId,
+                    },
+                    similarity_score: pair2.ranking?.value,
+                    decision_tier: pair2.decisionTier,
+                    proposed_category: pair2.proposedCategory,
+                    evidence_count: pair2.evidence.length,
+                    matching_reason: pair2.matchingReason,
+                  }
+                : null,
             },
             null,
             2,
@@ -3133,8 +3483,9 @@
         pairs: "Hàng đợi Cặp Nghi Trùng (Candidate List)",
         intake: "Tiếp nhận Dữ liệu CSV & Phòng Kiểm thử",
         proposals: "Nhật ký Đề xuất Data Steward (is_active = false)",
+        approver: "Approver Queue — Phê duyệt Độc lập (W06)",
       };
-      ["overview", "records", "pairs", "intake", "proposals"].forEach((s) => {
+      ["overview", "records", "pairs", "intake", "proposals", "approver"].forEach((s) => {
         const nav = document.getElementById("nav-" + s);
         if (!nav) return;
         nav.className =
@@ -3142,10 +3493,11 @@
             ? "nav-item active w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-[13px] font-medium"
             : "nav-item w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-[13px] font-medium text-slate-300 hover:bg-brand-500/15 hover:text-white";
       });
-      document.getElementById("header-breadcrumb").textContent = titles[id];
+      document.getElementById("header-breadcrumb").textContent = titles[id] || "SongNhat CRM";
       if (uiGlobalState === "READY") renderGlobalState();
       document.getElementById("main-scroll").scrollTop = 0;
       if (id === "proposals") renderProposalsTable();
+      if (id === "approver") loadApproverQueue(true);
     }
 
     function toggleSidebar() {
@@ -3212,12 +3564,14 @@
       const stReview = CANDIDATE_PAIRS.filter(
         (p) => p.status === "under_review",
       ).length;
+      const stHeld = CANDIDATE_PAIRS.filter((p) => p.status === "held").length;
       const stProposed = CANDIDATE_PAIRS.filter(
         (p) => p.status === "proposed",
       ).length;
       const blockedPairs = CANDIDATE_PAIRS.filter(
         (p) => p.sameEntityBlocked,
       ).length;
+      const conflictPairs = CANDIDATE_PAIRS.filter((p) => p.hasConflict).length;
 
       return {
         totalRec,
@@ -3231,10 +3585,12 @@
         conPairs,
         stNew,
         stReview,
+        stHeld,
         stProposed,
-        stOther: totalPairs - stNew - stReview - stProposed,
+        stOther: totalPairs - stNew - stReview - stHeld - stProposed,
         unreviewed: stNew + stReview,
         blockedPairs,
+        conflictPairs,
       };
     }
 
@@ -3754,6 +4110,7 @@
         }
         if (!kw) return true;
         const hay = [
+          p.displayCode || "",
           p.pairId,
           p.recA.sourceKey,
           p.recA.id,
@@ -3790,12 +4147,13 @@
         card.innerHTML = `
             <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
               <div class="flex flex-wrap items-center gap-2">
-                <span class="font-mono font-bold text-xs text-brand-700 dark:text-brand-400">#${highlightText(p.pairId, kw)}</span>
+                ${p.displayCode ? `<span class="font-mono font-bold text-[11px] px-2 py-0.5 rounded bg-brand-600 text-white">${highlightText(p.displayCode, kw)}</span>` : ""}
+                <span class="font-mono font-semibold text-[11px] text-slate-500 dark:text-slate-400" title="Candidate UUID">#${highlightText(p.pairId, kw)}</span>
                 ${poolBadge}
                 ${getStatusPill(p.status)}
                 ${p.sameEntityBlocked ? `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-600 text-white"><i class="fa-solid fa-ban mr-1"></i>same_entity_blocked</span>` : ""}
-                ${isLiveApiMode && p.sameEntityBlocked == null ? '<span class="text-[10px] text-slate-500">Cờ chặn: chưa xác định</span>' : ""}
-                ${isLiveApiMode ? `<span class="text-[10px] text-slate-500">Tier: ${escHtml(p.decisionTier ?? "—")} • Gợi ý: ${escHtml(p.proposedCategory ?? "—")}</span>` : ""}
+                ${p.hasConflict ? `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700"><i class="fa-solid fa-triangle-exclamation mr-1"></i>Cảnh báo Conflict</span>` : ""}
+                ${isLiveApiMode ? `<span class="text-[10px] font-mono text-slate-500">Tier: ${escHtml(p.decisionTier ?? "—")} • ${escHtml(p.proposedCategory ?? "—")}</span>` : ""}
                 ${p.weakEvidenceOnly ? `<span class="px-2 py-0.5 rounded text-[10px] font-medium bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200">Chỉ có bằng chứng yếu</span>` : ""}
               </div>
               <div class="flex flex-wrap items-center gap-2">
@@ -3838,6 +4196,8 @@
                 <div class="text-[11px] text-slate-500 truncate">${highlightText(p.recB.email, kw)} • ${highlightText(p.recB.address, kw)}</div>
               </div>
             </div>
+
+            ${p.matchingReason ? `<div class="px-3 py-2 rounded-lg bg-brand-50/70 dark:bg-brand-950/35 border border-brand-200/70 dark:border-brand-800/60 text-[11px] text-slate-700 dark:text-slate-200"><strong class="text-brand-700 dark:text-brand-300"><i class="fa-solid fa-wand-magic-sparkles mr-1"></i>Lý do Matching (Backend):</strong> ${highlightText(p.matchingReason, kw)}</div>` : ""}
 
             <div class="space-y-1.5">
               <div class="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
@@ -4742,6 +5102,13 @@
           run: () => switchScreen("proposals"),
         },
         {
+          group: "Màn hình",
+          icon: "fa-gavel",
+          title: "Approver Queue (Phê duyệt W06)",
+          sub: "Xem đề xuất chờ duyệt, bằng chứng & phê duyệt Maker-Checker",
+          run: () => switchScreen("approver"),
+        },
+        {
           group: "Thao tác",
           icon: "fa-arrows-rotate",
           title: "Đồng bộ Live FastAPI",
@@ -4990,9 +5357,520 @@
       checkRealtimeDuplicate();
     }
 
+    /* ==================== W06 APPROVER QUEUE ENGINE (KAN-70) ==================== */
+    const APPROVER_TOKEN_KEY = "ai13-w06-bearer-token";
+    let APPROVER_QUEUE = [];
+    let APPROVER_HISTORY = [];
+    let APPROVER_API_META = { endpoint: null, pr20Blocker: false };
+    let approverState = "IDLE"; // LOADING | READY | EMPTY | UNAUTHORIZED | ERROR
+    let activeApproverTaskId = null;
+
+    function getApproverToken() {
+      return (localStorage.getItem(APPROVER_TOKEN_KEY) || "").trim();
+    }
+
+    function decodeJwtPayload(token) {
+      if (!token) return null;
+      try {
+        const parts = token.split(".");
+        if (parts.length !== 3) return null;
+        let b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+        while (b64.length % 4) b64 += "=";
+        return JSON.parse(atob(b64));
+      } catch {
+        return null;
+      }
+    }
+
+    function updateAuthHeaderUI() {
+      const token = getApproverToken();
+      const payload = decodeJwtPayload(token);
+      const inp = document.getElementById("approver-token-input");
+      if (inp && document.activeElement !== inp) inp.value = token;
+
+      const headerLbl = document.getElementById("header-auth-label");
+      const idPill = document.getElementById("approver-identity-pill");
+      if (!token) {
+        if (headerLbl) headerLbl.textContent = "Chưa gắn JWT";
+        if (idPill) idPill.textContent = "Chưa có token — gọi Approval API sẽ trả về 401 Unauthorized";
+      } else if (payload) {
+        const roles = Array.isArray(payload.roles) ? payload.roles.join(", ") : "";
+        if (headerLbl) headerLbl.textContent = `${payload.username || "JWT"} (${roles || "NO_ROLE"})`;
+        if (idPill) idPill.textContent = `Đã gắn JWT: ${payload.username || payload.sub} • Roles: [${roles || "—"}]`;
+      } else {
+        if (headerLbl) headerLbl.textContent = "Token không hợp lệ";
+        if (idPill) idPill.textContent = "Token hiện tại không đúng định dạng JWT (server sẽ trả 401)";
+      }
+    }
+
+    function saveApproverToken() {
+      const token = (document.getElementById("approver-token-input")?.value || "").trim();
+      if (token) localStorage.setItem(APPROVER_TOKEN_KEY, token);
+      else localStorage.removeItem(APPROVER_TOKEN_KEY);
+      updateAuthHeaderUI();
+      loadApproverQueue(false);
+    }
+
+    function clearApproverToken() {
+      localStorage.removeItem(APPROVER_TOKEN_KEY);
+      const inp = document.getElementById("approver-token-input");
+      if (inp) inp.value = "";
+      updateAuthHeaderUI();
+      loadApproverQueue(false);
+    }
+
+    function renderApproverStates() {
+      document.getElementById("approver-state-loading")?.classList.toggle("hidden", approverState !== "LOADING");
+      document.getElementById("approver-state-unauthorized")?.classList.toggle("hidden", approverState !== "UNAUTHORIZED");
+      document.getElementById("approver-state-error")?.classList.toggle("hidden", approverState !== "ERROR");
+      document.getElementById("approver-state-empty")?.classList.toggle("hidden", approverState !== "EMPTY");
+      document.getElementById("approver-queue-list")?.classList.toggle("hidden", approverState !== "READY");
+    }
+
+    async function loadApproverQueue(silent = false) {
+      updateAuthHeaderUI();
+      const token = getApproverToken();
+      const headers = { Accept: "application/json" };
+      if (token) headers.Authorization = `Bearer ${token}`;
+
+      approverState = "LOADING";
+      renderApproverStates();
+      const epBadge = document.getElementById("approver-endpoint-badge");
+      const blockerBanner = document.getElementById("approver-blocker-banner");
+      const blockerText = document.getElementById("approver-blocker-text");
+      if (epBadge) epBadge.textContent = "Đang gọi API...";
+      if (blockerBanner) blockerBanner.classList.add("hidden");
+
+      try {
+        // 1. Try PR #20 dedicated Approver Pending Proposals endpoint first
+        let res = await fetch("/api/review/proposals/pending?page=1&limit=50", { headers });
+
+        if (res.status === 401 || res.status === 403) {
+          const errBody = await res.json().catch(() => ({}));
+          approverState = "UNAUTHORIZED";
+          APPROVER_QUEUE = [];
+          document.getElementById("approver-unauth-msg").textContent =
+            `HTTP ${res.status}: ${errBody.detail || "Unauthorized / Forbidden"}`;
+          if (epBadge) epBadge.textContent = `HTTP ${res.status} Unauthorized`;
+          document.getElementById("nav-count-approver").textContent = "!";
+          renderApproverStates();
+          return;
+        }
+
+        if (res.ok) {
+          const data = await res.json();
+          APPROVER_API_META = { endpoint: "GET /api/review/proposals/pending", pr20Blocker: false };
+          APPROVER_QUEUE = (data.proposals || []).map((item) => ({
+            ...item,
+            is_active: false,
+          }));
+        } else if (res.status === 404) {
+          // 2. Fallback to existing main Approval/Queue endpoints (when PR #20 is not merged yet)
+          const qRes = await fetch("/api/review/queue?page=1&limit=50", { headers });
+          if (qRes.status === 401 || qRes.status === 403) {
+            const errBody = await qRes.json().catch(() => ({}));
+            approverState = "UNAUTHORIZED";
+            APPROVER_QUEUE = [];
+            document.getElementById("approver-unauth-msg").textContent =
+              `HTTP ${qRes.status}: ${errBody.detail || "Missing Authorization header."}`;
+            if (epBadge) epBadge.textContent = `HTTP ${qRes.status} Unauthorized`;
+            document.getElementById("nav-count-approver").textContent = "!";
+            renderApproverStates();
+            return;
+          }
+          if (!qRes.ok) {
+            const errBody = await qRes.json().catch(() => ({}));
+            throw new Error(`HTTP ${qRes.status} (/api/review/queue): ${errBody.detail || qRes.statusText}`);
+          }
+          const qData = await qRes.json();
+          const tasks = qData.tasks || [];
+          const payload = decodeJwtPayload(token);
+          const currentUid = String(payload?.sub || "").toLowerCase();
+
+          const enriched = await Promise.all(
+            tasks.map(async (t) => {
+              let prop = null;
+              try {
+                const pRes = await fetch(`/api/review/tasks/${encodeURIComponent(t.task_id)}/proposal`, { headers });
+                if (pRes.ok) prop = await pRes.json();
+              } catch { /* ignore individual missing proposal */ }
+              if (!prop) return null;
+              const matchedPair = CANDIDATE_PAIRS.find((cp) => cp.pairId === t.candidate_pair_id);
+              const isSelf = currentUid && String(prop.proposer_id || "").toLowerCase() === currentUid;
+              return {
+                proposal_id: prop.proposal_id,
+                task_id: t.task_id,
+                task_code: t.task_code,
+                task_type: t.task_type,
+                task_status: t.status,
+                priority: t.priority,
+                candidate_pair_id: t.candidate_pair_id,
+                candidate_cluster_id: t.candidate_cluster_id,
+                entity_pool: t.entity_pool,
+                proposer_id: prop.proposer_id,
+                proposer_username: prop.proposer_username,
+                decision_type: prop.decision_type,
+                relationship_type: prop.relationship_type,
+                decision_rationale: prop.decision_rationale,
+                evidence_snapshot: prop.evidence_snapshot,
+                submitted_at: prop.submitted_at,
+                can_current_user_approve: !isSelf,
+                is_evidence_stale: Boolean(prop.evidence_snapshot?.is_stale),
+                has_unresolved_conflict: Boolean(matchedPair?.hasConflict || prop.evidence_snapshot?.has_conflicts),
+                is_active: false,
+              };
+            }),
+          );
+
+          APPROVER_QUEUE = enriched.filter(Boolean);
+          APPROVER_API_META = {
+            endpoint: "GET /api/review/queue + /tasks/{id}/proposal (main)",
+            pr20Blocker: true,
+          };
+          if (blockerBanner && blockerText) {
+            blockerBanner.classList.remove("hidden");
+            blockerText.innerHTML =
+              '<strong>Ghi nhận tích hợp PR #20:</strong> Endpoint chuyên biệt <code class="font-mono">GET /api/review/proposals/pending</code> thuộc PR #20 chưa được gộp vào <code class="font-mono">main</code>. Giao diện đang kết nối trực tiếp qua Approval API hiện hữu trên <code class="font-mono">main</code> (<code class="font-mono">/api/review/queue</code>, <code class="font-mono">/proposal</code>, <code class="font-mono">/adjudicate</code>).';
+          }
+        } else {
+          const errBody = await res.json().catch(() => ({}));
+          throw new Error(`HTTP ${res.status}: ${errBody.detail || res.statusText}`);
+        }
+
+        if (epBadge) epBadge.textContent = APPROVER_API_META.endpoint;
+        document.getElementById("nav-count-approver").textContent = APPROVER_QUEUE.length;
+        document.getElementById("approver-total-badge").textContent = `${APPROVER_QUEUE.length} chờ duyệt`;
+
+        approverState = APPROVER_QUEUE.length ? "READY" : "EMPTY";
+        renderApproverStates();
+        if (approverState === "READY") renderApproverQueueList();
+        if (!silent) {
+          showToast(`Đã tải Approver Queue: ${APPROVER_QUEUE.length} đề xuất chờ duyệt.`);
+        }
+      } catch (err) {
+        approverState = "ERROR";
+        APPROVER_QUEUE = [];
+        document.getElementById("approver-error-msg").textContent = err?.message || "Lỗi kết nối Approval API";
+        if (epBadge) epBadge.textContent = "API Error";
+        renderApproverStates();
+        if (!silent) showToast("Tải Approver Queue thất bại.", "warn");
+      }
+    }
+
+    function renderApproverQueueList() {
+      const wrap = document.getElementById("approver-queue-list");
+      if (!wrap) return;
+      const kw = norm(val("approver-search-input"));
+      const poolF = val("approver-filter-pool");
+      const decF = val("approver-filter-decision");
+      const warnOnly = document.getElementById("approver-filter-warnings")?.checked;
+
+      const list = APPROVER_QUEUE.filter((item) => {
+        if (poolF !== "ALL" && String(item.entity_pool || "").toUpperCase() !== poolF) return false;
+        if (decF !== "ALL" && String(item.decision_type || "").toUpperCase() !== decF) return false;
+        if (warnOnly && !item.is_evidence_stale && !item.has_unresolved_conflict) return false;
+        if (!kw) return true;
+        return norm([
+          item.task_code,
+          item.task_id,
+          item.candidate_pair_id,
+          item.proposer_username,
+          item.decision_type,
+          item.decision_rationale,
+        ].join(" ")).includes(kw);
+      });
+
+      if (!list.length) {
+        wrap.innerHTML = `<div class="corp-card p-8 text-center text-xs text-slate-400">Không có đề xuất chờ duyệt nào khớp bộ lọc hiện tại.</div>`;
+        return;
+      }
+
+      const decLabels = {
+        DUPLICATE: "DUPLICATE (Cùng thực thể)",
+        RELATED: "RELATED (Liên quan nhưng khác biệt)",
+        DISTINCT: "DISTINCT (Hai thực thể độc lập)",
+        INSUFFICIENT_EVIDENCE: "INSUFFICIENT_EVIDENCE (Chưa đủ bằng chứng)",
+      };
+
+      wrap.innerHTML = list.map((item) => {
+        const pair = CANDIDATE_PAIRS.find((p) => p.pairId === item.candidate_pair_id);
+        const submitted = item.submitted_at ? new Date(item.submitted_at).toLocaleString("vi-VN") : "—";
+        const poolCls = String(item.entity_pool || "").toUpperCase() === "CONTACT"
+          ? "bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800"
+          : "bg-brand-50 dark:bg-brand-900/40 text-brand-700 dark:text-brand-300 border-brand-200 dark:border-brand-800";
+
+        return `
+          <div class="corp-card p-5 space-y-3.5">
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-mono font-bold text-xs text-brand-700 dark:text-brand-400">${escHtml(item.task_code || item.task_id)}</span>
+                <span class="px-2 py-0.5 rounded text-[10px] font-semibold border ${poolCls}">${escHtml(item.entity_pool || "ACCOUNT")}</span>
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                  Chờ phê duyệt • is_active = false
+                </span>
+                ${item.is_evidence_stale ? `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-600 text-white"><i class="fa-solid fa-clock-rotate-left mr-1"></i>Stale Evidence</span>` : ""}
+                ${item.has_unresolved_conflict ? `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-600 text-white"><i class="fa-solid fa-triangle-exclamation mr-1"></i>Identifier Conflict</span>` : ""}
+                ${item.can_current_user_approve === false ? `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-700 text-white"><i class="fa-solid fa-user-shield mr-1"></i>Chặn tự duyệt (Maker=Checker)</span>` : ""}
+              </div>
+              <button onclick="openApproverModal('${escHtml(item.task_id)}')"
+                class="btn-primary px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5">
+                <i class="fa-solid fa-magnifying-glass-chart"></i> Xem Evidence & Phê duyệt
+              </button>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+              <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
+                <div class="text-[10px] uppercase text-slate-400 font-semibold">Data Steward (Maker)</div>
+                <div class="font-semibold text-slate-900 dark:text-white mt-1"><i class="fa-solid fa-user-pen text-brand-600 mr-1"></i>${escHtml(item.proposer_username || item.proposer_id)}</div>
+              </div>
+              <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
+                <div class="text-[10px] uppercase text-slate-400 font-semibold">Loại quyết định đề xuất</div>
+                <div class="font-semibold text-brand-700 dark:text-brand-300 mt-1">${escHtml(decLabels[item.decision_type] || item.decision_type)}</div>
+                ${item.relationship_type ? `<div class="font-mono text-[10px] text-slate-500 mt-0.5">Quan hệ: ${escHtml(item.relationship_type)}</div>` : ""}
+              </div>
+              <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
+                <div class="text-[10px] uppercase text-slate-400 font-semibold">Thời điểm đề xuất</div>
+                <div class="font-mono text-[11px] text-slate-800 dark:text-slate-200 mt-1">${escHtml(submitted)}</div>
+              </div>
+              <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
+                <div class="text-[10px] uppercase text-slate-400 font-semibold">Cặp bản ghi liên kết</div>
+                <div class="font-mono text-[11px] text-slate-800 dark:text-slate-200 mt-1 truncate" title="${escHtml(item.candidate_pair_id || "—")}">
+                  ${pair ? `${escHtml(pair.displayCode || "")} • ${escHtml(pair.recA.sourceKey)} ↔ ${escHtml(pair.recB.sourceKey)}` : escHtml(item.candidate_pair_id || "—")}
+                </div>
+              </div>
+            </div>
+
+            <div class="p-3 rounded-xl bg-brand-50/50 dark:bg-brand-950/30 border border-brand-200/60 dark:border-brand-800/60 text-xs">
+              <span class="font-semibold text-slate-700 dark:text-slate-200">Lý do Steward:</span>
+              <span class="text-slate-600 dark:text-slate-300 ml-1">${escHtml(item.decision_rationale || "—")}</span>
+            </div>
+
+            ${pair ? `<div class="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center justify-between gap-2">
+              <span><strong>A:</strong> ${escHtml(pair.recA.name)} (MST: ${escHtml(pair.recA.taxId)}) ↔ <strong>B:</strong> ${escHtml(pair.recB.name)} (MST: ${escHtml(pair.recB.taxId)})</span>
+              <span class="font-mono">${pair.evidence.length} bằng chứng Backend</span>
+            </div>` : ""}
+          </div>`;
+      }).join("");
+    }
+
+    function openApproverModal(taskId) {
+      const item = APPROVER_QUEUE.find((x) => x.task_id === taskId);
+      if (!item) return;
+      activeApproverTaskId = taskId;
+      const pair = CANDIDATE_PAIRS.find((p) => p.pairId === item.candidate_pair_id);
+      document.getElementById("approver-modal-title").textContent =
+        `Phê duyệt ${item.task_code || item.task_id} (${item.decision_type})`;
+
+      const fields = [
+        ["Tên gốc (Raw)", "legal_name"],
+        ["Mã số thuế", "tax_id"],
+        ["Số điện thoại", "phone"],
+        ["Email", "email"],
+        ["Địa chỉ", "address"],
+      ];
+
+      const compareHtml = pair
+        ? `<div class="space-y-2">
+            <div class="font-semibold text-slate-800 dark:text-slate-100">1. Đối chiếu hai bản ghi nguồn (${escHtml(pair.displayCode || pair.pairId)}):</div>
+            <table class="w-full text-left border border-slate-200 dark:border-slate-700 rounded-lg overflow-hidden">
+              <thead>
+                <tr class="bg-slate-50 dark:bg-slate-800 text-[11px] text-slate-500">
+                  <th class="p-2">Trường</th>
+                  <th class="p-2">Bản ghi A (#${escHtml(pair.recA.sourceKey || pair.recA.id)})</th>
+                  <th class="p-2">Bản ghi B (#${escHtml(pair.recB.sourceKey || pair.recB.id)})</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                ${fields.map(([lbl, k]) => `
+                  <tr>
+                    <td class="p-2 font-medium text-slate-500">${lbl}</td>
+                    <td class="p-2 text-slate-900 dark:text-slate-100">${escHtml(pair.recA.raw?.[k] || "—")}</td>
+                    <td class="p-2 text-slate-900 dark:text-slate-100">${escHtml(pair.recB.raw?.[k] || "—")}</td>
+                  </tr>`).join("")}
+              </tbody>
+            </table>
+          </div>
+          <div class="space-y-2">
+            <div class="font-semibold text-slate-800 dark:text-slate-100">2. Bằng chứng đối sánh từ Backend (${pair.evidence.length}):</div>
+            <div class="grid grid-cols-1 gap-2">
+              ${pair.evidence.map((ev) => renderEvidenceCard(ev, "")).join("")}
+            </div>
+          </div>`
+        : `<div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 font-mono text-[11px] overflow-x-auto">
+            <div class="font-sans font-semibold mb-1.5 text-slate-700 dark:text-slate-200">Evidence Snapshot từ Proposal:</div>
+            <pre>${escHtml(JSON.stringify(item.evidence_snapshot || {}, null, 2))}</pre>
+          </div>`;
+
+      document.getElementById("approver-modal-body").innerHTML = `
+        <div id="approver-modal-feedback" class="hidden p-3.5 rounded-xl border text-xs"></div>
+
+        ${item.is_evidence_stale ? `
+          <div class="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
+            <i class="fa-solid fa-clock-rotate-left text-amber-600 mt-0.5"></i>
+            <div><strong>Cảnh báo Stale Evidence:</strong> Bằng chứng hoặc phiên bản bản ghi nguồn đã thay đổi kể từ lúc Steward gửi đề xuất. Cần xác minh lại trước khi phê duyệt.</div>
+          </div>` : ""}
+
+        ${item.has_unresolved_conflict ? `
+          <div class="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 flex items-start gap-2.5">
+            <i class="fa-solid fa-triangle-exclamation text-rose-600 mt-0.5"></i>
+            <div><strong>Cảnh báo Identifier Conflicts:</strong> Cặp bản ghi có tín hiệu xung đột định danh. Không kích hoạt trùng lặp nếu xung đột chưa được giải thích rõ.</div>
+          </div>` : ""}
+
+        ${item.can_current_user_approve === false ? `
+          <div class="p-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-start gap-2.5">
+            <i class="fa-solid fa-user-shield text-brand-600 mt-0.5"></i>
+            <div><strong>Cảnh báo Maker–Checker (Dual Control):</strong> Tài khoản JWT hiện tại trùng với người đề xuất (<code class="font-mono">${escHtml(item.proposer_username)}</code>). Backend sẽ từ chối (<code class="font-mono">403</code>) nếu tự phê duyệt.</div>
+          </div>` : ""}
+
+        <div class="p-3.5 rounded-xl bg-brand-50/70 dark:bg-brand-950/40 border border-brand-200 dark:border-brand-800 space-y-1">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-semibold text-slate-900 dark:text-white">Đề xuất của Steward <code class="font-mono text-brand-700 dark:text-brand-300">${escHtml(item.proposer_username)}</code>: <strong>${escHtml(item.decision_type)}</strong></span>
+            <span class="font-mono text-[10px] text-amber-700 dark:text-amber-300">is_active = false (chưa có hiệu lực)</span>
+          </div>
+          <p class="text-slate-600 dark:text-slate-300"><strong>Lý do:</strong> ${escHtml(item.decision_rationale)}</p>
+        </div>
+
+        ${compareHtml}
+
+        <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-3">
+          <div class="font-semibold text-slate-900 dark:text-white">3. Quyết định của Approver (Adjudication):</div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <label class="p-2.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 flex items-center gap-2 cursor-pointer">
+              <input type="radio" name="adj_action" value="APPROVE" checked onchange="onAdjActionChange()" class="text-emerald-600" />
+              <span class="font-semibold text-emerald-700 dark:text-emerald-300">APPROVE</span>
+            </label>
+            <label class="p-2.5 rounded-lg border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 flex items-center gap-2 cursor-pointer">
+              <input type="radio" name="adj_action" value="REJECT" onchange="onAdjActionChange()" class="text-rose-600" />
+              <span class="font-semibold text-rose-700 dark:text-rose-300">REJECT</span>
+            </label>
+            <label class="p-2.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 flex items-center gap-2 cursor-pointer">
+              <input type="radio" name="adj_action" value="REQUEST_MORE_EVIDENCE" onchange="onAdjActionChange()" class="text-indigo-600" />
+              <span class="font-semibold text-indigo-700 dark:text-indigo-300">Yêu cầu thêm BC</span>
+            </label>
+          </div>
+          <div id="adj-reject-wrap" class="hidden">
+            <label class="block font-medium text-rose-700 dark:text-rose-300 mb-1">Lý do từ chối (rejection_reason — bắt buộc khi REJECT) *</label>
+            <input id="adj-reject-reason" type="text" placeholder="Ghi rõ lý do bác bỏ đề xuất của Steward..."
+              class="w-full px-3 py-2 rounded-lg border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900" />
+          </div>
+          <div>
+            <label class="block font-medium text-slate-700 dark:text-slate-200 mb-1">Ghi chú phê duyệt (adjudication_notes)</label>
+            <textarea id="adj-notes" rows="2" placeholder="Ghi chú kiểm tra bằng chứng của Approver..."
+              class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"></textarea>
+          </div>
+        </div>
+      `;
+
+      const modal = document.getElementById("approver-modal");
+      modal.classList.remove("hidden");
+      modal.classList.add("flex");
+      onAdjActionChange();
+    }
+
+    function onAdjActionChange() {
+      const act = document.querySelector('input[name="adj_action"]:checked')?.value;
+      document.getElementById("adj-reject-wrap")?.classList.toggle("hidden", act !== "REJECT");
+    }
+
+    function closeApproverModal() {
+      activeApproverTaskId = null;
+      const modal = document.getElementById("approver-modal");
+      modal.classList.add("hidden");
+      modal.classList.remove("flex");
+    }
+
+    async function submitAdjudication() {
+      const item = APPROVER_QUEUE.find((x) => x.task_id === activeApproverTaskId);
+      if (!item) return;
+
+      const action = document.querySelector('input[name="adj_action"]:checked')?.value;
+      const notes = (document.getElementById("adj-notes")?.value || "").trim();
+      const rejectReason = (document.getElementById("adj-reject-reason")?.value || "").trim();
+      const fb = document.getElementById("approver-modal-feedback");
+
+      if (action === "REJECT" && !rejectReason) {
+        fb.className = "p-3.5 rounded-xl border border-rose-300 bg-rose-50 text-rose-800 text-xs";
+        fb.textContent = "Vui lòng nhập lý do từ chối (rejection_reason) khi chọn REJECT.";
+        fb.classList.remove("hidden");
+        return;
+      }
+
+      const token = getApproverToken();
+      const headers = { "Content-Type": "application/json", Accept: "application/json" };
+      if (token) headers.Authorization = `Bearer ${token}`;
+
+      const payload = {
+        task_id: item.task_id,
+        action,
+        adjudication_notes: notes || null,
+        rejection_reason: action === "REJECT" ? rejectReason : null,
+      };
+      if (!APPROVER_API_META.pr20Blocker) {
+        const pair = CANDIDATE_PAIRS.find((p) => p.pairId === item.candidate_pair_id);
+        if (item.proposal_id) payload.expected_proposal_id = item.proposal_id;
+        if (pair?.version != null) payload.expected_candidate_version = pair.version;
+      }
+
+      const btn = document.getElementById("btn-submit-adjudication");
+      btn.disabled = true;
+      btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Đang gửi Backend...';
+
+      try {
+        const res = await fetch(`/api/review/tasks/${encodeURIComponent(item.task_id)}/adjudicate`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          fb.className = "p-3.5 rounded-xl border border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/50 text-rose-800 dark:text-rose-200 text-xs font-mono";
+          fb.textContent = `HTTP ${res.status}: ${data.detail || JSON.stringify(data)}`;
+          fb.classList.remove("hidden");
+          return;
+        }
+
+        APPROVER_HISTORY.unshift(data);
+        renderApproverHistory();
+        addAuditLog(
+          `Approver xử lý ${data.task_code || item.task_id}: ${data.action_taken} → status=${data.status} (decision_id=${data.decision_id || "—"})`,
+          data.approved_by || "Approver",
+          "STEWARD",
+        );
+        closeApproverModal();
+        showToast(`Backend xác nhận ${data.action_taken} (${data.status}) cho ${data.task_code || item.task_id}.`);
+        loadApproverQueue(true);
+      } catch (err) {
+        fb.className = "p-3.5 rounded-xl border border-rose-300 bg-rose-50 text-rose-800 text-xs font-mono";
+        fb.textContent = `Lỗi kết nối: ${err?.message || err}`;
+        fb.classList.remove("hidden");
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fa-solid fa-gavel"></i> Xác nhận Quyết định Approver';
+      }
+    }
+
+    function renderApproverHistory() {
+      const card = document.getElementById("approver-history-card");
+      const list = document.getElementById("approver-history-list");
+      if (!card || !list) return;
+      card.classList.toggle("hidden", APPROVER_HISTORY.length === 0);
+      list.innerHTML = APPROVER_HISTORY.map((h) => `
+        <div class="py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span class="font-mono font-semibold text-brand-700 dark:text-brand-400">${escHtml(h.task_code || h.task_id)}</span>
+            <span class="ml-2 px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-mono text-[10px] font-semibold">${escHtml(h.action_taken)}</span>
+            <span class="ml-1.5 font-mono text-[11px] text-slate-600 dark:text-slate-300">status: ${escHtml(h.status)}</span>
+          </div>
+          <div class="font-mono text-[11px] text-slate-400">
+            Maker: ${escHtml(h.proposed_by || "—")} • Checker: ${escHtml(h.approved_by || "—")} • decision_id: ${escHtml(h.decision_id || "—")}
+          </div>
+        </div>`).join("");
+    }
+
     window.addEventListener("DOMContentLoaded", () => {
       applySavedTheme();
       initMicroInteractions();
+      updateAuthHeaderUI();
       tryConnectLiveApi(true);
     });
 
