@@ -85,3 +85,46 @@ jobs:
           FRESHNESS_THRESHOLD_BUSINESS_DAYS: 2
         run: |
           python -m pytest -v
+
+  postgres-intake-concurrency:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip check
+
+      - name: Prepare disposable PostgreSQL image
+        run: docker pull postgres:15-alpine
+
+      - name: Verify PostgreSQL intake concurrency
+        run: |
+          python -B scripts/verify_postgresql_intake_concurrency.py \
+            --run-disposable-docker --merge-gate \
+            --report-json "$RUNNER_TEMP/kan48-postgres-intake.json"
+
+      - name: Record unavailable verification
+        if: ${{ always() }}
+        run: |
+          report="$RUNNER_TEMP/kan48-postgres-intake.json"
+          if [ ! -f "$report" ]; then
+            printf '%s\n' '{"schema":1,"image":"postgres:15-alpine","mode":"merge-gate","status":"NOT TESTED","cases":[],"unavailable":"PostgreSQL verification did not produce a report"}' > "$report"
+          fi
+
+      - name: Upload sanitized PostgreSQL report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: kan48-postgres-intake
+          path: ${{ runner.temp }}/kan48-postgres-intake.json
+          if-no-files-found: error
