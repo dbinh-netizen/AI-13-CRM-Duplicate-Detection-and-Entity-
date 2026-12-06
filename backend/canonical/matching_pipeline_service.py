@@ -51,6 +51,7 @@ from backend.models.intake import (
     SourceRecordVersion,
     SourceSystem,
 )
+from backend.services.intake_processor import canonical_csv_validation_view
 
 logger = logging.getLogger(__name__)
 
@@ -59,9 +60,16 @@ def build_source_record_input(
     record: SourceRecord,
     system_code: str,
     latest_version: Optional[SourceRecordVersion] = None,
+    *,
+    canonical_csv: bool = False,
 ) -> SourceRecordInput:
     """Transform a database SourceRecord into a normalized SourceRecordInput."""
-    payload = record.record_payload or {}
+    if latest_version is not None and latest_version.source_record_id != record.id:
+        raise ValueError("Source version does not belong to the matching record")
+    # Use the selected snapshot for the same existing normalization and scoring path.
+    payload = (latest_version.raw_payload if latest_version is not None else record.record_payload) or {}
+    if canonical_csv:
+        payload = canonical_csv_validation_view(payload)
     pool = record.entity_type.upper()
 
     identifiers: List[IdentifierItem] = []
@@ -246,13 +254,16 @@ class CanonicalMatchingPipelineService:
         for r in records:
             sys_code = sys_id_map.get(r.source_system_id, "UNKNOWN")
             # Get latest version if available
-            latest_version = session.execute(
-                select(SourceRecordVersion)
+            snapshot = session.execute(
+                select(SourceRecordVersion, ImportBatch.batch_type)
+                .outerjoin(ImportBatch, ImportBatch.id == SourceRecordVersion.import_batch_id)
                 .where(SourceRecordVersion.source_record_id == r.id)
                 .order_by(SourceRecordVersion.version_number.desc())
-            ).scalars().first()
+                .limit(1)
+            ).first()
 
-            inp = build_source_record_input(r, sys_code, latest_version)
+            latest_version, batch_type = snapshot if snapshot is not None else (None, None)
+            inp = build_source_record_input(r, sys_code, latest_version, canonical_csv=batch_type == "FULL")
             record_inputs.append(inp)
 
         return record_inputs

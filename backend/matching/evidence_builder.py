@@ -142,13 +142,14 @@ class EvidenceBuilder:
             else (scoring_result.matching_run_id if scoring_result else None)
         )
 
-        # 2. Build provenance string
-        v_left = str(left.version_id) if left.version_id else f"num_{left.version_number}"
-        v_right = str(right.version_id) if right.version_id else f"num_{right.version_number}"
-        provenance_str = (
-            f"PIPELINE_CALCULATED:left_ver={v_left}:right_ver={v_right}:"
-            f"norm_ver={self.normalization_policy_version}"
-        )
+        provenance_parts = []
+        if left.version_id:
+            provenance_parts.append(f"left={left.version_id}")
+        if right.version_id:
+            provenance_parts.append(f"right={right.version_id}")
+        if self.normalization_policy_version:
+            provenance_parts.append(f"norm_ver={self.normalization_policy_version}")
+        provenance_str = ":".join(provenance_parts) or "PIPELINE_CALCULATED"
 
         items: List[EvidenceItemRecord] = []
 

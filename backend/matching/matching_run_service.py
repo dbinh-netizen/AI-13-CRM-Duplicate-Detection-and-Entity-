@@ -546,7 +546,7 @@ class MatchingRunService:
                                 "evidence_direction": item.evidence_direction,
                                 "evidence_weight": item.evidence_weight,
                                 "is_legacy_evidence": False,
-                                "provenance": (item.provenance or "PIPELINE_CALCULATED")[:100],
+                                "provenance": item.provenance or "PIPELINE_CALCULATED",
                                 "policy_version": item.policy_version,
                             }
                         )

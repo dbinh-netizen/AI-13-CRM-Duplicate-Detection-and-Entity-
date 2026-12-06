@@ -1624,7 +1624,7 @@
                 <i
                   class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs"></i>
                 <input type="text" id="pair-search-input" oninput="pairRecordId = null; debouncedRenderPairs()"
-                  placeholder="Tìm mã cặp, tên, MST, bằng chứng..."
+                  placeholder="Tìm mã cặp, Source Key, UUID, bằng chứng..."
                   class="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 focus:outline-none focus:border-brand-600" />
               </div>
             </div>
@@ -3617,8 +3617,8 @@
               </div>
             </td>
             <td class="py-3.5 px-3 align-top text-right pr-4 whitespace-nowrap">
-              <button onclick="event.stopPropagation();openCompareModal('${escHtml(item.id)}','${escHtml(item.pairId || "")}')" class="${item.pairId ? "btn-primary" : "btn-outline"} px-3 py-1.5 rounded-lg text-xs font-semibold">
-                ${item.pairId ? "Đối chiếu" : "Chi tiết"}
+              <button onclick="event.stopPropagation();openCompareModal('${escHtml(item.id)}','${escHtml(item.pairId || "")}')" class="${item.pairId && !isLiveApiMode ? "btn-primary" : "btn-outline"} px-3 py-1.5 rounded-lg text-xs font-semibold">
+                ${item.pairId && !isLiveApiMode ? "Đối chiếu" : "Chi tiết"}
               </button>
             </td>
           `;
@@ -3757,14 +3757,10 @@
           p.pairId,
           p.recA.sourceKey,
           p.recA.id,
-          p.recA.name,
-          p.recA.taxId,
-          p.recA.phone,
+          ...(isLiveApiMode ? [] : [p.recA.name, p.recA.taxId, p.recA.phone]),
           p.recB.sourceKey,
           p.recB.id,
-          p.recB.name,
-          p.recB.taxId,
-          p.recB.phone,
+          ...(isLiveApiMode ? [] : [p.recB.name, p.recB.taxId, p.recB.phone]),
           ...p.evidence.map((e) => e.explanation + " " + e.kind),
         ];
         return hay.some((v) => norm(v).includes(nk));
@@ -3802,24 +3798,25 @@
                 <span class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs text-slate-600 dark:text-slate-300" title="ranking_value • calibrated: false (không phải xác suất)">
                   ${isLiveApiMode ? "Điểm tương đồng (0–100)" : "Giá trị xếp hạng"}: <strong class="font-mono tnum text-brand-700 dark:text-brand-400">${formatRanking(p.ranking)}</strong>
                 </span>
-                <button onclick="openCompareModal('${escHtml(p.recA.id)}', '${escHtml(p.pairId)}')" class="btn-outline px-3 py-1.5 rounded-lg text-xs font-semibold">
-                  ${isLiveApiMode ? "So sánh A/B" : "Đề xuất nhanh"}
-                </button>
+                ${isLiveApiMode
+                  ? '<button disabled title="Chưa xác minh được snapshot của Matching" class="btn-outline px-3 py-1.5 rounded-lg text-xs font-semibold">So sánh A/B</button>'
+                  : `<button onclick="openCompareModal('${escHtml(p.recA.id)}', '${escHtml(p.pairId)}')" class="btn-outline px-3 py-1.5 rounded-lg text-xs font-semibold">Đề xuất nhanh</button>`}
                 <button disabled title="Mở đúng cặp trong Steward Review đang chờ KAN-53" class="btn-primary px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5">
                   <i class="fa-solid fa-up-right-from-square text-[11px]"></i> Mở Steward Review
                 </button>
               </div>
             </div>
 
+            ${isLiveApiMode ? '<p class="text-xs text-amber-700 dark:text-amber-300">Chưa thể truy xuất đúng snapshot của cặp. Bản ghi nguồn cung cấp raw gốc. So sánh A/B đang tạm khóa để tránh đối chiếu nhầm dữ liệu với bằng chứng Matching.</p>' : ""}
             <div class="grid grid-cols-1 lg:grid-cols-11 gap-3 items-center text-xs">
               <div class="lg:col-span-5 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 space-y-1">
                 <div class="flex items-center justify-between text-[11px]">
                   <span class="font-mono font-semibold text-brand-700 dark:text-brand-400">Bản ghi A • #${highlightText(getRecordSourceKey(p.recA) || "—", kw)}</span>
-                  <span class="font-mono text-slate-400">${escHtml(p.recA.source)} • ${escHtml(p.recA.entityLevel ?? "—")}</span>
+                  <span class="font-mono text-slate-400">${escHtml(p.recA.source)}${isLiveApiMode ? "" : ` • ${escHtml(p.recA.entityLevel ?? "—")}`}</span>
                 </div>
-                <div class="font-semibold text-slate-900 dark:text-white text-[13px]">${highlightText(p.recA.name, kw)}</div>
+                ${isLiveApiMode ? "" : `<div class="font-semibold text-slate-900 dark:text-white text-[13px]">${highlightText(p.recA.name, kw)}</div>
                 <div class="font-mono tnum text-[11px] text-slate-600 dark:text-slate-300">MST: <strong>${highlightText(p.recA.taxId, kw)}</strong> • SĐT: ${highlightText(p.recA.phone, kw)}</div>
-                <div class="text-[11px] text-slate-500 truncate">${highlightText(p.recA.email, kw)} • ${highlightText(p.recA.address, kw)}</div>
+                <div class="text-[11px] text-slate-500 truncate">${highlightText(p.recA.email, kw)} • ${highlightText(p.recA.address, kw)}</div>`}
               </div>
 
               <div class="lg:col-span-1 flex flex-col items-center justify-center py-1">
@@ -3831,11 +3828,11 @@
               <div class="lg:col-span-5 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 space-y-1">
                 <div class="flex items-center justify-between text-[11px]">
                   <span class="font-mono font-semibold text-brand-700 dark:text-brand-400">Bản ghi B • #${highlightText(getRecordSourceKey(p.recB) || "—", kw)}</span>
-                  <span class="font-mono text-slate-400">${escHtml(p.recB.source)} • ${escHtml(p.recB.entityLevel ?? "—")}</span>
+                  <span class="font-mono text-slate-400">${escHtml(p.recB.source)}${isLiveApiMode ? "" : ` • ${escHtml(p.recB.entityLevel ?? "—")}`}</span>
                 </div>
-                <div class="font-semibold text-slate-900 dark:text-white text-[13px]">${highlightText(p.recB.name, kw)}</div>
+                ${isLiveApiMode ? "" : `<div class="font-semibold text-slate-900 dark:text-white text-[13px]">${highlightText(p.recB.name, kw)}</div>
                 <div class="font-mono tnum text-[11px] text-slate-600 dark:text-slate-300">MST: <strong>${highlightText(p.recB.taxId, kw)}</strong> • SĐT: ${highlightText(p.recB.phone, kw)}</div>
-                <div class="text-[11px] text-slate-500 truncate">${highlightText(p.recB.email, kw)} • ${highlightText(p.recB.address, kw)}</div>
+                <div class="text-[11px] text-slate-500 truncate">${highlightText(p.recB.email, kw)} • ${highlightText(p.recB.address, kw)}</div>`}
               </div>
             </div>
 
@@ -4244,14 +4241,16 @@
         closeCompareModal();
         return showToast("Không tìm thấy UUID bản ghi nguồn.", "warn");
       }
-      const pair = pairId
+      const requestedPair = pairId
         ? CANDIDATE_PAIRS.find((p) =>
           p.pairId === pairId && (p.recA.id === recId || p.recB.id === recId))
         : null;
-      if (pairId && !pair) {
+      if (pairId && !requestedPair) {
         closeCompareModal();
         return showToast("Không tìm thấy cặp khớp với bản ghi.", "warn");
       }
+      // The Live APIs do not provide the pair's exact version snapshots.
+      const pair = isLiveApiMode ? null : requestedPair;
       activeModalPairId = pair?.pairId ?? null;
 
       const body = document.getElementById("compare-modal-body");
@@ -4278,7 +4277,10 @@
                 <span class="font-mono font-bold text-brand-700 dark:text-brand-400">#${escHtml(rec.id)} • ${escHtml(rec.source)} (${escHtml(rec.entityLevel ?? "—")})</span>
                 ${getStatusPill(rec.status)}
               </div>
-              ${rec.candidateIds?.length > 1
+              ${isLiveApiMode
+                ? '<p class="text-slate-500">Raw gốc của bản ghi nguồn. Không dùng phần này để đối chiếu bằng chứng Matching.</p>'
+                : ""}
+              ${(rec.candidateIds?.length ?? 0) > (isLiveApiMode ? 0 : 1)
                 ? `<button class="btn-outline px-3 py-1.5 rounded-lg" onclick="showCandidatesForRecord('${escHtml(rec.id)}')">Xem ${rec.candidateIds.length} cặp ứng viên</button>`
                 : ""}
               ${fields
@@ -4774,7 +4776,7 @@
         actions.push({
           group: "Cặp trùng",
           icon: "fa-code-compare",
-          title: `#${p.pairId}: ${p.recA.name}`,
+          title: isLiveApiMode ? `#${p.pairId}` : `#${p.pairId}: ${p.recA.name}`,
           sub: `${p.pool} • Giá trị xếp hạng: ${formatRanking(p.ranking)}`,
           searchText: [p.recA.sourceKey, p.recB.sourceKey].join(" "),
           run: () => {

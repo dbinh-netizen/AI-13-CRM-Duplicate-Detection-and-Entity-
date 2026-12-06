@@ -118,6 +118,6 @@ class CandidatePairEvidence(Base):
     explanation = Column(Text, nullable=True)
     explanation_source = Column(String(50), nullable=True)
     is_legacy_evidence = Column(Boolean, nullable=False, default=False)
-    provenance = Column(String(100), nullable=False, default="PIPELINE_CALCULATED")
+    provenance = Column(Text, nullable=False, default="PIPELINE_CALCULATED")
     policy_version = Column(String(50), nullable=True)
     created_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
