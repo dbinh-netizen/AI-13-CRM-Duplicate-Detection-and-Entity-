@@ -39,6 +39,7 @@ PLAN = {
     f"{NATIVE}::test_upgrade_ddl_rolls_back": ("PG-MIG-12",),
     f"{NATIVE}::test_preserves_pr14_triggers_and_rollback": ("PG-TRG-PR14", "PG-MIG-14"),
     f"{NATIVE}::test_historical_source_version_protects_raw_payload": ("PG-TRG-VERSION",),
+    f"{NATIVE}::test_historical_f2_upgrade_postgresql": ("PG-F2-HIST",),
     f"{NATIVE}::test_intake_serializes_with_forbidden_source_version_update": ("PG-SVI-22",),
     f"{W06}::test_match_snap_02": ("PG-SNAP-01",),
     f"{W06}::test_match_snap_03": ("PG-SNAP-02",),

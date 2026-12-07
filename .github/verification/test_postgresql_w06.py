@@ -25,6 +25,7 @@ from scripts.verify_postgresql_intake_concurrency import seed_historical_evidenc
 from scripts.verify_postgresql_triggers import (
     create_fixture, expect_trigger_error, verify_revision, verify_review_workflow, verify_triggers,
 )
+from test_historical_f2_migration import verify_historical_f2
 from test_w06_migration_safety import NEW_FOREIGN_KEYS, seed_w06_history, table_rows
 from test_w06_review_persistence import (
     _gold_fixture, _gold_name, _gold_provenance, _pair_version_map, _relationship_candidates,
@@ -46,6 +47,15 @@ def postgres(request):
 def _revision(engine):
     with engine.connect() as connection:
         return MigrationContext.configure(connection).get_current_revision()
+
+
+def test_historical_f2_upgrade_postgresql(postgres, tmp_path):
+    with postgres.database() as engine:
+        def migrate(revision):
+            postgres.migrate(engine, revision)
+
+        migrate("0012")
+        verify_historical_f2(engine, migrate, tmp_path)
 
 
 def _trigger_events(engine):
