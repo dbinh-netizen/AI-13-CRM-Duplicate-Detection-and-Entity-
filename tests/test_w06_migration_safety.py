@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import MetaData, Table, Text, create_engine, event, inspect, select, text
-from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects.postgresql import psycopg2
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
@@ -124,7 +124,7 @@ def seed_w06_history(engine, pair, records, evidence):
 
 
 def test_w06_historical_fixture_preserves_postgresql_uuid_identity(monkeypatch):
-    dialect = postgresql.dialect()
+    dialect = psycopg2.dialect()
     tables = Base.metadata.tables
     rows = {}
     pair, evidence = uuid4(), uuid4()
