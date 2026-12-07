@@ -95,6 +95,11 @@ IDENTITY_SQL = (
 )
 
 
+def _set_alembic_database_url(config: Config, database_url: str) -> None:
+    # Alembic's ConfigParser interpolates percent signs when it reads this value.
+    config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
+
+
 class DisposableDatabases:
     """Allocate one database per test inside the verified, owned PostgreSQL container."""
 
@@ -176,7 +181,7 @@ class DisposableDatabases:
                 and re.fullmatch(r"w06_case_[a-f0-9]{32}", url.database) is not None,
                 "Migration target is outside the disposable case database")
         config = self.config()
-        config.set_main_option("sqlalchemy.url", url.render_as_string(hide_password=False))
+        _set_alembic_database_url(config, url.render_as_string(hide_password=False))
 
         def verified_engine(configuration, prefix, **_kwargs):
             require(sa.make_url(configuration[f"{prefix}url"]) == url,
