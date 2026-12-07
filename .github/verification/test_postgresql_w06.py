@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from queue import Queue
 from threading import Event
 from time import monotonic, sleep
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from alembic.migration import MigrationContext

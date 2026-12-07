@@ -1,14 +1,18 @@
 import json
+from contextlib import nullcontext
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import MetaData, Table, Text, create_engine, event, inspect, select, text
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from backend.models import Base
 from backend.models.intake import SourceRecordVersion
 from scripts.verify_postgresql_intake_concurrency import seed_historical_evidence
 
@@ -36,7 +40,9 @@ NEW_FOREIGN_KEYS = {
 
 def insert(connection, table_name, **values):
     table = Table(table_name, MetaData(), autoload_with=connection)
-    row_id = str(uuid4())
+    row_id = uuid4()
+    if connection.dialect.name == "sqlite":
+        row_id = str(row_id)
     connection.execute(table.insert().values(id=row_id, **values))
     return row_id
 
@@ -75,7 +81,8 @@ def seed_w06_history(engine, pair, records, evidence):
         decision = insert(db, "review_decisions", review_task_id=task, decision_type="DISTINCT",
                           proposed_by=users[0], approved_by=users[1], proposed_at=now, approved_at=now,
                           status="APPROVED", decision_rationale="Synthetic retained history",
-                          evidence_snapshot={"pair": pair, "versions": list(records.values())}, created_at=now)
+                          evidence_snapshot={"pair": str(pair), "versions": [str(version) for version in records.values()]},
+                          created_at=now)
         insert(db, "pair_decision_constraints", source_record_a_id=left, source_record_b_id=right,
                review_decision_id=decision, created_at=now)
         insert(db, "audit_events", event_type="MIGRATION_FIXTURE", actor_id=users[1],
@@ -114,6 +121,41 @@ def seed_w06_history(engine, pair, records, evidence):
         "export_jobs": export, "replacement": replacement, "version": records[left],
         "right_version": records[right], "maker": users[0], "checker": users[1],
     }
+
+
+def test_w06_historical_fixture_preserves_postgresql_uuid_identity(monkeypatch):
+    dialect = postgresql.dialect()
+    tables = Base.metadata.tables
+    rows = {}
+    pair, evidence = uuid4(), uuid4()
+    records = {uuid4(): uuid4(), uuid4(): uuid4()}
+    left = min(records)
+
+    def capture_insert(statement, parameters=None):
+        if parameters is not None:
+            assert parameters["id"] == evidence
+            return
+        rows.setdefault(statement.table.name, []).append(statement.compile(dialect=dialect).params)
+
+    monkeypatch.setitem(globals(), "Table", lambda name, *_args, **_kwargs: tables[name])
+    connection = SimpleNamespace(dialect=dialect, execute=capture_insert)
+    history = seed_w06_history(SimpleNamespace(begin=lambda: nullcontext(connection)), pair, records, evidence)
+
+    decision, = rows["review_decisions"]
+    json_type = tables["review_decisions"].c.evidence_snapshot.type.dialect_impl(dialect)
+    bind_snapshot = json_type.bind_processor(dialect)
+    assert json.loads(bind_snapshot(decision["evidence_snapshot"])) == {
+        "pair": str(pair),
+        "versions": [str(version) for version in records.values()],
+    }
+    assert rows["review_tasks"][0]["candidate_pair_id"] == pair
+    assert decision["id"] == history["review_decisions"]
+    assert decision["review_task_id"] == history["review_tasks"]
+    assert rows["audit_events"][0]["target_entity_id"] == decision["id"]
+    assert rows["canonical_memberships"][0]["source_record_id"] == left
+    assert rows["canonical_memberships"][0]["review_decision_id"] == decision["id"]
+    assert rows["canonical_field_provenance"][0]["source_record_version_id"] == records[left]
+    assert isinstance(decision["id"], type(pair))
 
 
 def table_rows(engine, projection=None):

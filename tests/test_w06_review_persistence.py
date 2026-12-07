@@ -22,7 +22,7 @@ import pytest
 from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, inspect, text
-from sqlalchemy.exc import IntegrityError, MultipleResultsFound, OperationalError
+from sqlalchemy.exc import IntegrityError, InternalError, MultipleResultsFound, OperationalError
 from sqlalchemy.orm import sessionmaker
 
 from backend.canonical.activation_service import CanonicalActivationService
@@ -1813,11 +1813,18 @@ def test_end_to_end_snapshot_lineage(snapshot_db, snapshot_reviewers):
     scored_raw = snapshot_db.get(SourceRecordVersion, version_a).raw_payload.copy()
     reviewed = approved_snapshot(snapshot_db, fresh_decision)
     assert reviewed.versions == _pair_version_map(fresh)
-    with pytest.raises(IntegrityError, match="IMMUTABILITY_VIOLATION"), snapshot_db.begin_nested():
+    is_postgresql = snapshot_db.get_bind().dialect.name == "postgresql"
+    error_type = InternalError if is_postgresql else IntegrityError
+    with pytest.raises(error_type) as rejected, snapshot_db.begin_nested():
         snapshot_db.get(SourceRecordVersion, version_a).raw_payload = {"legal_name": "Forbidden"}
         snapshot_db.flush()
-    assert snapshot_db.get(SourceRecordVersion, version_a).raw_payload == scored_raw
+    assert "IMMUTABILITY_VIOLATION: source_record_versions.raw_payload cannot be changed" in str(rejected.value.orig)
+    if is_postgresql:
+        assert rejected.value.orig.pgcode == "P0001"
+    persisted_version = snapshot_db.get(SourceRecordVersion, version_a)
+    assert persisted_version.id == version_a and persisted_version.raw_payload == scored_raw
     assert approved_snapshot(snapshot_db, fresh_decision) == reviewed
+    assert _pair_version_map(fresh) == reviewed.versions
 
     record_a, v3 = _snapshot_intake(snapshot_db, "CRM_A", "Acme Alpha V3")
     assert v3 != version_a
