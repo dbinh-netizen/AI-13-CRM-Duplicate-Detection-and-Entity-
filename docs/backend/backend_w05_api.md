@@ -322,12 +322,17 @@ Ví dụ Request Body:
     {
       "task_id": "REVIEW_TASK_UUID",
       "action": "APPROVE",
+      "expected_proposal_id": "PROPOSAL_UUID",
       "adjudication_notes": "Independently reviewed"
     }
 
 Maker và Checker phải là hai người dùng độc lập.
 
 Maker không được tự phê duyệt Proposal của chính mình.
+
+Checker lấy `proposal_id` từ `GET /api/review/tasks/{task_id}/proposal` khi đọc Proposal. Sau DEFER, Maker gửi Proposal mới và Checker phải gửi ID đã đọc trong `expected_proposal_id` khi adjudicate. Caller cũ có thể bỏ trường này trên task chưa từng DEFER. Khi có ID, server luôn kiểm khớp Proposal active của task dưới cùng khóa với adjudication.
+
+Thiếu ID sau resume, dùng Proposal đã bị thay thế hoặc dùng ID của task khác trả HTTP 409. UUID sai định dạng trả HTTP 422. Maker tự adjudicate hoặc người thiếu quyền trả HTTP 403. DEFER cần lý do trong `adjudication_notes`, trả HTTP 200 với `decision_id: null` và chưa tạo Final Decision.
 
 ### 9.5. Safety Guardrails
 

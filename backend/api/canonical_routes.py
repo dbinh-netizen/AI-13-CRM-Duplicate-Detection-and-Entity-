@@ -6,16 +6,14 @@ Prefix: /canonical
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from backend.canonical.activation_service import CanonicalActivationService
 from backend.canonical.contact_account_resolver import ContactAccountResolver
-from backend.canonical.export_service import CanonicalExportService
+from backend.canonical.export_service import EXPORT_GOVERNANCE_UNAVAILABLE
 from backend.canonical.golden_record_service import GoldenRecordService
 from backend.canonical.intake_service import IntakeService
 from backend.canonical.matching_pipeline_service import CanonicalMatchingPipelineService
@@ -184,114 +182,29 @@ def consolidate_golden_records(
 
 
 @router.post("/export")
-def export_three_files(
-    export_dir: str = "data/export",
-    db: Session = Depends(get_db),
-):
-    """Produce the 3 mandatory output files and reconciliation report."""
-    export_svc = CanonicalExportService(export_dir=export_dir)
-    try:
-        report = export_svc.execute_complete_export(db)
-        db.commit()
-        return {
-            "status": "SUCCESS",
-            "export_job_id": report.export_job_id,
-            "job_code": report.job_code,
-            "output_directory": report.output_directory,
-            "files": [f.model_dump() for f in report.exported_files],
-            "reconciliation": report.reconciliation.model_dump(),
-        }
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(status_code=500, detail=str(e))
+def export_three_files(export_dir: str = "data/export"):
+    """Fail closed until an authorized export scope and audience can be resolved."""
+    raise HTTPException(status_code=403, detail=EXPORT_GOVERNANCE_UNAVAILABLE)
 
 
 @router.get("/downloads")
 def get_available_downloads(export_dir: str = "data/export"):
-    """Returns downloadable metadata and API URLs for the 3 frontend download buttons."""
-    exp_path = Path(export_dir)
-    f1_path = exp_path / "account_crosswalk_A_B.csv"
-    f2_path = exp_path / "contact_account_mapping.csv"
-    f3_path = exp_path / "songnhat_full_process_report.pdf"
-
-    return {
-        "status": "SUCCESS",
-        "description": "3 nút tải xuống kết quả đầu ra chính thức theo yêu cầu RFP SongNhat CRM",
-        "buttons": [
-            {
-                "button_id": "btn_download_account_crosswalk",
-                "label": "Tải xuống Account Crosswalk (CSV)",
-                "file_name": "account_crosswalk_A_B.csv",
-                "download_url": "/api/canonical/download/account-crosswalk",
-                "format": "CSV",
-                "columns": 18,
-                "exists": f1_path.exists(),
-                "size_bytes": f1_path.stat().st_size if f1_path.exists() else 0,
-                "description": "Ánh xạ toàn bộ Doanh nghiệp CRM_A & CRM_B sang Canonical Account ID (18 cột)",
-            },
-            {
-                "button_id": "btn_download_contact_mapping",
-                "label": "Tải xuống Contact Account Mapping (CSV)",
-                "file_name": "contact_account_mapping.csv",
-                "download_url": "/api/canonical/download/contact-account-mapping",
-                "format": "CSV",
-                "columns": 21,
-                "exists": f2_path.exists(),
-                "size_bytes": f2_path.stat().st_size if f2_path.exists() else 0,
-                "description": "Kết quả trùng Contact C↔C & Liên kết nơi công tác sang Canonical Account ID (21 cột)",
-            },
-            {
-                "button_id": "btn_download_process_pdf",
-                "label": "Tải xuống Hồ sơ Hợp nhất & Bằng chứng (PDF)",
-                "file_name": "songnhat_full_process_report.pdf",
-                "download_url": "/api/canonical/download/process-report-pdf",
-                "format": "PDF",
-                "chapters": 11,
-                "exists": f3_path.exists(),
-                "size_bytes": f3_path.stat().st_size if f3_path.exists() else 0,
-                "description": "Hồ sơ thẩm định toàn diện quá trình hợp nhất thực thể & dữ liệu vàng (11 Chương)",
-            },
-        ],
-    }
+    raise HTTPException(status_code=403, detail=EXPORT_GOVERNANCE_UNAVAILABLE)
 
 
 @router.get("/download/account-crosswalk")
 def download_account_crosswalk(export_dir: str = "data/export"):
-    """Nút 1: Tải xuống file account_crosswalk_A_B.csv."""
-    path = Path(export_dir) / "account_crosswalk_A_B.csv"
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="File account_crosswalk_A_B.csv chưa được xuất. Hãy chạy /canonical/export trước.")
-    return FileResponse(
-        path=str(path.resolve()),
-        filename="account_crosswalk_A_B.csv",
-        media_type="text/csv",
-    )
+    raise HTTPException(status_code=403, detail=EXPORT_GOVERNANCE_UNAVAILABLE)
 
 
 @router.get("/download/contact-account-mapping")
 def download_contact_account_mapping(export_dir: str = "data/export"):
-    """Nút 2: Tải xuống file contact_account_mapping.csv."""
-    path = Path(export_dir) / "contact_account_mapping.csv"
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="File contact_account_mapping.csv chưa được xuất. Hãy chạy /canonical/export trước.")
-    return FileResponse(
-        path=str(path.resolve()),
-        filename="contact_account_mapping.csv",
-        media_type="text/csv",
-    )
+    raise HTTPException(status_code=403, detail=EXPORT_GOVERNANCE_UNAVAILABLE)
 
 
 @router.get("/download/process-report-pdf")
 def download_process_report_pdf(export_dir: str = "data/export"):
-    """Nút 3: Tải xuống file songnhat_full_process_report.pdf."""
-    path = Path(export_dir) / "songnhat_full_process_report.pdf"
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="File songnhat_full_process_report.pdf chưa được xuất. Hãy chạy /canonical/export trước.")
-    return FileResponse(
-        path=str(path.resolve()),
-        filename="songnhat_full_process_report.pdf",
-        media_type="application/pdf",
-    )
+    raise HTTPException(status_code=403, detail=EXPORT_GOVERNANCE_UNAVAILABLE)
 
 
 @router.get("/entities")

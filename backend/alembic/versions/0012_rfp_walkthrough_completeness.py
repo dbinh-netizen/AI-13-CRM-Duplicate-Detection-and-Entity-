@@ -1,11 +1,10 @@
-"""RFP & Walkthrough Principles Completeness Alignment
+"""Persist W06 review data after the W05 evidence migration.
 
-Revision ID: 0011
-Revises: 0010
+Revision ID: 0012
+Revises: 0011
 Create Date: 2026-12-01 17:05:00.000000
 
-Closes remaining 6 technical gaps against SongNhat RFP (REV 01, REV 04, REV 06, REV 07, Annex C)
-and crm_entity_resolution_walkthrough_principles.html:
+Adds schema fields and states referenced by the W06 review design:
 1. entity_relationships: Add HELD and SUPERSEDED to status check constraint (HTML Step 5, REV 06).
 2. export_jobs: Add SUPERSEDED status + permitted_audience, extraction_at, unresolved_count, superseded_by_job_id (HTML Step 5, REV 07, Annex C).
 3. canonical_memberships: Add source_record_version_id FK (Annex C, REV 06).
@@ -13,6 +12,7 @@ and crm_entity_resolution_walkthrough_principles.html:
 5. canonical_fields: Add precedence_rule, review_decision_id FK, competing_values JSON (REV 04, Annex C).
 6. candidate_pairs: Add left_source_record_version_id & right_source_record_version_id FKs (Annex C).
 """
+from contextlib import contextmanager
 from typing import Sequence, Union
 
 from alembic import op
@@ -21,15 +21,107 @@ from backend.models.base import GUIDType, ISOUtcDateTime
 
 
 # revision identifiers, used by Alembic.
-revision: str = "0011"
-down_revision: Union[str, None] = "0010"
+revision: str = "0012"
+down_revision: Union[str, None] = "0011"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 
+NEW_COLUMNS = {
+    "candidate_pairs": ("left_source_record_version_id", "right_source_record_version_id"),
+    "canonical_memberships": ("source_record_version_id",),
+    "canonical_fields": ("precedence_rule", "review_decision_id", "competing_values"),
+    "export_jobs": ("permitted_audience", "extraction_at", "superseded_by_job_id", "unresolved_count"),
+}
+NEW_STATES = {
+    "entity_relationships": ("HELD", "SUPERSEDED"),
+    "export_jobs": ("SUPERSEDED",),
+    "review_tasks": ("DEFERRED",),
+    "review_decisions": ("DEFERRED",),
+}
+REBUILT_TABLES = tuple(sorted(NEW_COLUMNS.keys() | NEW_STATES.keys()))
+
+
+@contextmanager
+def _sqlite_transaction(connection):
+    driver = connection.connection.driver_connection
+    enforced = connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one()
+    if not enforced:
+        # Alembic owns the transaction, including its revision update. Take a
+        # real SQLite write lock before inspection or DDL under legacy sqlite3.
+        if not driver.in_transaction:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        yield
+        return
+
+    if driver.in_transaction:
+        raise RuntimeError("Revision 0012 requires an idle SQLite connection when foreign_keys is ON.")
+
+    # SQLite can only change foreign_keys outside a DB transaction. Alembic
+    # resumes its revision transaction after this explicit DDL transaction.
+    with op.get_context().autocommit_block():
+        connection.exec_driver_sql("PRAGMA foreign_keys = OFF")
+        try:
+            if connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one():
+                raise RuntimeError("Cannot suspend SQLite foreign keys for the revision 0012 batch rebuild.")
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+            try:
+                yield
+                connection.exec_driver_sql("COMMIT")
+            except BaseException:
+                if driver.in_transaction:
+                    connection.exec_driver_sql("ROLLBACK")
+                raise
+        finally:
+            connection.exec_driver_sql("PRAGMA foreign_keys = ON")
+            if not connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one():
+                raise RuntimeError("Could not restore SQLite foreign key enforcement after revision 0012.")
+
+
+@contextmanager
+def _schema_change(*, downgrade=False):
+    if op.get_context().as_sql:
+        raise RuntimeError("Revision 0012 requires an online connection to verify schema and preserve data.")
+    connection = op.get_bind()
+    if connection.dialect.name == "postgresql":
+        if downgrade:
+            # Prevent writers from adding W06 values after the downgrade check.
+            tables = ", ".join(REBUILT_TABLES)
+            connection.exec_driver_sql(f"LOCK TABLE {tables} IN ACCESS EXCLUSIVE MODE")
+        yield connection
+        return
+    if connection.dialect.name != "sqlite":
+        raise RuntimeError("Revision 0012 supports SQLite and PostgreSQL.")
+
+    with _sqlite_transaction(connection):
+        if connection.exec_driver_sql("PRAGMA foreign_key_check").first() is not None:
+            raise RuntimeError("SQLite has foreign key violations before revision 0012.")
+        placeholders = ", ".join("?" for _ in REBUILT_TABLES)
+        saved_triggers = connection.exec_driver_sql(
+            "SELECT sql FROM sqlite_master WHERE type = 'trigger' "
+            f"AND tbl_name IN ({placeholders}) ORDER BY name",
+            REBUILT_TABLES,
+        ).scalars().all()
+        yield connection
+        for ddl in saved_triggers:
+            connection.exec_driver_sql(ddl)
+        if connection.exec_driver_sql("PRAGMA foreign_key_check").first() is not None:
+            raise RuntimeError("Revision 0012 would leave SQLite foreign key violations.")
+
+
 def upgrade() -> None:
-    bind = op.get_bind()
-    dialect = bind.dialect.name
+    with _schema_change() as connection:
+        inspector = sa.inspect(connection)
+        provenance = next(col for col in inspector.get_columns("candidate_pair_evidence")
+                          if col["name"] == "provenance")
+        already_w06 = any(set(columns).intersection(col["name"] for col in inspector.get_columns(table))
+                          for table, columns in NEW_COLUMNS.items())
+        if not isinstance(provenance["type"], sa.Text) or already_w06:
+            raise RuntimeError("Revision 0012 expects PR #13 schema 0011 without pre-existing W06 columns.")
+        _upgrade_schema()
+
+
+def _upgrade_schema() -> None:
 
     # 1. entity_relationships: Add HELD and SUPERSEDED statuses
     with op.batch_alter_table("entity_relationships") as batch_op:
@@ -86,25 +178,6 @@ def upgrade() -> None:
             "status IN ('PENDING', 'PROPOSED', 'APPROVED', 'REJECTED', 'DEFERRED', 'SUPERSEDED')",
         )
 
-    # Re-create SQLite append-only triggers on review_decisions after batch_alter_table rebuild
-    if dialect == "sqlite":
-        op.execute("""
-            CREATE TRIGGER IF NOT EXISTS trg_review_decisions_no_update
-            BEFORE UPDATE ON review_decisions
-            FOR EACH ROW
-            BEGIN
-                SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: review_decisions cannot be updated');
-            END;
-        """)
-        op.execute("""
-            CREATE TRIGGER IF NOT EXISTS trg_review_decisions_no_delete
-            BEFORE DELETE ON review_decisions
-            FOR EACH ROW
-            BEGIN
-                SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: review_decisions cannot be deleted');
-            END;
-        """)
-
     # 5. canonical_fields: Add precedence_rule, review_decision_id, competing_values
     with op.batch_alter_table("canonical_fields") as batch_op:
         batch_op.add_column(sa.Column("precedence_rule", sa.String(100), nullable=True))
@@ -142,8 +215,31 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    bind = op.get_bind()
-    dialect = bind.dialect.name
+    with _schema_change(downgrade=True) as connection:
+        _require_lossless_downgrade(connection)
+        _downgrade_schema()
+
+
+def _require_lossless_downgrade(connection):
+    for name, states in NEW_STATES.items():
+        table = sa.table(name, sa.column("status"))
+        has_new_state = sa.select(sa.literal(1)).select_from(table).where(table.c.status.in_(states)).limit(1)
+        if connection.execute(has_new_state).scalar() is not None:
+            raise RuntimeError(f"Cannot downgrade revision 0012: {name} contains a W06 status.")
+
+    for name, columns in NEW_COLUMNS.items():
+        table = sa.table(name, *(sa.column(column) for column in columns))
+        # Only zero is equivalent to the schema's reproducible default.
+        meaningful_value = sa.or_(*(
+            column.is_not(None) if column.name != "unresolved_count" else column.is_distinct_from(0)
+            for column in table.c
+        ))
+        has_new_data = sa.select(sa.literal(1)).select_from(table).where(meaningful_value).limit(1)
+        if connection.execute(has_new_data).scalar() is not None:
+            raise RuntimeError(f"Cannot downgrade revision 0012: {name} contains W06 metadata.")
+
+
+def _downgrade_schema() -> None:
 
     with op.batch_alter_table("candidate_pairs") as batch_op:
         batch_op.drop_index("ix_candidate_pairs_right_source_record_version_id")
@@ -166,24 +262,6 @@ def downgrade() -> None:
             "chk_decision_status",
             "status IN ('PENDING', 'PROPOSED', 'APPROVED', 'REJECTED', 'SUPERSEDED')",
         )
-
-    if dialect == "sqlite":
-        op.execute("""
-            CREATE TRIGGER IF NOT EXISTS trg_review_decisions_no_update
-            BEFORE UPDATE ON review_decisions
-            FOR EACH ROW
-            BEGIN
-                SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: review_decisions cannot be updated');
-            END;
-        """)
-        op.execute("""
-            CREATE TRIGGER IF NOT EXISTS trg_review_decisions_no_delete
-            BEFORE DELETE ON review_decisions
-            FOR EACH ROW
-            BEGIN
-                SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: review_decisions cannot be deleted');
-            END;
-        """)
 
     with op.batch_alter_table("review_tasks") as batch_op:
         batch_op.drop_constraint("chk_task_status", type_="check")

@@ -6,7 +6,10 @@ Run only against the disposable GitHub Actions database.
 
 import os
 import uuid
+from pathlib import Path
 
+from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
@@ -67,6 +70,19 @@ def verify_environment():
         and engine.url.username == "crm_user",
         "Unexpected test database configuration.",
     )
+
+
+def verify_revision(connection, migrations):
+    heads = migrations.get_heads()
+    require(len(heads) == 1, f"Expected one Alembic head, found {heads}.")
+    head, = heads
+    require(
+        any(entry.revision == "0010" for entry in migrations.iterate_revisions(head, "base")),
+        f"Alembic head {head} does not include protective migration 0010.",
+    )
+    revisions = MigrationContext.configure(connection).get_current_heads()
+    require(revisions == (head,), f"Expected database revision {head}, found {revisions}.")
+    passed("PG-01", f"Alembic revision {head} includes protective migration 0010")
 
 
 def expect_trigger_error(
@@ -494,12 +510,8 @@ def main():
         transaction = connection.begin()
 
         try:
-            revision = connection.execute(
-                text("SELECT version_num FROM alembic_version")
-            ).scalar_one()
-
-            require(revision == "0011", f"Unexpected revision: {revision}")
-            passed("PG-01", "Alembic revision 0011")
+            migration_root = Path(__file__).resolve().parents[1] / "backend" / "alembic"
+            verify_revision(connection, ScriptDirectory(str(migration_root)))
 
             triggers = set(connection.execute(
                 text("""

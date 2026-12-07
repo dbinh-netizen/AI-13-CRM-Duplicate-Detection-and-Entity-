@@ -12,7 +12,7 @@ Key Responsibilities:
    - CONFLICT
    - PENDING_REVIEW
    - NO_AFFILIATION
-3. For MATCHED entities, construct valid `EntityRelationship` graph edges:
+3. Record possible affiliations as HELD `EntityRelationship` edges:
    - `PERSON_WORKS_FOR_COMPANY`
    - `PERSON_CONTACTS_BRANCH`
 4. Enforce strict graph integrity:
@@ -26,7 +26,7 @@ from __future__ import annotations
 import logging
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 from uuid import UUID
 
@@ -39,6 +39,7 @@ from backend.canonical.constants import (
     MembershipStatus,
     RelationshipTypeEnum,
 )
+from backend.canonical.snapshot_transactions import reserve_sqlite_writer
 from backend.matching.blocking_engine import (
     clean_phone_number,
     clean_tax_id,
@@ -46,7 +47,9 @@ from backend.matching.blocking_engine import (
     extract_tax_root,
     remove_vietnamese_accents,
 )
+from backend.matching.matching_run_service import generate_event_hash
 from backend.models.canonical import CanonicalEntity, CanonicalMembership, EntityRelationship
+from backend.models.governance import AuditEvent
 from backend.models.intake import SourceRecord, SourceSystem
 
 logger = logging.getLogger(__name__)
@@ -210,6 +213,11 @@ class ContactAccountResolver:
         actor_username: str = "system_contact_resolver",
     ) -> List[ContactResolutionResult]:
         """Resolve all active Contact records against Canonical Accounts."""
+        reserve_sqlite_writer(session)
+        with session.begin_nested():
+            return self._resolve_contacts(session, actor_username)
+
+    def _resolve_contacts(self, session: Session, actor_username: str) -> List[ContactResolutionResult]:
         account_profiles = self._build_account_profiles(session)
 
         # Fetch active Contacts
@@ -354,14 +362,14 @@ class ContactAccountResolver:
                 # Ambiguous: 2 top candidates too close in score -> persist HELD relationship edge (RFP REV 06 / Step 5)
                 top = candidate_matches[0]
                 if canon_contact_id and canon_contact_id != top.canonical_account_id:
-                    self._persist_relationship(
+                    self._persist_held_relationship(
                         session=session,
                         from_id=UUID(canon_contact_id),
                         to_id=UUID(top.canonical_account_id),
                         rel_type=RelationshipTypeEnum.PERSON_WORKS_FOR_COMPANY.value,
                         now_dt=now_dt,
-                        status="HELD",
                         from_source_record_id=contact.id,
+                        actor_username=actor_username,
                     )
                 results.append(
                     ContactResolutionResult(
@@ -385,16 +393,16 @@ class ContactAccountResolver:
                     else RelationshipTypeEnum.PERSON_WORKS_FOR_COMPANY.value
                 )
 
-                # Persist EntityRelationship if canonical_contact_id is available
+                # Scoring supplies evidence for review. It does not approve a relationship.
                 if canon_contact_id and canon_contact_id != top.canonical_account_id:
-                    self._persist_relationship(
+                    self._persist_held_relationship(
                         session=session,
                         from_id=UUID(canon_contact_id),
                         to_id=UUID(top.canonical_account_id),
                         rel_type=rel_type,
                         now_dt=now_dt,
-                        status="ACTIVE",
                         from_source_record_id=contact.id,
+                        actor_username=actor_username,
                     )
 
                 results.append(
@@ -404,7 +412,7 @@ class ContactAccountResolver:
                         canonical_contact_id=canon_contact_id,
                         canonical_contact_code=canon_contact_code,
                         affiliation_raw=company_affiliation_raw,
-                        resolution_status=ContactAccountResolutionStatus.MATCHED.value,
+                        resolution_status=ContactAccountResolutionStatus.PENDING_REVIEW.value,
                         canonical_account_id=top.canonical_account_id,
                         canonical_account_code=top.canonical_account_code,
                         relationship_type=rel_type,
@@ -417,14 +425,14 @@ class ContactAccountResolver:
                 # Moderate score between 0.35 and 0.65 -> PENDING_REVIEW -> persist HELD relationship edge
                 top = candidate_matches[0]
                 if canon_contact_id and canon_contact_id != top.canonical_account_id:
-                    self._persist_relationship(
+                    self._persist_held_relationship(
                         session=session,
                         from_id=UUID(canon_contact_id),
                         to_id=UUID(top.canonical_account_id),
                         rel_type=RelationshipTypeEnum.PERSON_WORKS_FOR_COMPANY.value,
                         now_dt=now_dt,
-                        status="HELD",
                         from_source_record_id=contact.id,
+                        actor_username=actor_username,
                     )
                 results.append(
                     ContactResolutionResult(
@@ -445,56 +453,69 @@ class ContactAccountResolver:
         session.flush()
         return results
 
-    def _persist_relationship(
+    def _persist_held_relationship(
         self,
         session: Session,
         from_id: UUID,
         to_id: UUID,
         rel_type: str,
         now_dt: datetime,
-        status: str = "ACTIVE",
-        from_source_record_id: Optional[UUID] = None,
+        from_source_record_id: UUID,
+        actor_username: str,
     ) -> None:
-        """Insert EntityRelationship edge (ACTIVE/HELD) and mark prior differing edges SUPERSEDED (RFP REV 06)."""
-        existing_same = session.execute(
-            select(EntityRelationship).where(
-                and_(
-                    EntityRelationship.from_canonical_id == from_id,
-                    EntityRelationship.to_canonical_id == to_id,
-                    EntityRelationship.relationship_type == rel_type,
-                    EntityRelationship.status == status,
-                    EntityRelationship.valid_to.is_(None),
-                )
-            )
-        ).scalar_one_or_none()
+        """Add a directional proposal and preserve the histories of existing relationships."""
+        session.execute(select(CanonicalEntity.id).where(CanonicalEntity.id == from_id)
+                        .with_for_update(nowait=True)).scalar_one()
+        edge_scope = (
+            EntityRelationship.from_canonical_id == from_id,
+            EntityRelationship.to_canonical_id == to_id,
+            EntityRelationship.relationship_type == rel_type,
+        )
+        existing_same = session.scalar(
+            select(EntityRelationship.id).where(
+                *edge_scope, EntityRelationship.status.in_(("ACTIVE", "HELD")), EntityRelationship.valid_to.is_(None),
+            ).limit(1)
+        )
 
         if existing_same:
             return
 
-        # Supersede any prior ACTIVE or HELD relationship for this contact to a different account or status
-        prior_edges = session.execute(
-            select(EntityRelationship).where(
-                and_(
-                    EntityRelationship.from_canonical_id == from_id,
-                    EntityRelationship.relationship_type == rel_type,
-                    EntityRelationship.status.in_(("ACTIVE", "HELD")),
-                    EntityRelationship.valid_to.is_(None),
-                )
-            )
-        ).scalars().all()
-        for prev in prior_edges:
-            prev.status = "SUPERSEDED"
-            prev.valid_to = now_dt
-
+        last_start = session.scalar(select(EntityRelationship.valid_from).where(
+            *edge_scope,
+        ).order_by(EntityRelationship.valid_from.desc()).limit(1))
+        start = max(now_dt, last_start + timedelta(microseconds=1)) if last_start else now_dt
         rel = EntityRelationship(
             id=uuid.uuid4(),
             from_canonical_id=from_id,
             to_canonical_id=to_id,
             from_source_record_id=from_source_record_id,
             relationship_type=rel_type,
-            valid_from=now_dt,
+            valid_from=start,
             valid_to=None,
-            status=status,
+            status="HELD",
             created_at=now_dt,
         )
         session.add(rel)
+        self._record_held_audit(session, rel, actor_username)
+        session.flush()
+
+    @staticmethod
+    def _record_held_audit(session: Session, relationship: EntityRelationship, actor_username: str) -> None:
+        event_type, action, target_type = "RELATIONSHIP_HELD", "CREATE", "entity_relationships"
+        target = str(relationship.id)
+        stamp = relationship.created_at
+        details = {
+            "from_canonical_id": str(relationship.from_canonical_id),
+            "to_canonical_id": str(relationship.to_canonical_id),
+            "from_source_record_id": str(relationship.from_source_record_id),
+            "relationship_type": relationship.relationship_type,
+            "previous_status": None,
+            "status": relationship.status,
+            "valid_from": relationship.valid_from.isoformat(),
+            "valid_to": None,
+        }
+        session.add(AuditEvent(
+            event_type=event_type, action=action, actor_username=actor_username,
+            target_entity_type=target_type, target_entity_id=target, details_payload=details, created_at=stamp,
+            event_hash=generate_event_hash(None, event_type, action, target_type, target, stamp.isoformat(), details),
+        ))

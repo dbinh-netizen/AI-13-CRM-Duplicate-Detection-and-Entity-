@@ -1,10 +1,10 @@
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import PlainTextResponse
 from backend.schemas import ReviewDecisionRequest
+from backend.canonical.export_service import EXPORT_GOVERNANCE_UNAVAILABLE
 from backend.services.intake import load_all_csv_records
 from backend.services.matcher import generate_candidates
 from backend.services.resolver import verify_independent_approver
-from backend.services.exporter import export_crosswalk_csv
 from backend.api.review_routes import router as review_router
 from backend.api.canonical_routes import router as canonical_router
 from backend.api.candidate_routes import router as candidate_router
@@ -41,6 +41,4 @@ def approve_decision(payload: ReviewDecisionRequest):
 
 @router.get("/export/crosswalk.csv", response_class=PlainTextResponse)
 def download_crosswalk_csv():
-    records = load_all_csv_records()
-    result = generate_candidates(records)
-    return export_crosswalk_csv(result["candidates"])
+    raise HTTPException(status_code=403, detail=EXPORT_GOVERNANCE_UNAVAILABLE)
