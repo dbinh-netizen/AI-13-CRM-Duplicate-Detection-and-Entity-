@@ -1844,7 +1844,15 @@ def test_end_to_end_snapshot_lineage(snapshot_db, snapshot_reviewers):
     stored_evidence = {row.id: (row.provenance, row.left_raw_value, row.right_raw_value)
                        for row in snapshot_db.query(CandidatePairEvidence).filter_by(candidate_pair_id=stale.id)}
     assert _pair_version_map(stale) == v1
-    stale_decision = _snapshot_approve(snapshot_db, stale, snapshot_reviewers)
+    with pytest.raises(RuntimeError, match="SourceRecordVersion changed after Matching"):
+        _snapshot_submit(snapshot_db, stale, snapshot_reviewers[0])
+    stale_task = snapshot_db.query(ReviewTask).filter_by(candidate_pair_id=stale.id).one()
+    assert stale_task.status == "OPEN"
+    assert snapshot_db.query(AuditEvent).filter_by(event_type="PROPOSAL_SUBMITTED").count() == 0
+    assert snapshot_db.query(ReviewDecision).count() == 0
+
+    # A historical approval persisted before the freshness guard must still fail activation.
+    stale_decision = _seed_historical_snapshot_approval(snapshot_db, stale, snapshot_reviewers)
     activation = CanonicalActivationService()
     with pytest.raises(ValueError, match="no longer current"):
         activation.activate_from_decision(snapshot_db, stale_decision)
