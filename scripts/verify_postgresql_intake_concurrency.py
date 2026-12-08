@@ -9,8 +9,8 @@ database output is withheld so connection details cannot enter CI logs.
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stderr, redirect_stdout
-from datetime import timedelta
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import logging
@@ -28,8 +28,9 @@ from uuid import UUID, uuid4
 IMAGE = "postgres:15-alpine"
 PGDATA = "/var/lib/postgresql/data"
 LABEL = "ai13.kan48.disposable-verification"
-PREVIOUS_REVISION = "0010"
-REVISION = "0011"
+HISTORICAL_REVISION = "0010"
+EVIDENCE_REVISION = "0011"
+W06_REVISION = "0012"
 HEADER = "source_key,source_system,entity_type,legal_name,tax_code,phone,email,address"
 CASES = (
     "migration", "historical_evidence_upgrade", "concurrent_update", "concurrent_insert", "inverse_lock_order",
@@ -140,14 +141,67 @@ def current_revision(engine):
         return conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
 
 
+def seed_historical_evidence(connection):
+    """Write a synthetic pair through the schema installed on this connection."""
+    from sqlalchemy import MetaData, Table
+
+    meta = MetaData()
+    now = datetime.now(timezone.utc)
+    uuid_type = str if connection.dialect.name == "sqlite" else lambda value: value
+
+    def insert(table_name, **values):
+        table = Table(table_name, meta, autoload_with=connection)
+        row_id = uuid_type(uuid4())
+        connection.execute(table.insert().values(id=row_id, created_at=now, **values))
+        return row_id
+
+    system_id = insert("source_systems", source_code="W06_HISTORY_FIXTURE", source_name="Synthetic History",
+                       system_type="CRM", entity_type="ACCOUNT", updated_at=now)
+    batch_id = insert("import_batches", batch_code="W06-HISTORY-FIXTURE", source_system_id=system_id,
+                      batch_type="FULL", file_name="synthetic-history.csv", file_checksum="a" * 64,
+                      file_size_bytes=0, imported_at=now, status="COMPLETED",
+                      total_rows_received=2, total_rows_valid=2)
+    records = {}
+    for index, key in enumerate(("LEFT", "RIGHT"), start=1):
+        raw = {"source_key": key, "legal_name": "Synthetic Company", "tax_code": "0101234567"}
+        record_id = insert("source_records", source_system_id=system_id, entity_type="ACCOUNT", source_key=key,
+                           import_batch_id=batch_id, record_payload=raw, updated_at=now)
+        version_id = insert("source_record_versions", source_record_id=record_id, version_number=1,
+                            import_batch_id=batch_id, row_anchor_hash=str(index) * 64, raw_payload=raw,
+                            checksum=str(index) * 64, effective_from=now)
+        records[record_id] = version_id
+
+    left, right = sorted(records)
+    run_id = insert("matching_runs", run_code="W06-HISTORICAL-EVIDENCE", entity_pool="ACCOUNT",
+                    status="COMPLETED", total_candidates=1)
+    pair_id = insert("candidate_pairs", matching_run_id=run_id, left_source_record_id=left,
+                     right_source_record_id=right, entity_type="ACCOUNT", total_score=100,
+                     decision_tier="HIGH_CONFIDENCE", proposed_category="MERGE_CANDIDATE")
+    insert("candidate_blocking_paths", candidate_pair_id=pair_id, blocking_key_name="TAX_EXACT",
+           blocking_value="0101234567")
+    evidence_id = insert("candidate_pair_evidence", candidate_pair_id=pair_id, rule_name="RULE_TAX_ID",
+                         field_name="tax_code", similarity_score=100, evidence_direction="POSITIVE",
+                         evidence_weight=1, provenance=f"left={records[left]}:right={records[right]}",
+                         policy_version="1.0-EXPERIMENTAL")
+    insert("candidate_pair_evidence", candidate_pair_id=pair_id, rule_name="LEGACY",
+           field_name="legacy", is_legacy_evidence=True, provenance="LEGACY_MIGRATION")
+    return pair_id, records, evidence_id
+
+
 def verify_migrations(report, config, sessions, engine):
     from alembic import command
     from alembic.script import ScriptDirectory
-    from sqlalchemy import Text, inspect, select
-    from backend.canonical.matching_pipeline_service import CanonicalMatchingPipelineService
-    from backend.matching.matching_engine import MatchingRunRequest
+    from sqlalchemy import Text, inspect, select, update
     from backend.models.matching import CandidatePairEvidence
     from scripts.verify_postgresql_triggers import verify_revision
+
+    scripts = ScriptDirectory.from_config(config)
+    heads = scripts.get_heads()
+    require(len(heads) == 1, "Expected exactly one migration head")
+    head, = heads
+    ancestry = {entry.revision for entry in scripts.iterate_revisions(head, "base")}
+    require({HISTORICAL_REVISION, EVIDENCE_REVISION, W06_REVISION} <= ancestry,
+            "Migration head must include historical, evidence and W06 revisions")
 
     def evidence_snapshot(db):
         return {
@@ -165,51 +219,48 @@ def verify_migrations(report, config, sessions, engine):
                         inspector.get_indexes(table), default)
 
     result(report, "migration", "IN PROGRESS")
-    command.upgrade(config, REVISION)
-    require(current_revision(engine) == REVISION, "Unexpected migrated database revision")
+    command.upgrade(config, head)
+    require(current_revision(engine) == head, "Unexpected migrated database revision")
     with engine.connect() as db:
-        verify_revision(db, ScriptDirectory.from_config(config))
-    result(report, "migration", revision=REVISION, from_empty=True, revision_guard="PASS")
+        verify_revision(db, scripts)
+    result(report, "migration", revision=head, from_empty=True, revision_guard="PASS")
 
     result(report, "historical_evidence_upgrade", "IN PROGRESS")
-    command.downgrade(config, PREVIOUS_REVISION)
-    require(current_revision(engine) == PREVIOUS_REVISION, "Historical fixture needs revision 0010")
+    command.downgrade(config, HISTORICAL_REVISION)
+    require(current_revision(engine) == HISTORICAL_REVISION, "Historical fixture needs revision 0010")
     previous_column, previous_objects = evidence_schema()
     require(previous_column["type"].length == 100, "Unexpected revision 0010 provenance type")
-    keys = {"PG-HIST-L", "PG-HIST-R"}
+    with engine.begin() as connection:
+        _, _, evidence_id = seed_historical_evidence(connection)
     with sessions() as db:
-        write(db, csv_data(*(account(key, "Historical Evidence") for key in sorted(keys))), "csv")
-        service = CanonicalMatchingPipelineService()
-        inputs = [record for record in service._fetch_records_for_systems(db, ["CRM_A"], "ACCOUNT")
-                  if record.source_key in keys]
-        matched = service.engine.execute_matching_run(
-            MatchingRunRequest(run_code="PG-HIST-EVIDENCE", entity_pool="ACCOUNT"),
-            records=inputs, session=db,
-        )
-        require(matched.status == "COMPLETED", "Historical evidence fixture failed to match")
-        rows = db.scalars(select(CandidatePairEvidence)).all()
-        require(len(rows) > 1, "Historical evidence fixture created too few rows")
-        rows[0].is_legacy_evidence = True
-        rows[0].provenance = "LEGACY_MIGRATION"
-        rows[0].policy_version = None
-        db.commit()
         historical = evidence_snapshot(db)
 
-    command.upgrade(config, REVISION)
-    require(current_revision(engine) == REVISION, "Historical upgrade did not reach head")
+    command.upgrade(config, EVIDENCE_REVISION)
+    require(current_revision(engine) == EVIDENCE_REVISION, "Historical upgrade did not reach evidence revision")
     column, objects = evidence_schema()
     require(isinstance(column["type"], Text) and column["nullable"] == previous_column["nullable"]
             and objects == previous_objects,
             "Historical upgrade changed evidence constraints, index, foreign key or default")
     with sessions() as db:
         require(evidence_snapshot(db) == historical, "Historical upgrade rewrote evidence")
-    result(report, "historical_evidence_upgrade", from_revision=PREVIOUS_REVISION,
-           revision=REVISION, evidence_rows_preserved=len(historical))
+        db.execute(update(CandidatePairEvidence).where(CandidatePairEvidence.id == evidence_id)
+                   .values(provenance="W06 synthetic long provenance " + "x" * 120))
+        db.commit()
+        long_evidence = evidence_snapshot(db)
+
+    command.upgrade(config, head)
+    require(current_revision(engine) == head, "Historical upgrade did not reach head")
+    head_column, head_objects = evidence_schema()
+    require(isinstance(head_column["type"], Text) and head_objects == objects,
+            "W06 upgrade changed the evidence schema")
+    with sessions() as db:
+        require(evidence_snapshot(db) == long_evidence, "W06 upgrade rewrote historical evidence")
+    result(report, "historical_evidence_upgrade", from_revision=HISTORICAL_REVISION,
+           via_revision=EVIDENCE_REVISION, revision=head, evidence_rows_preserved=len(long_evidence))
 
 
 def run_disposable_database(report, repo, port, user, password):
     from alembic.config import Config
-    from alembic.script import ScriptDirectory
     from sqlalchemy import create_engine
     from sqlalchemy.engine import URL, make_url
 
@@ -241,7 +292,6 @@ def run_disposable_database(report, repo, port, user, password):
         config.set_main_option("script_location", str(repo / "backend" / "alembic"))
         config.set_main_option("sqlalchemy.url", db_url)
         require(make_url(config.get_main_option("sqlalchemy.url")) == url, "Unexpected Alembic URL")
-        require(ScriptDirectory.from_config(config).get_heads() == [REVISION], "Review the new migration head")
         # DEV-13 preserves existing loggers. Disable their output for this CI harness.
         previous_logging_level = logging.root.manager.disable
         logging.disable(logging.CRITICAL)
@@ -539,6 +589,30 @@ def verify_column_quarantine(db, adapter):
         db.rollback()
 
 
+@contextmanager
+def synthetic_version_origin_conflict(session, field):
+    """Insert a version fixture with conflicting origin metadata."""
+    from sqlalchemy import event
+    from backend.models.intake import SourceRecordVersion
+
+    def seed_conflict(db, _context, _instances):
+        for version in db.new:
+            if isinstance(version, SourceRecordVersion):
+                if field == "anchor_hash":
+                    version.row_anchor_hash = "f" * 64
+                else:
+                    raw = version.raw_payload
+                    version.raw_payload = {
+                        **raw, "_provenance": {**raw["_provenance"], field: "conflicting-origin"},
+                    }
+
+    event.listen(session, "before_flush", seed_conflict)
+    try:
+        yield
+    finally:
+        event.remove(session, "before_flush", seed_conflict)
+
+
 def verify_provenance(report, sessions):
     from sqlalchemy import select
     from backend.models.intake import BatchRowResult, ImportBatch
@@ -552,19 +626,15 @@ def verify_provenance(report, sessions):
         first_code = first["batch_code"]
         require(adapter.reconcile_batch_with_db(first_code)["provenance_intact"],
                 "Initial F2 fixture is not certified")
-        _, (v1,) = history(db, "PG-F2")
-        v1.raw_payload = {
-            **v1.raw_payload,
-            "_provenance": {**v1.raw_payload["_provenance"], "source_key": "WRONG-ORIGIN"},
-        }
-        db.flush()
-        invalid = adapter.reconcile_batch_with_db(first_code)
+        with synthetic_version_origin_conflict(db, "source_key"):
+            conflicting = write(db, csv_data(account("PG-F2-CONFLICT", "Conflicting origin")), "csv")
+        require(conflicting["status"] == "COMPLETED", "Conflicting origin fixture was not persisted")
+        invalid = adapter.reconcile_batch_with_db(conflicting["batch_code"])
         require(invalid["counts_balanced"] and not invalid["provenance_intact"]
                 and invalid["row_provenance"][0]["source_record_version_id"] is None,
                 "Conflicting origin was certified")
-        db.rollback()
         require(adapter.reconcile_batch_with_db(first_code)["provenance_intact"],
-                "Origin rollback did not restore provenance")
+                "The earlier valid batch lost provenance")
         result(report, "f2_origin")
 
         result(report, "f2_timestamp", "IN PROGRESS")
@@ -760,13 +830,13 @@ def verify_raw_immutability(report, sessions):
     result(report, "raw_immutability")
 
 
-def run_container(report):
+def run_container(report, *, verify_database=run_disposable_database, name_prefix="kan48_verify"):
     repo = Path.cwd().resolve()
     require((repo / "backend/database.py").is_file() and (repo / "alembic.ini").is_file(),
             "Run from the repository root")
     run = local_docker()
     token = uuid4().hex
-    name = f"kan48_verify_{token[:16]}"
+    name = f"{name_prefix}_{token[:16]}"
     password = secrets.token_hex(24)
     runtime_env = {**os.environ, "POSTGRES_PASSWORD": password}
     container = run(
@@ -786,7 +856,7 @@ def run_container(report):
         else:
             raise VerificationError("PostgreSQL did not become ready")
         require(checked_port(run, container, token) == port, "Container port mapping changed")
-        run_disposable_database(report, repo, port, name, password)
+        verify_database(report, repo, port, name, password)
     finally:
         if inspect_owned(run, container, token, absent_ok=True) is not None:
             run("stop", "--time", "3", container)

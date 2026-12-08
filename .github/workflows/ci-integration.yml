@@ -128,3 +128,45 @@ jobs:
           name: kan48-postgres-intake
           path: ${{ runner.temp }}/kan48-postgres-intake.json
           if-no-files-found: error
+
+  postgres-w06-governance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip check
+
+      - name: Prepare disposable PostgreSQL image
+        run: docker pull postgres:15-alpine
+
+      - name: Verify W06 persistence and concurrency on PostgreSQL
+        run: |
+          python -B .github/verification/verify_postgresql_w06.py --run-disposable-docker \
+            --report-json "$RUNNER_TEMP/pr18-postgres-w06.json"
+
+      - name: Record unavailable verification
+        if: ${{ always() }}
+        run: |
+          report="$RUNNER_TEMP/pr18-postgres-w06.json"
+          if [ ! -f "$report" ]; then
+            printf '%s\n' '{"schema":1,"image":"postgres:15-alpine","status":"NOT TESTED","cases":[],"unavailable":"W06 verification did not produce a report"}' > "$report"
+          fi
+
+      - name: Upload sanitized W06 PostgreSQL report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr18-postgres-w06
+          path: ${{ runner.temp }}/pr18-postgres-w06.json
+          if-no-files-found: error

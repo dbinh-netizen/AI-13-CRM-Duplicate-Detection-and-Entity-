@@ -63,6 +63,8 @@ class CandidatePair(Base):
     matching_run_id = Column(GUIDType, ForeignKey("matching_runs.id", ondelete="CASCADE"), nullable=False, index=True)
     left_source_record_id = Column(GUIDType, nullable=False, index=True)
     right_source_record_id = Column(GUIDType, nullable=False, index=True)
+    left_source_record_version_id = Column(GUIDType, ForeignKey("source_record_versions.id", ondelete="SET NULL"), nullable=True, index=True)
+    right_source_record_version_id = Column(GUIDType, ForeignKey("source_record_versions.id", ondelete="SET NULL"), nullable=True, index=True)
     entity_type = Column(String(50), nullable=False, index=True)
     total_score = Column(Float, nullable=True)
     decision_tier = Column(String(50), nullable=False)

@@ -8,10 +8,8 @@ Exports strictly the 3 mandatory enterprise deliverables:
 2. File 2: `contact_account_mapping.csv` (21 columns: C↔C contact matching, affiliation resolution, lineage)
 3. File 3: `songnhat_full_process_report.pdf` (11 chapters: executive summary to audit manifest)
 
-Governance & Auditability:
-- Persists `ExportJob` with SHA-256 file checksum and item counts.
-- Populates `ExportManifestItem` linking export jobs to memberships.
-- Produces mathematical End-to-End Reconciliation Report.
+Artifact builders prepare manifest rows and checksums. The official export
+entry point stays closed until the scope, audience and lineage are verified.
 """
 
 from __future__ import annotations
@@ -40,7 +38,7 @@ from backend.canonical.constants import (
     ContactAccountResolutionStatus,
     MembershipStatus,
 )
-from backend.canonical.contact_account_resolver import ContactAccountResolver, ContactResolutionResult
+from backend.canonical.contact_account_resolver import ContactResolutionResult
 from backend.canonical.pdf_report_service import PdfReportService
 from backend.models.canonical import (
     CanonicalEntity,
@@ -49,11 +47,13 @@ from backend.models.canonical import (
     CanonicalMembership,
     EntityRelationship,
 )
-from backend.models.governance import AuditEvent, ExportJob, ExportManifestItem
+from backend.models.governance import ExportManifestItem
 from backend.models.intake import BatchRowResult, ImportBatch, SourceRecord, SourceRecordVersion, SourceSystem
 from backend.models.review import ReviewDecision
 
 logger = logging.getLogger(__name__)
+
+EXPORT_GOVERNANCE_UNAVAILABLE = "Export is unavailable until scope, permitted audience, and lineage are verified."
 
 
 class ExportFileResult(BaseModel):
@@ -108,8 +108,6 @@ class CanonicalExportService:
 
     def __init__(self, export_dir: Union[str, Path] = "data/export"):
         self.export_dir = Path(export_dir)
-        self.export_dir.mkdir(parents=True, exist_ok=True)
-        self.pdf_service = PdfReportService(output_dir=self.export_dir)
 
     def _get_system_code_map(self, session: Session) -> Dict[UUID, str]:
         systems = session.execute(select(SourceSystem)).scalars().all()
@@ -135,6 +133,7 @@ class CanonicalExportService:
         export_job_id: UUID,
     ) -> ExportFileResult:
         """Export File 1: `account_crosswalk_A_B.csv` (18 columns)."""
+        self.export_dir.mkdir(parents=True, exist_ok=True)
         file_path = self.export_dir / "account_crosswalk_A_B.csv"
 
         memberships = session.execute(
@@ -259,6 +258,7 @@ class CanonicalExportService:
         export_job_id: Optional[UUID] = None,
     ) -> ExportFileResult:
         """Export File 2: `contact_account_mapping.csv` (21 columns)."""
+        self.export_dir.mkdir(parents=True, exist_ok=True)
         file_path = self.export_dir / "contact_account_mapping.csv"
 
         contact_ids = [UUID(r.contact_source_record_id) for r in resolution_results if r.contact_source_record_id]
@@ -354,6 +354,7 @@ class CanonicalExportService:
         export_job_id: UUID,
     ) -> ExportFileResult:
         """Export legacy contact crosswalk alias for backward compatibility."""
+        self.export_dir.mkdir(parents=True, exist_ok=True)
         file_path = self.export_dir / "contact_crosswalk.csv"
 
         memberships = session.execute(
@@ -438,7 +439,7 @@ class CanonicalExportService:
         export_job_id: Optional[str] = None,
     ) -> ExportFileResult:
         """Export Process Audit Report: `songnhat_full_process_report.pdf` (11 Chapters)."""
-        pdf_path = self.pdf_service.generate_full_process_report(
+        pdf_path = PdfReportService(output_dir=self.export_dir).generate_full_process_report(
             session=session,
             reconciliation_data=reconciliation_report.model_dump(),
             export_job_id=export_job_id,
@@ -462,78 +463,10 @@ class CanonicalExportService:
         resolution_results: Optional[List[ContactResolutionResult]] = None,
         requested_by_id: Optional[UUID] = None,
         job_code: Optional[str] = None,
+        permitted_audience: str = "INTERNAL_OPERATIONS",
     ) -> ThreeFileOutputReport:
-        """Execute complete export producing the 3 primary crosswalk CSVs + process audit PDF."""
-        now_dt = datetime.now(timezone.utc)
-        job_id = uuid.uuid4()
-        code = job_code or f"EXPORT-JOB-{now_dt.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6]}"
-
-        export_job = ExportJob(
-            id=job_id,
-            job_code=code,
-            export_type="OFFICIAL_P2_5_DELIVERABLES",
-            status="PROCESSING",
-            requested_by=requested_by_id or self._get_or_create_system_user(session),
-            started_at=now_dt,
-            created_at=now_dt,
-        )
-        session.add(export_job)
-        session.flush()
-
-        if resolution_results is None:
-            resolver = ContactAccountResolver()
-            resolution_results = resolver.resolve_contacts(session)
-
-        # 1. Export File 1: account_crosswalk_A_B.csv
-        file1 = self.export_account_crosswalk_ab(session, job_id)
-
-        # 2. Export File 2: contact_account_mapping.csv (incorporates C↔C contact duplicate decisions & affiliations)
-        file2 = self.export_contact_account_mapping(session, resolution_results, export_job_id=job_id)
-
-        # Compute reconciliation report
-        reconciliation = self.compute_reconciliation(session, resolution_results, [file1, file2])
-
-        # 3. Export File 3: songnhat_full_process_report.pdf (11 comprehensive chapters)
-        file3 = self.export_full_process_pdf(session, reconciliation, export_job_id=code)
-
-        total_rows = file1.row_count + file2.row_count
-        export_job.status = "COMPLETED"
-        export_job.total_items_exported = total_rows
-        export_job.completed_at = datetime.now(timezone.utc)
-        export_job.file_path = str(self.export_dir.resolve())
-        export_job.file_checksum = hashlib.sha256(
-            f"{file1.file_checksum}:{file2.file_checksum}:{file3.file_checksum}".encode("utf-8")
-        ).hexdigest()
-
-        session.flush()
-
-        return ThreeFileOutputReport(
-            export_job_id=str(job_id),
-            job_code=code,
-            output_directory=str(self.export_dir.resolve()),
-            exported_files=[file1, file2, file3],
-            pdf_report=file3,
-            reconciliation=reconciliation,
-        )
-
-        total_rows = file1.row_count + file2.row_count
-        export_job.status = "COMPLETED"
-        export_job.total_items_exported = total_rows
-        export_job.completed_at = datetime.now(timezone.utc)
-        export_job.file_path = str(self.export_dir.resolve())
-        export_job.file_checksum = hashlib.sha256(
-            f"{file1.file_checksum}:{file2.file_checksum}:{file3.file_checksum}".encode("utf-8")
-        ).hexdigest()
-
-        session.flush()
-
-        return ThreeFileOutputReport(
-            export_job_id=str(job_id),
-            job_code=code,
-            output_directory=str(self.export_dir.resolve()),
-            exported_files=[file1, file2, file3],
-            reconciliation=reconciliation,
-        )
+        """Block official export before writing jobs or artifacts when governance is unverified."""
+        raise PermissionError(EXPORT_GOVERNANCE_UNAVAILABLE)
 
     def compute_reconciliation(
         self,
@@ -614,19 +547,3 @@ class CanonicalExportService:
             reconciliation_balanced=(len(discrepancies) == 0),
             discrepancies=discrepancies,
         )
-
-    def _get_or_create_system_user(self, session: Session) -> UUID:
-        from backend.models.access_control import User
-        user = session.execute(select(User).where(User.username == "system_exporter")).scalar_one_or_none()
-        if not user:
-            user = User(
-                id=uuid.uuid4(),
-                username="system_exporter",
-                email="system_exporter@songnhat.vn",
-                password_hash="system_hash",
-                full_name="System Canonical Exporter",
-                is_active=True,
-            )
-            session.add(user)
-            session.flush()
-        return user.id

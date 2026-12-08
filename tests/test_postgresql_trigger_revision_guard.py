@@ -10,13 +10,14 @@ from scripts.verify_postgresql_triggers import verify_revision
     [
         ([("0010", None)], "0010", None),
         ([("0010", None), ("0011", "0010")], "0011", None),
+        ([("0010", None), ("0011", "0010"), ("0012", "0011")], "0012", None),
         ([("0010", None), ("0011", "0010")], "0010", "Expected database revision 0011"),
         ([("0010", None), ("0011", "0010")], "0099", "found .*0099"),
         ([("0010", None), ("0011", "0010")], None, "found"),
         ([("0010", None), ("0011", "0010"), ("other", "0010")], "0011", "Expected one Alembic head"),
         ([("0011", None)], "0011", "does not include protective migration 0010"),
     ],
-    ids=["protective-head", "descendant-head", "behind-head", "unknown-revision",
+    ids=["protective-head", "descendant-head", "w06-descendant-head", "behind-head", "unknown-revision",
          "unversioned-db", "multiple-heads", "missing-protection"],
 )
 def test_revision_guard_reads_migration_graph_and_database(tmp_path, graph, database_revision, error):

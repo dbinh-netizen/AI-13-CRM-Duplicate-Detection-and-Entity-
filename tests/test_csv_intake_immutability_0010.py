@@ -1,11 +1,8 @@
 import json
 from datetime import timedelta
-from pathlib import Path
 from uuid import UUID
 
 import pytest
-from alembic import command
-from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import String, Text, create_engine, event, func, inspect, select, text, update
 from sqlalchemy.exc import IntegrityError
@@ -22,29 +19,16 @@ from backend.matching.matching_engine import MatchingRunRequest
 from backend.models.matching import CandidatePair, CandidatePairEvidence, NormalizationPolicy, NormalizedFeature
 from backend.services import run_ingestion
 from main import app
-
-
-def _migration_config(db_url: str) -> Config:
-    repo_root = Path(__file__).resolve().parents[1]
-    ini_candidates = [
-        repo_root / "alembic.ini",
-        repo_root / "backend" / "alembic.ini",
-    ]
-    ini_path = next((p for p in ini_candidates if p.exists()), None)
-
-    cfg = Config(str(ini_path)) if ini_path else Config()
-    if ini_path is None:
-        cfg.config_file_name = None
-    cfg.set_main_option("script_location", str(repo_root / "backend" / "alembic"))
-    cfg.set_main_option("sqlalchemy.url", db_url)
-    return cfg
+from scripts.verify_postgresql_intake_concurrency import (
+    seed_historical_evidence, synthetic_version_origin_conflict,
+)
 
 
 @pytest.fixture
-def migrated_session(tmp_path):
-    db_file = tmp_path / "test_migration_0010.db"
+def migrated_session(tmp_path, sqlite_migrate):
+    db_file = tmp_path / "test_migrated_head.db"
     db_url = f"sqlite:///{db_file}"
-    command.upgrade(_migration_config(db_url), "0011")
+    sqlite_migrate(db_file, "head")
 
     engine = create_engine(db_url, connect_args={"check_same_thread": False})
     SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
@@ -689,22 +673,15 @@ def test_reconciliation_rejects_conflicting_origin_metadata(migrated_session, co
     adapter = StorageAdapter(db=session)
     saved, report = store(adapter, account_csv(LEFT))
     assert report["provenance_intact"]
-    version = history(session, record_for(session, "A1"))[0]
-    # Corrupt only the isolated version fixture, leaving the raw record immutable.
-    if conflict == "anchor_hash":
-        version.row_anchor_hash = "f" * 64
-    else:
-        version.raw_payload = {
-            **version.raw_payload,
-            "_provenance": {**version.raw_payload["_provenance"], conflict: "conflicting-origin"},
-        }
-    session.flush()
-    result = adapter.reconcile_batch_with_db(saved["batch_code"])
+    with synthetic_version_origin_conflict(session, conflict):
+        conflicting, _ = store(adapter, account_csv(LEFT.replace("A1,", "A-CONFLICT,", 1)))
+    assert conflicting["status"] == "COMPLETED"
+    result = adapter.reconcile_batch_with_db(conflicting["batch_code"])
     assert result["counts_balanced"]
     assert not result["provenance_intact"]
     assert result["row_provenance"][0]["source_record_version_id"] is None
-    assert result["missing_provenance_keys"] == ["A1"]
-    session.rollback()
+    assert result["missing_provenance_keys"] == ["A-CONFLICT"]
+    assert adapter.reconcile_batch_with_db(saved["batch_code"])["provenance_intact"]
 
 
 @pytest.mark.parametrize("historical_row", ["origin", "reuse"])
@@ -933,10 +910,10 @@ def test_canonical_raw_payload_keeps_padded_headers_and_stable_key_fallback(migr
     assert len(inputs) == 1 and inputs[0].primary_name == "Acme Ltd"
 
 
-def test_migration_0011_preserves_evidence_and_guards_downgrade(tmp_path):
-    url = f"sqlite:///{tmp_path / 'evidence_history.db'}"
-    config = _migration_config(url)
-    command.upgrade(config, "0010")
+def test_migration_0011_preserves_evidence_and_guards_downgrade(tmp_path, sqlite_migrate):
+    db_file = tmp_path / "evidence_history.db"
+    url = f"sqlite:///{db_file.as_posix()}"
+    sqlite_migrate(db_file, "0010")
     engine = create_engine(url)
     table = CandidatePairEvidence.__tablename__
 
@@ -953,29 +930,18 @@ def test_migration_0011_preserves_evidence_and_guards_downgrade(tmp_path):
         )
 
     try:
-        with sessionmaker(bind=engine, autoflush=False)() as session:
-            ingest(session, account_csv(LEFT, RIGHT))
-            service = CanonicalMatchingPipelineService()
-            result = service.engine.execute_matching_run(
-                MatchingRunRequest(run_code="MIGRATION-EVIDENCE", entity_pool="ACCOUNT"),
-                records=service._fetch_records_for_systems(session, ["CRM_A"], "ACCOUNT"),
-                session=session,
-            )
-            assert result.status == "COMPLETED"
+        with engine.begin() as connection:
+            seed_historical_evidence(connection)
+        with sessionmaker(bind=engine)() as session:
             rows = session.scalars(select(CandidatePairEvidence)).all()
             assert len(rows) > 1
-            rows[0].is_legacy_evidence = True
-            rows[0].provenance = "LEGACY_MIGRATION"
-            rows[0].policy_version = None
-            session.flush()
             before = {row.id: (row.provenance, row.policy_version, row.is_legacy_evidence) for row in rows}
-            session.commit()
 
         type_before, schema_before = schema()
         assert isinstance(type_before["type"], String) and type_before["type"].length == 100
         fk, checks, indexes, triggers = schema_before
         assert fk and checks and indexes and triggers
-        command.upgrade(config, "0011")
+        sqlite_migrate(db_file, "0011")
         column, schema_after = schema()
         assert isinstance(column["type"], Text)
         assert column["nullable"] == type_before["nullable"] and column["default"] == type_before["default"]
@@ -984,13 +950,13 @@ def test_migration_0011_preserves_evidence_and_guards_downgrade(tmp_path):
             assert {row.id: (row.provenance, row.policy_version, row.is_legacy_evidence)
                     for row in session.scalars(select(CandidatePairEvidence))} == before
 
-        command.downgrade(config, "0010")
+        sqlite_migrate(db_file, "0010", downgrade=True)
         assert schema()[0]["type"].length == 100 and schema()[1] == schema_before
-        command.upgrade(config, "0011")
+        sqlite_migrate(db_file, "0011")
         with engine.begin() as connection:
             connection.execute(update(CandidatePairEvidence).values(provenance="p" * 101))
         with pytest.raises(RuntimeError, match="provenance exceeds 100"):
-            command.downgrade(config, "0010")
+            sqlite_migrate(db_file, "0010", downgrade=True)
         with engine.connect() as connection:
             assert connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() == "0011"
             assert set(connection.scalars(select(CandidatePairEvidence.provenance))) == {"p" * 101}

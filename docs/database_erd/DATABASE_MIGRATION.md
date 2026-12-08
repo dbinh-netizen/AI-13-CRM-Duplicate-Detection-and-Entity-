@@ -722,5 +722,37 @@ backend/alembic/versions/
 ├── 0006_create_canonical_resolution.py     (canonical_entities, memberships, fields, provenance, relationships)
 ├── 0007_create_governance_and_export.py    (audit_events, retention_policies, deletion_ledger, export_jobs, manifest)
 ├── 0008_migrate_legacy_data.py             (Transforms and reconciles legacy records; evidence fields remain NULL)
-└── 0009_seed_initial_governance_data.py    (Seeds 3 roles, permissions, default VN normalization policy)
+├── 0009_seed_initial_governance_data.py    (Seeds 3 roles, permissions, default VN normalization policy)
+├── 0010_w05_contract_alignment_and_immutability.py (Contract v0.2 & RFP alignment + SQL immutability triggers)
+├── 0011_expand_evidence_provenance.py      (PR #13: Candidate Evidence provenance TEXT)
+└── 0012_rfp_walkthrough_completeness.py    (W06 Review Persistence)
 ```
+
+---
+
+## 6. W05 Evidence Provenance and W06 Review Persistence
+
+- **Head Revision:** `0012` (`0009 → 0010 → 0011 → 0012`). Table count stays at **33 core business tables + 3 legacy staging tables + `alembic_version` (37 total)**.
+- **Changes introduced in `0010`:**
+  1. `source_records`: Added `entity_level`, `access_label`, `eligibility_status` + `chk_source_rec_eligibility`.
+  2. `source_identifiers`: Added `verification_status`, `valid_from`, `valid_to` + `chk_ident_temporal_validity`.
+  3. `candidate_pairs`: Made `total_score` nullable; added `version`, `same_entity_blocked`, `weak_evidence_only`.
+  4. `candidate_pair_evidence`: Added `method`, `sharing`, `blocks_same_entity`, `sufficient_alone`, `explanation`, `explanation_source`.
+  5. `review_decisions`: Added `subject`, `is_active`, `is_latest`, `evidence_snapshot`; made `approved_by`/`approved_at` nullable for W05 proposals; enforced `chk_no_self_approval` and `chk_approved_requires_approver`.
+  6. `entity_relationships`: Made `from_canonical_id`/`to_canonical_id` nullable; added `from_source_record_id`, `to_source_record_id`, `affiliation_id`.
+  7. `canonical_entities`: Added `redirect_to_canonical_id`, `retired_at`, `retirement_reason` + `RETIRED` status.
+  8. **SQL Triggers (SQLite & PostgreSQL):** `trg_source_records_immutable_raw`, `trg_review_decisions_no_update`/`_no_delete`, `trg_audit_events_no_update`/`_no_delete`.
+- **Evidence Provenance `0011` (PR #13):** Widens `candidate_pair_evidence.provenance` to `TEXT`. Downgrade to `0010` requires the existing evidence to fit the original length.
+- **Review Persistence `0012` (PR #18):**
+  1. `entity_relationships.status`: Added `'HELD'` and `'SUPERSEDED'` to `chk_rel_status` (Walkthrough Step 5, RFP REV 06).
+  2. `export_jobs`: Added `'SUPERSEDED'` to `chk_export_status` + added `permitted_audience`, `extraction_at`, `unresolved_count`, `superseded_by_job_id` (Walkthrough Step 5, RFP REV 07, Annex C).
+  3. `canonical_memberships`: Added `source_record_version_id` FK to `source_record_versions.id` (Annex C, RFP REV 06).
+  4. `review_tasks` & `review_decisions`: Added `'DEFERRED'` to `chk_task_status` and `chk_decision_status` (Walkthrough Step 3, RFP REV 01), preserving SQLite immutability triggers on `review_decisions`.
+  5. `canonical_fields`: Added `precedence_rule`, `review_decision_id` FK, and `competing_values` JSON (RFP REV 04, Annex C).
+  6. `candidate_pairs`: Added `left_source_record_version_id` and `right_source_record_version_id` FKs to `source_record_versions.id` (Annex C).
+
+SQLite batch rebuilds keep existing data and trigger definitions. If foreign key enforcement is on, revision `0012` suspends it on the Alembic connection for the rebuild, checks referential integrity before and after DDL, and restores the setting. PostgreSQL uses its transactional DDL path.
+
+Downgrade to `0011` requires an online connection. The guard rejects W06-only statuses and any populated W06 metadata before removing schema objects. `unresolved_count=0` is the only non-null reproducible default among the new fields.
+
+The former feature-only migration also used revision ID `0011`. A database with that history needs a separate transition plan based on its actual schema and backup. The `0012` upgrade expects PR #13's `TEXT` provenance and the absence of W06 columns. The revision number alone cannot identify the correct starting schema.

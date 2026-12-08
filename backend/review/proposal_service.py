@@ -35,6 +35,8 @@ from backend.models.access_control import User, Role, UserRole
 from backend.models.governance import AuditEvent
 from backend.models.matching import CandidatePair, CandidatePairEvidence
 from backend.models.review import CandidateCluster, ReviewTask, ReviewDecision
+from backend.review.snapshots import ReviewedSnapshot, capture_review_snapshot
+from backend.review.task_transactions import last_review_deferral, lock_review_task
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +78,7 @@ class ProposalView(BaseModel):
     decision_rationale: str
     evidence_snapshot: Optional[Dict[str, Any]] = None
     submitted_at: datetime
+    reviewed_snapshot: Optional[ReviewedSnapshot] = Field(default=None, exclude=True, repr=False)
 
 
 # ---------------------------------------------------------------------------
@@ -102,9 +105,7 @@ class ProposalService:
         t_uuid = UUID(str(request.task_id))
         p_uuid = UUID(str(proposer_user_id))
 
-        task = session.execute(
-            select(ReviewTask).where(ReviewTask.id == t_uuid)
-        ).scalar_one_or_none()
+        task = lock_review_task(session, t_uuid)
 
         if not task:
             raise ValueError(f"ReviewTask '{request.task_id}' not found.")
@@ -116,7 +117,8 @@ class ProposalService:
         roles = session.execute(
             select(Role.role_code)
             .join(UserRole, Role.id == UserRole.role_id)
-            .where(UserRole.user_id == p_uuid)
+            .join(User, User.id == UserRole.user_id)
+            .where(User.id == p_uuid, User.is_active.is_(True), User.status == "ACTIVE")
         ).scalars().all()
 
         allowed_roles = {"DATA_STEWARD", "ADMINISTRATOR"}
@@ -124,6 +126,12 @@ class ProposalService:
             raise ValueError(
                 f"Permission denied: User '{actor_username}' does not possess role DATA_STEWARD."
             )
+
+        if session.scalar(select(ReviewDecision.id).where(
+            ReviewDecision.review_task_id == t_uuid, ReviewDecision.status == "DEFERRED",
+        )):
+            raise ValueError("A historical deferred decision occupies this task. A reviewed transition is required.")
+        deferral = last_review_deferral(session, t_uuid) if task.status == "DEFERRED" else None
 
         # Enforce severe conflict guardrail for DUPLICATE proposals
         if request.decision_type == ProposalDecisionType.DUPLICATE and task.candidate_pair_id:
@@ -157,6 +165,7 @@ class ProposalService:
 
         now_dt = datetime.now(timezone.utc)
         proposal_id = str(uuid.uuid4())
+        reviewed_snapshot = capture_review_snapshot(session, task)
 
         # Update task status and assignment to proposer
         task.assigned_to = p_uuid
@@ -176,18 +185,25 @@ class ProposalService:
             "evidence_snapshot": request.evidence_snapshot or {},
             "submitted_at": now_dt.isoformat(),
         }
+        if reviewed_snapshot is not None:
+            proposal_payload["reviewed_snapshot"] = reviewed_snapshot.model_dump(mode="json")
+        if deferral is not None:
+            proposal_payload["resumed_from_proposal_id"] = deferral["proposal_id"]
 
         # Log PROPOSAL_SUBMITTED audit event with SHA-256 hash chaining
-        self._record_audit(
-            session=session,
-            action="PROPOSE",
-            event_type="PROPOSAL_SUBMITTED",
-            target_id=str(task.id),
-            actor=actor_username,
-            details=proposal_payload,
-        )
-
-        session.commit()
+        try:
+            self._record_audit(
+                session=session,
+                action="PROPOSE",
+                event_type="PROPOSAL_SUBMITTED",
+                target_id=str(task.id),
+                actor=actor_username,
+                details=proposal_payload,
+            )
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
 
         return ProposalView(
             proposal_id=proposal_id,
@@ -218,7 +234,7 @@ class ProposalService:
                     AuditEvent.event_type == "PROPOSAL_SUBMITTED",
                 )
             )
-            .order_by(desc(AuditEvent.created_at))
+            .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
             .limit(1)
         ).scalar_one_or_none()
 
@@ -226,6 +242,10 @@ class ProposalService:
             return None
 
         details = audit.details_payload or {}
+        deferred = last_review_deferral(session, t_uuid)
+        if deferred is not None and deferred["proposal_id"] == details.get("proposal_id"):
+            return None
+        reviewed_snapshot = details.get("reviewed_snapshot")
         return ProposalView(
             proposal_id=details.get("proposal_id", str(audit.id)),
             task_id=details.get("task_id", str(t_uuid)),
@@ -237,6 +257,7 @@ class ProposalService:
             decision_rationale=details.get("decision_rationale", ""),
             evidence_snapshot=details.get("evidence_snapshot"),
             submitted_at=audit.created_at,
+            reviewed_snapshot=reviewed_snapshot,
         )
 
     def _record_audit(
