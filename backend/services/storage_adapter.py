@@ -1,8 +1,11 @@
 import json
 import hashlib
+from collections import defaultdict
 import logging
 from datetime import datetime, timezone
 from typing import Optional
+
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 from backend.database import SessionLocal
 from backend.models import (
@@ -14,12 +17,10 @@ from backend.models import (
     SourceIdentifier,
 )
 
+from backend.services.intake_processor import CSV_ROW_COLUMN_COUNT_MISMATCH, canonical_csv_validation_view
+from backend.services.source_record_versioning import save_version, payload_checksum
+
 logger = logging.getLogger(__name__)
-
-
-def _sha256_json(data: dict) -> str:
-    canonical = json.dumps(data, sort_keys=True, ensure_ascii=False)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _extract_row_number(row_anchor: str, fallback: int) -> int:
@@ -316,14 +317,18 @@ class StorageAdapter:
                         r_num += 1
                     used_rej_rows.add(r_num)
                     raw_item = item.get("raw_payload", {})
+                    row_errors = None
+                    if item.get("reason") == CSV_ROW_COLUMN_COUNT_MISMATCH:
+                        row_errors = {"errors": [CSV_ROW_COLUMN_COUNT_MISMATCH]}
                     self.db.add(
                         BatchRowResult(
                             import_batch_id=target_batch.id,
                             row_number=r_num,
                             source_key=item.get("stable_key"),
                             row_status="REJECTED",
+                            validation_errors=row_errors,
                             quarantine_reason=error_summary,
-                            raw_row_hash=_sha256_json(raw_item),
+                            raw_row_hash=payload_checksum(raw_item),
                             raw_row_data=raw_item,
                             source_record_id=None,
                         )
@@ -404,55 +409,19 @@ class StorageAdapter:
                         "source_key": source_key,
                     },
                 }
-                row_checksum = _sha256_json(raw)
+                row_checksum = payload_checksum(raw)
                 anchor_hash = hashlib.sha256(valid["row_anchor"].encode("utf-8")).hexdigest()
 
-                existing = (
-                    self.db.query(SourceRecord)
-                    .filter(
+                db_record = self.db.execute(
+                    select(SourceRecord).where(
                         SourceRecord.source_system_id == row_sys.id,
                         SourceRecord.entity_type == entity_pool,
                         SourceRecord.source_key == source_key,
-                    )
-                    .first()
-                )
+                    ).with_for_update()
+                ).scalar_one_or_none()
 
-                if existing:
-                    # KHÔNG ghi đè SourceRecord.record_payload để tuân thủ Immutability Trigger (Migration 0010).
-                    # Chỉ tạo SourceRecordVersion mới (Append-Only Versioning) để bảo toàn lịch sử & provenance.
-                    db_record = existing
-                    now_utc = datetime.now(timezone.utc)
-
-                    current_ver = (
-                        self.db.query(SourceRecordVersion)
-                        .filter(
-                            SourceRecordVersion.source_record_id == db_record.id,
-                            SourceRecordVersion.is_current == True,
-                        )
-                        .first()
-                    )
-                    next_ver_num = (current_ver.version_number + 1) if current_ver else 2
-
-                    if not current_ver or current_ver.checksum != row_checksum:
-                        if current_ver:
-                            current_ver.is_current = False
-                            if current_ver.effective_from and now_utc > current_ver.effective_from:
-                                current_ver.effective_to = now_utc
-
-                        self.db.add(
-                            SourceRecordVersion(
-                                source_record_id=db_record.id,
-                                version_number=next_ver_num,
-                                import_batch_id=batch.id,
-                                row_anchor_hash=anchor_hash,
-                                raw_payload=payload_to_store,
-                                checksum=row_checksum,
-                                effective_from=now_utc,
-                                is_current=True,
-                            )
-                        )
-                        updated += 1
-                else:
+                is_new = db_record is None
+                if is_new:
                     db_record = SourceRecord(
                         source_system_id=row_sys.id,
                         entity_type=entity_pool,
@@ -465,18 +434,14 @@ class StorageAdapter:
                     self.db.add(db_record)
                     self.db.flush()
 
-                    self.db.add(
-                        SourceRecordVersion(
-                            source_record_id=db_record.id,
-                            version_number=1,
-                            import_batch_id=batch.id,
-                            row_anchor_hash=anchor_hash,
-                            raw_payload=payload_to_store,
-                            checksum=row_checksum,
-                            is_current=True,
-                        )
-                    )
+                version, changed = save_version(
+                    self.db, db_record, batch_id=batch.id, payload=payload_to_store,
+                    checksum=row_checksum, row_anchor_hash=anchor_hash,
+                )
+                if is_new:
                     inserted += 1
+                elif changed:
+                    updated += 1
 
                 self._sync_identifiers(db_record.id, norm)
 
@@ -496,6 +461,7 @@ class StorageAdapter:
                         raw_row_hash=row_checksum,
                         raw_row_data=raw,
                         source_record_id=db_record.id,
+                        created_at=max(datetime.now(timezone.utc), version.effective_from),
                     )
                 )
 
@@ -522,7 +488,7 @@ class StorageAdapter:
                         source_key=q.get("stable_key"),
                         row_status="QUARANTINED",
                         quarantine_reason=q.get("reason"),
-                        raw_row_hash=_sha256_json(raw_q),
+                        raw_row_hash=payload_checksum(raw_q),
                         raw_row_data=raw_q,
                         source_record_id=None,
                     )
@@ -544,7 +510,7 @@ class StorageAdapter:
                         source_key=rej.get("stable_key"),
                         row_status="REJECTED",
                         quarantine_reason=rej.get("reason"),
-                        raw_row_hash=_sha256_json(raw_rej),
+                        raw_row_hash=payload_checksum(raw_rej),
                         raw_row_data=raw_rej,
                         source_record_id=None,
                     )
@@ -598,6 +564,7 @@ class StorageAdapter:
             row_results = (
                 session.query(BatchRowResult)
                 .filter(BatchRowResult.import_batch_id == batch.id)
+                .order_by(BatchRowResult.row_number)
                 .all()
             )
             db_valid_rows = [r for r in row_results if r.row_status == "VALID"]
@@ -615,32 +582,76 @@ class StorageAdapter:
                 .all()
             )
 
+            accepted_ids = {row.source_record_id for row in db_valid_rows if row.source_record_id}
+            records_by_id = {}
+            versions_by_record = defaultdict(list)
+            batches_by_id = {}
+            origin_rows = defaultdict(list)
+            if accepted_ids:
+                records_by_id = {
+                    record.id: (record, source_code)
+                    for record, source_code in session.execute(
+                        select(SourceRecord, SourceSystem.source_code)
+                        .join(SourceSystem, SourceSystem.id == SourceRecord.source_system_id)
+                        .where(SourceRecord.id.in_(accepted_ids))
+                    )
+                }
+                first_observed = min(row.created_at for row in db_valid_rows)
+                last_observed = max(row.created_at for row in db_valid_rows)
+                # Include versions created by this batch even if a bad timestamp
+                # places the row outside their recorded effective interval.
+                for version, origin_batch in session.execute(
+                    select(SourceRecordVersion, ImportBatch)
+                    .join(ImportBatch, ImportBatch.id == SourceRecordVersion.import_batch_id)
+                    .where(
+                        SourceRecordVersion.source_record_id.in_(accepted_ids),
+                        (SourceRecordVersion.import_batch_id == batch.id)
+                        | (
+                            (SourceRecordVersion.effective_from <= last_observed)
+                            & (
+                                SourceRecordVersion.effective_to.is_(None)
+                                | (SourceRecordVersion.effective_to > first_observed)
+                            )
+                        ),
+                    )
+                ):
+                    versions_by_record[version.source_record_id].append(version)
+                    batches_by_id[origin_batch.id] = origin_batch
+                if batches_by_id:
+                    for origin in session.scalars(
+                        select(BatchRowResult).where(
+                            BatchRowResult.import_batch_id.in_(batches_by_id),
+                            BatchRowResult.source_record_id.in_(accepted_ids),
+                            BatchRowResult.row_status == "VALID",
+                        )
+                    ):
+                        origin_rows[origin.import_batch_id, origin.source_record_id].append(origin)
+
             missing_provenance_keys = []
-            verified_count = 0
+            row_provenance = []
+            for row in row_results:
+                identity = records_by_id.get(row.source_record_id)
+                version = None
+                if row.row_status == "VALID":
+                    if identity is not None:
+                        record, source_code = identity
+                        version = self._verified_row_version(
+                            row, batch, record, source_code,
+                            versions_by_record.get(record.id, ()), batches_by_id, origin_rows,
+                        )
+                    if version is None:
+                        missing_provenance_keys.append(row.source_key)
+                row_provenance.append({
+                    "row_number": row.row_number,
+                    "source_key": row.source_key,
+                    "row_status": row.row_status,
+                    "source_record_id": str(row.source_record_id) if row.source_record_id else None,
+                    "source_record_version_id": str(version.id) if version is not None else None,
+                    "version_number": version.version_number if version is not None else None,
+                    "version_batch_id": str(version.import_batch_id) if version is not None else None,
+                    "quarantine_reason": row.quarantine_reason,
+                })
 
-            for ver in versions:
-                rec = session.query(SourceRecord).filter(SourceRecord.id == ver.source_record_id).first()
-                payload = ver.raw_payload or (rec.record_payload if rec else {}) or {}
-                prov = payload.get("_provenance", {})
-                norm = payload.get("_normalized", {})
-                has_raw = any(k in payload for k in ("legal_name", "full_name"))
-                has_prov = bool(rec) and all([
-                    prov.get("batch_code") == batch.batch_code,
-                    prov.get("source_system"),
-                    prov.get("record_type") == rec.entity_type,
-                    prov.get("source_key") == rec.source_key,
-                    bool(norm),
-                    has_raw,
-                ])
-                if has_prov:
-                    verified_count += 1
-                else:
-                    missing_provenance_keys.append(rec.source_key if rec else str(ver.source_record_id))
-
-            # Nếu không có bản ghi nguồn nào để xác minh -> provenance_intact phải là False
-            provenance_intact = (verified_count > 0) and (len(missing_provenance_keys) == 0)
-
-            # Đối soát chặt chẽ cả tổng row_results lẫn từng nhóm VALID / QUARANTINED / REJECTED
             counts_balanced = (
                 batch.total_rows_received
                 == (batch.total_rows_valid + batch.total_rows_quarantined + batch.total_rows_rejected)
@@ -662,12 +673,100 @@ class StorageAdapter:
                 "db_source_records_count": len(source_records),
                 "db_versions_count": len(versions),
                 "counts_balanced": counts_balanced,
-                "provenance_intact": provenance_intact,
+                "provenance_intact": counts_balanced and bool(db_valid_rows) and not missing_provenance_keys,
                 "missing_provenance_keys": missing_provenance_keys,
+                "row_provenance": row_provenance,
             }
         finally:
             if self._owns_session:
                 session.close()
+
+    @staticmethod
+    def _verified_row_version(row, batch, record, source_code, versions, batches_by_id, origin_rows):
+        raw = row.raw_row_data
+        if (
+            row.source_record_id != record.id or row.source_key != record.source_key
+            or batch.status != "COMPLETED" or row.created_at < batch.created_at
+            or not isinstance(raw, dict) or payload_checksum(raw) != row.raw_row_hash
+        ):
+            return None
+
+        identity_fields = canonical_csv_validation_view(raw) if batch.batch_type == "FULL" else raw
+        raw_key = identity_fields.get("source_key") or identity_fields.get("id") or identity_fields.get("code")
+        if not isinstance(raw_key, str) or raw_key.strip() != record.source_key:
+            return None
+        raw_source = identity_fields.get("source_system")
+        if raw_source is not None and (
+            not isinstance(raw_source, str) or raw_source.strip() not in ("", source_code)
+        ):
+            return None
+
+        observed = [
+            ver for ver in versions
+            if ver.effective_from <= row.created_at
+            and (ver.effective_to is None or row.created_at < ver.effective_to)
+        ]
+        if len(observed) != 1 or observed[0].checksum != row.raw_row_hash:
+            return None
+        version = observed[0]
+        own_versions = [ver.id for ver in versions if ver.import_batch_id == batch.id]
+        if own_versions:
+            if own_versions != [version.id]:
+                return None
+        else:
+            # For reuse, the same version must already be effective when
+            # this batch begins, independently of the row's observation time.
+            if version.effective_from > batch.created_at:
+                return None
+
+        origin_batch = batches_by_id[version.import_batch_id]
+        candidates = origin_rows.get((origin_batch.id, record.id), ())
+        if len(candidates) != 1:
+            return None
+        origin = candidates[0]
+        if (
+            origin_batch.status != "COMPLETED"
+            or origin.source_key != record.source_key
+            or origin.raw_row_hash != version.checksum or origin.raw_row_data != raw
+            or not origin_batch.created_at <= version.effective_from <= origin.created_at
+            or (version.effective_to is not None and origin.created_at >= version.effective_to)
+            or (origin_batch.id == batch.id and origin.id != row.id)
+            or (origin_batch.id != batch.id and origin.created_at > batch.created_at)
+        ):
+            return None
+
+        payload = version.raw_payload
+        if origin_batch.batch_type == "FULL":
+            # Canonical Intake stores the raw row checksum as its anchor.
+            if (
+                origin_batch.source_system_id == record.source_system_id
+                and version.row_anchor_hash == origin.raw_row_hash
+                and payload == raw
+            ):
+                return version
+            return None
+
+        if origin_batch.batch_type != "CSV_INGESTION" or not isinstance(payload, dict):
+            return None
+        metadata = payload.get("_provenance")
+        anchor = f"{origin_batch.file_name}:line_{origin.row_number}"
+        if (
+            not isinstance(metadata, dict)
+            or metadata.get("batch_code") != origin_batch.batch_code
+            or metadata.get("source_system") != source_code
+            or metadata.get("source_key") != record.source_key
+            or metadata.get("record_type") != record.entity_type
+            or metadata.get("row_anchor") != anchor
+            or version.row_anchor_hash != hashlib.sha256(anchor.encode("utf-8")).hexdigest()
+        ):
+            return None
+        if not raw_source or raw_source.strip() != source_code:
+            return None
+        snapshot_raw = {
+            key: value for key, value in payload.items()
+            if key not in {"_normalized", "_quality_flags", "_provenance"}
+        }
+        return version if snapshot_raw == raw else None
 
     @staticmethod
     def _build_handoff_payload(

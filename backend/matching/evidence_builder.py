@@ -77,12 +77,52 @@ class EvidencePackage(BaseModel):
     entity_pool: str
     left_source_record_id: str
     right_source_record_id: str
+    left_source_record_version_id: Optional[UUID] = None
+    right_source_record_version_id: Optional[UUID] = None
     total_score: float
     evidence_items: List[EvidenceItemRecord] = Field(default_factory=list)
     positive_count: int = 0
     negative_count: int = 0
     neutral_count: int = 0
     conflicts_count: int = 0
+
+    def canonical_order(self) -> EvidencePackage:
+        """Align the scored operands and provenance with the database pair order."""
+        left, right = UUID(self.left_source_record_id), UUID(self.right_source_record_id)
+        left_version = self.left_source_record_version_id
+        right_version = self.right_source_record_version_id
+        prefix = _version_provenance(left_version, right_version)
+        swapped_prefix = _version_provenance(right_version, left_version)
+        swap = left > right
+        items = []
+        for item in self.evidence_items:
+            provenance = item.provenance
+            if prefix:
+                if provenance != prefix and not provenance.startswith(prefix + ":norm_ver="):
+                    raise ValueError("Evidence provenance does not match the scored snapshot")
+            elif provenance.startswith(("left=", "right=", "PIPELINE_CALCULATED:left_ver=")):
+                raise ValueError("Evidence version lineage is missing structured snapshot IDs")
+            if swap:
+                item = item.model_copy(update={
+                    "left_raw_value": item.right_raw_value,
+                    "right_raw_value": item.left_raw_value,
+                    "left_normalized_value": item.right_normalized_value,
+                    "right_normalized_value": item.left_normalized_value,
+                    "provenance": swapped_prefix + provenance[len(prefix):] if prefix else provenance,
+                })
+            items.append(item)
+        return self.model_copy(update={
+            "left_source_record_id": str(min(left, right)),
+            "right_source_record_id": str(max(left, right)),
+            "left_source_record_version_id": right_version if swap else left_version,
+            "right_source_record_version_id": left_version if swap else right_version,
+            "evidence_items": items,
+        })
+
+
+def _version_provenance(left: Optional[UUID], right: Optional[UUID]) -> str:
+    return ":".join(f"{side}={version}" for side, version in (("left", left), ("right", right))
+                    if version is not None)
 
 
 class EvidenceBuilder:
@@ -142,13 +182,12 @@ class EvidenceBuilder:
             else (scoring_result.matching_run_id if scoring_result else None)
         )
 
-        # 2. Build provenance string
-        v_left = str(left.version_id) if left.version_id else f"num_{left.version_number}"
-        v_right = str(right.version_id) if right.version_id else f"num_{right.version_number}"
-        provenance_str = (
-            f"PIPELINE_CALCULATED:left_ver={v_left}:right_ver={v_right}:"
-            f"norm_ver={self.normalization_policy_version}"
-        )
+        left_version = UUID(str(left.version_id)) if left.version_id is not None else None
+        right_version = UUID(str(right.version_id)) if right.version_id is not None else None
+        provenance_parts = [_version_provenance(left_version, right_version)]
+        if self.normalization_policy_version:
+            provenance_parts.append(f"norm_ver={self.normalization_policy_version}")
+        provenance_str = ":".join(filter(None, provenance_parts)) or "PIPELINE_CALCULATED"
 
         items: List[EvidenceItemRecord] = []
 
@@ -234,6 +273,8 @@ class EvidenceBuilder:
             entity_pool=self.entity_pool,
             left_source_record_id=str(left.source_record_id),
             right_source_record_id=str(right.source_record_id),
+            left_source_record_version_id=left_version,
+            right_source_record_version_id=right_version,
             total_score=scoring_result.total_score,
             evidence_items=items,
             positive_count=pos_cnt,

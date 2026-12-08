@@ -1,2 +1,3 @@
 * text=auto
 docs/** linguist-documentation
+data/fixtures/w06_csv_validation/blk01_5_incomplete_batch.csv text eol=lf

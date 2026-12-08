@@ -25,14 +25,17 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 from sqlalchemy import select, and_, or_, desc
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from backend.canonical.constants import CanonicalStatus, MembershipStatus
+from backend.canonical.snapshot_transactions import reserve_sqlite_writer
 from backend.models.canonical import CanonicalEntity, CanonicalMembership
 from backend.models.governance import AuditEvent
-from backend.models.intake import SourceRecord, SourceSystem
+from backend.models.intake import SourceRecord, SourceRecordVersion, SourceSystem
 from backend.models.matching import CandidatePair
 from backend.models.review import CandidateCluster, CandidateClusterMember, ReviewDecision, ReviewTask
+from backend.review.snapshots import approved_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +94,41 @@ class CanonicalActivationService:
             superseded.append(m)
         return superseded
 
+    def _current_versions(self, session: Session, record_ids) -> Dict[UUID, UUID]:
+        current = {}
+        for record_id, version_id in session.execute(
+            select(SourceRecordVersion.source_record_id, SourceRecordVersion.id)
+            .where(SourceRecordVersion.source_record_id.in_(record_ids), SourceRecordVersion.is_current.is_(True))
+        ):
+            if record_id in current:
+                raise ValueError("Source record has multiple current versions; review snapshot integrity first.")
+            current[record_id] = version_id
+        return current
+
+    def _validate_reviewed_versions(self, session: Session, versions: Dict[UUID, UUID], entity_type: str) -> None:
+        # Both intake writers lock SourceRecord before advancing its version.
+        # Intake follows CSV order, so fail fast on a busy row to avoid a lock cycle.
+        records = self._lock_source_records(session, select(SourceRecord.id).where(
+            SourceRecord.id.in_(versions), SourceRecord.entity_type == entity_type,
+        ))
+        if set(records) != versions.keys():
+            raise ValueError("Reviewed source record is missing or in the wrong entity pool.")
+        owners = dict(session.execute(select(SourceRecordVersion.id, SourceRecordVersion.source_record_id)
+                                      .where(SourceRecordVersion.id.in_(versions.values()))).all())
+        if any(owners.get(version) != record for record, version in versions.items()):
+            raise ValueError("Reviewed source version is missing or belongs to another record.")
+        if self._current_versions(session, records) != versions:
+            raise ValueError("Reviewed snapshot is no longer current; review the source records again.")
+
+    @staticmethod
+    def _lock_source_records(session: Session, statement):
+        try:
+            return session.scalars(statement.order_by(SourceRecord.id).with_for_update(nowait=True)).all()
+        except OperationalError as exc:
+            if getattr(exc.orig, "pgcode", None) == "55P03":
+                raise ValueError("Source snapshot is busy; retry activation after the current write finishes.") from exc
+            raise
+
     def _find_active_membership(
         self,
         session: Session,
@@ -121,6 +159,13 @@ class CanonicalActivationService:
 
         Dual-control invariant: proposed_by != approved_by and status == 'APPROVED'.
         """
+        reserve_sqlite_writer(session)
+        with session.begin_nested():
+            return self._activate_from_decision(session, decision_id, actor_username)
+
+    def _activate_from_decision(
+        self, session: Session, decision_id: Union[UUID, str], actor_username: str,
+    ) -> List[ActivationResult]:
         dec_uuid = UUID(str(decision_id))
         decision = session.execute(
             select(ReviewDecision).where(ReviewDecision.id == dec_uuid)
@@ -134,7 +179,7 @@ class CanonicalActivationService:
                 f"ReviewDecision '{decision_id}' cannot be activated: status is '{decision.status}', must be 'APPROVED'."
             )
 
-        if decision.proposed_by == decision.approved_by:
+        if decision.approved_by is None or decision.proposed_by == decision.approved_by:
             raise ValueError(
                 f"Maker-Checker dual control violation: proposed_by ({decision.proposed_by}) equals approved_by ({decision.approved_by})."
             )
@@ -145,35 +190,48 @@ class CanonicalActivationService:
         if not task:
             raise ValueError(f"ReviewTask '{decision.review_task_id}' not found for decision.")
 
-        now_dt = datetime.now(timezone.utc)
-        results: List[ActivationResult] = []
+        snapshot = approved_snapshot(session, decision.id)
+        if snapshot is None:
+            raise ValueError("Approved decision is missing trustworthy snapshot lineage; review again.")
 
         # Case 1: ReviewTask is bound to a CandidatePair
         if task.candidate_pair_id:
-            pair = session.execute(
-                select(CandidatePair).where(CandidatePair.id == task.candidate_pair_id)
-            ).scalar_one_or_none()
+            pair = session.get(CandidatePair, task.candidate_pair_id, populate_existing=True)
             if not pair:
                 raise ValueError(f"CandidatePair '{task.candidate_pair_id}' not found.")
-
-            res = self._activate_pair_records(
+            if decision.decision_type not in ("DUPLICATE", "MERGE", "DISTINCT"):
+                raise ValueError("This decision type does not activate canonical memberships.")
+            expected = {
+                pair.left_source_record_id: pair.left_source_record_version_id,
+                pair.right_source_record_id: pair.right_source_record_version_id,
+            }
+            if snapshot.target != "pair" or snapshot.target_id != pair.id or snapshot.versions != expected:
+                raise ValueError("CandidatePair no longer matches the approved snapshot; review again.")
+            self._validate_reviewed_versions(session, snapshot.versions, pair.entity_type)
+            if session.scalar(select(CanonicalMembership.id).where(
+                CanonicalMembership.review_decision_id == decision.id,
+                CanonicalMembership.status == MembershipStatus.SUPERSEDED.value,
+            ).limit(1)):
+                raise ValueError("Approved pair was already activated and its memberships have changed; review again.")
+            results = self._activate_pair_records(
                 session=session,
                 record_id_a=pair.left_source_record_id,
                 record_id_b=pair.right_source_record_id,
                 entity_type=pair.entity_type,
                 decision=decision,
-                now_dt=now_dt,
+                versions=snapshot.versions,
+                now_dt=datetime.now(timezone.utc),
                 actor_username=actor_username,
             )
-            results.extend(res)
 
         # Case 2: ReviewTask is bound to a CandidateCluster
         elif task.candidate_cluster_id:
-            cluster = session.execute(
-                select(CandidateCluster).where(CandidateCluster.id == task.candidate_cluster_id)
-            ).scalar_one_or_none()
+            cluster = session.scalar(select(CandidateCluster).where(CandidateCluster.id == task.candidate_cluster_id)
+                                     .with_for_update().execution_options(populate_existing=True))
             if not cluster:
                 raise ValueError(f"CandidateCluster '{task.candidate_cluster_id}' not found.")
+            if cluster.status != "APPROVED" or decision.decision_type not in ("DUPLICATE", "MERGE"):
+                raise ValueError("Only an approved duplicate cluster can activate canonical memberships.")
 
             members = session.execute(
                 select(CandidateClusterMember).where(
@@ -181,19 +239,25 @@ class CanonicalActivationService:
                         CandidateClusterMember.candidate_cluster_id == cluster.id,
                         CandidateClusterMember.status == "ACTIVE",
                     )
-                )
+                ).order_by(CandidateClusterMember.source_record_id).with_for_update()
             ).scalars().all()
 
             record_ids = [m.source_record_id for m in members]
-            res = self._activate_cluster_records(
+            if (snapshot.target != "cluster" or snapshot.target_id != cluster.id
+                    or len(record_ids) < 2 or snapshot.versions.keys() != set(record_ids)):
+                raise ValueError("Cluster members are missing approved snapshot lineage or have changed; review again.")
+            self._validate_reviewed_versions(session, snapshot.versions, cluster.entity_pool)
+            results = self._activate_cluster_records(
                 session=session,
                 record_ids=record_ids,
                 entity_type=cluster.entity_pool,
                 decision=decision,
-                now_dt=now_dt,
+                versions=snapshot.versions,
+                now_dt=datetime.now(timezone.utc),
                 actor_username=actor_username,
             )
-            results.extend(res)
+        else:
+            raise ValueError("Review decision lacks a candidate target; review again.")
 
         session.flush()
         return results
@@ -205,6 +269,7 @@ class CanonicalActivationService:
         record_id_b: UUID,
         entity_type: str,
         decision: ReviewDecision,
+        versions: Dict[UUID, UUID],
         now_dt: datetime,
         actor_username: str,
     ) -> List[ActivationResult]:
@@ -248,10 +313,13 @@ class CanonicalActivationService:
                 canonical_code = canon_entity.canonical_code
 
             membership_ids = []
+            added = False
             for rec_id in [record_id_a, record_id_b]:
                 # If already member of this canonical entity and USABLE, skip duplicate membership
                 existing = self._find_active_membership(session, rec_id, entity_type)
-                if existing and existing.canonical_entity_id == canonical_id:
+                if (existing and existing.canonical_entity_id == canonical_id
+                        and existing.source_record_version_id == versions[rec_id]
+                        and existing.review_decision_id == decision.id):
                     membership_ids.append(str(existing.id))
                     continue
 
@@ -263,6 +331,7 @@ class CanonicalActivationService:
                     id=mem_id,
                     canonical_entity_id=canonical_id,
                     source_record_id=rec_id,
+                    source_record_version_id=versions[rec_id],
                     entity_type=entity_type,
                     valid_from=now_dt,
                     valid_to=None,
@@ -271,6 +340,7 @@ class CanonicalActivationService:
                     created_at=now_dt,
                 )
                 session.add(mem)
+                added = True
                 membership_ids.append(str(mem_id))
 
             # Audit event
@@ -285,8 +355,9 @@ class CanonicalActivationService:
                     "decision_type": decision.decision_type,
                     "records_merged": [str(record_id_a), str(record_id_b)],
                     "canonical_code": canonical_code,
+                    "source_versions": {str(record): str(version) for record, version in versions.items()},
                 },
-            )
+            ) if added else None
 
             return [
                 ActivationResult(
@@ -305,57 +376,43 @@ class CanonicalActivationService:
             res_list = []
             for rec_id in [record_id_a, record_id_b]:
                 mem = self._find_active_membership(session, rec_id, entity_type)
-                if not mem:
-                    canon_id = uuid.uuid4()
-                    canon_code = self._generate_canonical_code(entity_type)
+                if mem and mem.source_record_version_id == versions[rec_id] and mem.review_decision_id == decision.id:
+                    continue
+                if mem:
+                    canon_entity = session.get(CanonicalEntity, mem.canonical_entity_id)
+                    self._supersede_existing_memberships(session, rec_id, entity_type, now_dt)
+                else:
                     canon_entity = CanonicalEntity(
-                        id=canon_id,
-                        canonical_code=canon_code,
-                        entity_type=entity_type,
-                        status=CanonicalStatus.ACTIVE.value,
-                        created_at=now_dt,
-                        updated_at=now_dt,
+                        id=uuid.uuid4(), canonical_code=self._generate_canonical_code(entity_type),
+                        entity_type=entity_type, status=CanonicalStatus.ACTIVE.value,
+                        created_at=now_dt, updated_at=now_dt,
                     )
                     session.add(canon_entity)
                     session.flush()
+                canon_id, canon_code = canon_entity.id, canon_entity.canonical_code
 
-                    mem_id = uuid.uuid4()
-                    new_mem = CanonicalMembership(
-                        id=mem_id,
-                        canonical_entity_id=canon_id,
-                        source_record_id=rec_id,
-                        entity_type=entity_type,
-                        valid_from=now_dt,
-                        valid_to=None,
-                        status=MembershipStatus.USABLE.value,
-                        review_decision_id=decision.id,
-                        created_at=now_dt,
-                    )
-                    session.add(new_mem)
+                mem_id = uuid.uuid4()
+                new_mem = CanonicalMembership(
+                    id=mem_id, canonical_entity_id=canon_id, source_record_id=rec_id,
+                    source_record_version_id=versions[rec_id], entity_type=entity_type,
+                    valid_from=now_dt, status=MembershipStatus.USABLE.value,
+                    review_decision_id=decision.id, created_at=now_dt,
+                )
+                session.add(new_mem)
 
-                    audit_id = self._log_audit_event(
-                        session=session,
-                        action="CREATE",
-                        entity_type=entity_type,
-                        target_id=str(canon_id),
-                        actor_username=actor_username,
-                        payload={
-                            "decision_id": str(decision.id),
-                            "reason": "DISTINCT_DECISION_ACTIVATION",
-                            "record_id": str(rec_id),
-                        },
-                    )
-                    res_list.append(
-                        ActivationResult(
-                            canonical_entity_id=str(canon_id),
-                            canonical_code=canon_code,
-                            entity_type=entity_type,
-                            action_taken="CREATED",
-                            member_record_ids=[str(rec_id)],
-                            membership_ids=[str(mem_id)],
-                            audit_event_id=audit_id,
-                        )
-                    )
+                audit_id = self._log_audit_event(
+                    session=session, action="UPDATE" if mem else "CREATE", entity_type=entity_type,
+                    target_id=str(canon_id), actor_username=actor_username,
+                    payload={
+                        "decision_id": str(decision.id), "reason": "DISTINCT_DECISION_ACTIVATION",
+                        "record_id": str(rec_id), "source_record_version_id": str(versions[rec_id]),
+                    },
+                )
+                res_list.append(ActivationResult(
+                    canonical_entity_id=str(canon_id), canonical_code=canon_code, entity_type=entity_type,
+                    action_taken="REUSED" if mem else "CREATED", member_record_ids=[str(rec_id)],
+                    membership_ids=[str(mem_id)], audit_event_id=audit_id,
+                ))
             return res_list
 
     def _activate_cluster_records(
@@ -364,12 +421,27 @@ class CanonicalActivationService:
         record_ids: List[UUID],
         entity_type: str,
         decision: ReviewDecision,
+        versions: Dict[UUID, UUID],
         now_dt: datetime,
         actor_username: str,
     ) -> List[ActivationResult]:
         """Activate records of an approved cluster."""
-        if not record_ids:
-            return []
+        previous = session.scalars(select(CanonicalMembership).where(
+            CanonicalMembership.review_decision_id == decision.id,
+        )).all()
+        if previous:
+            active = {m.source_record_id: m for m in previous
+                      if m.status == MembershipStatus.USABLE.value and m.valid_to is None}
+            canonical_ids = {m.canonical_entity_id for m in active.values()}
+            if (active.keys() != versions.keys() or len(canonical_ids) != 1
+                    or any(active[record].source_record_version_id != version for record, version in versions.items())):
+                raise ValueError("Approved cluster was already activated and its memberships have changed; review again.")
+            canon = session.get(CanonicalEntity, canonical_ids.pop())
+            return [ActivationResult(
+                canonical_entity_id=str(canon.id), canonical_code=canon.canonical_code, entity_type=entity_type,
+                action_taken="REUSED", member_record_ids=[str(record) for record in record_ids],
+                membership_ids=[str(active[record].id) for record in record_ids],
+            )]
 
         canon_id = uuid.uuid4()
         canon_code = self._generate_canonical_code(entity_type)
@@ -392,6 +464,7 @@ class CanonicalActivationService:
                 id=mem_id,
                 canonical_entity_id=canon_id,
                 source_record_id=rec_id,
+                source_record_version_id=versions[rec_id],
                 entity_type=entity_type,
                 valid_from=now_dt,
                 valid_to=None,
@@ -413,6 +486,7 @@ class CanonicalActivationService:
                 "decision_type": decision.decision_type,
                 "cluster_records_count": len(record_ids),
                 "canonical_code": canon_code,
+                "source_versions": {str(record): str(version) for record, version in versions.items()},
             },
         )
 
@@ -439,7 +513,13 @@ class CanonicalActivationService:
         Identify active source records without any active membership,
         and assign them into unique 1-to-1 Canonical Entities.
         """
-        now_dt = datetime.now(timezone.utc)
+        reserve_sqlite_writer(session)
+        with session.begin_nested():
+            return self._activate_singletons(session, entity_type, source_system_codes)
+
+    def _activate_singletons(
+        self, session: Session, entity_type: str, source_system_codes: Optional[List[str]],
+    ) -> SingletonActivationSummary:
         stmt = (
             select(SourceRecord)
             .where(
@@ -454,7 +534,8 @@ class CanonicalActivationService:
             sys_subquery = select(SourceSystem.id).where(SourceSystem.source_code.in_(source_system_codes))
             stmt = stmt.where(SourceRecord.source_system_id.in_(sys_subquery))
 
-        all_records = session.execute(stmt).scalars().all()
+        all_records = self._lock_source_records(session, stmt)
+        now_dt = datetime.now(timezone.utc)
 
         # Query all records with active memberships upfront to eliminate N+1 roundtrips
         active_rec_ids = set(
@@ -468,6 +549,9 @@ class CanonicalActivationService:
                 )
             ).scalars().all()
         )
+
+        # Singleton snapshots come from this transaction, with no review decision.
+        current_versions = self._current_versions(session, [r.id for r in all_records if r.id not in active_rec_ids])
 
         activated_count = 0
         canon_count = 0
@@ -495,6 +579,7 @@ class CanonicalActivationService:
                 id=mem_id,
                 canonical_entity_id=canon_id,
                 source_record_id=rec.id,
+                source_record_version_id=current_versions.get(rec.id),
                 entity_type=entity_type,
                 valid_from=now_dt,
                 valid_to=None,

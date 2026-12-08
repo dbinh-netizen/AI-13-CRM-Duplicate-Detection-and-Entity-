@@ -17,5 +17,5 @@
 - `blk01_2_unparseable_rows.csv`: Sai `entity_type` / thi?u `source_key` -> Quarantine (`INVALID_ENTITY_TYPE`, `MISSING_REQUIRED_KEY`).
 - `blk01_3_conflicting_keys.csv`: Tr?ng `source_key` kh?c n?i dung -> Quarantine `CONFLICTING_DUPLICATE_KEY`; tr?ng y h?t -> gi? 1, quarantine `EXACT_DUPLICATE_ROW`.
 - `bug01_missing_legal_name.csv`: Thi?u `legal_name` ho?c tr??ng t?y ch?n -> V?n ???c ch?p nh?n (`valid_count = 3`), kh?ng t? ? lo?i b?.
-- `blk01_5_incomplete_batch.csv` + `.manifest.json`: `is_complete=False`, `expected_row_count=5 != 1` -> Ph?t hi?n incomplete batch.
+- `blk01_5_incomplete_batch.csv` + `blk01_5_incomplete_batch.manifest.json`: `is_complete=False`, `expected_row_count=5 != 1` -> Phát hiện incomplete batch.
 - `blk01_6_idempotent_batch.csv`: Import l?n 2 tr? v? `SKIPPED_IDEMPOTENT`.

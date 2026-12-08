@@ -6,6 +6,8 @@ from pathlib import Path
 import pytest
 
 from backend.services.intake_processor import run_intake_pipeline
+from backend.services.run_ingestion import _load_external_manifest
+from backend.services.storage_adapter import StorageAdapter
 
 VAL_DIR = Path("data/fixtures/w06_csv_validation")
 EVIDENCE_DIR = Path("data/fixtures/w06_source_evidence")
@@ -58,14 +60,20 @@ def test_bug01_missing_legal_name_and_optional_fields_not_rejected():
 
 
 def test_blk01_5_incomplete_batch_manifest_detection():
-    csv_bytes = (VAL_DIR / "blk01_5_incomplete_batch.csv").read_bytes()
-    manifest = json.loads(
-        (VAL_DIR / "blk01_5_incomplete_batch.csv.manifest.json").read_text(encoding="utf-8")
-    )
-    res = run_intake_pipeline(csv_bytes, "blk01_5_incomplete_batch.csv", "ACCOUNT", manifest["batch_code"])
+    csv_path = VAL_DIR / "blk01_5_incomplete_batch.csv"
+    manifest = _load_external_manifest(str(csv_path))
+    assert manifest is not None
+    result = run_intake_pipeline(csv_path.read_bytes(), csv_path.name, "ACCOUNT", manifest["batch_code"])
+    report = StorageAdapter.validate_batch_manifest(result["stats"], result["file_hash"], manifest)
 
-    assert manifest["is_complete"] is False
-    assert res["stats"]["total_received"] != manifest["expected_row_count"]
+    assert report["is_valid"] is False
+    assert report["is_complete_snapshot"] is False
+    assert report["expected_row_count"] == 5
+    assert report["actual_row_count"] == 1
+    assert {error.split(":", 1)[0] for error in report["errors"]} == {
+        "INCOMPLETE_BATCH",
+        "INCOMPLETE_SNAPSHOT",
+    }
 
 
 def test_blk01_6_idempotent_reimport_skipped():

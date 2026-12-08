@@ -13,6 +13,26 @@ from .normalizer import (
 )
 
 
+CSV_ROW_COLUMN_COUNT_MISMATCH = "CSV_ROW_COLUMN_COUNT_MISMATCH"
+
+
+def csv_row_payload(row: dict) -> dict:
+    """Keep named CSV columns as parsed, including whitespace and missing values."""
+    return {key: value for key, value in row.items() if key is not None}
+
+
+def csv_overflow_evidence(row: dict) -> Optional[dict]:
+    """Separate unnamed cells from named fields without dropping empty extra cells."""
+    if None not in row:
+        return None
+    return {"named_fields": csv_row_payload(row), "extra_fields": row[None]}
+
+
+def canonical_csv_validation_view(payload: dict) -> dict:
+    """Build the trimmed view used for Canonical Intake validation and matching."""
+    return {str(key).strip(): str(value).strip() for key, value in payload.items()}
+
+
 def run_intake_pipeline(
     file_bytes: bytes,
     filename: str,
@@ -60,9 +80,11 @@ def run_intake_pipeline(
 
     raw_rows = []
     for idx, row in enumerate(reader, start=2):
-        if not any(v.strip() for v in row.values() if v is not None):
+        overflow = csv_overflow_evidence(row)
+        payload = overflow["named_fields"] if overflow is not None else csv_row_payload(row)
+        if overflow is None and not any(v.strip() for v in payload.values() if v is not None):
             continue
-        raw_rows.append({"row_anchor": f"{filename}:line_{idx}", "payload": dict(row)})
+        raw_rows.append({"row_anchor": f"{filename}:line_{idx}", "payload": payload, "overflow": overflow})
 
     # 3. Kiểm tra lỗi nghiêm trọng & xung đột khóa nguồn (Quarantine)
     key_col = contract["key_col"]
@@ -72,31 +94,27 @@ def run_intake_pipeline(
 
     for item in raw_rows:
         payload = item["payload"]
-        s_key = payload.get(key_col, "").strip()
-        e_type = payload.get("entity_type", "").strip()
-        s_sys = payload.get("source_system", "").strip()
+        s_key = (payload.get(key_col) or "").strip()
+        e_type = (payload.get("entity_type") or "").strip()
+        s_sys = (payload.get("source_system") or "").strip()
 
-        if e_type not in allowed_etypes:
+        overflow = item["overflow"]
+        reason = None
+        if overflow is not None:
+            reason = CSV_ROW_COLUMN_COUNT_MISMATCH
+        elif e_type not in allowed_etypes:
+            reason = "INVALID_ENTITY_TYPE"
+        elif not s_key or not s_sys:
+            reason = "MISSING_REQUIRED_KEY"
+        if reason:
             quarantine_records.append({
                 "batch_id": batch_id,
                 "source_system": s_sys or "UNKNOWN",
                 "entity_type": e_type or "UNKNOWN",
                 "stable_key": s_key or None,
                 "row_anchor": item["row_anchor"],
-                "reason": "INVALID_ENTITY_TYPE",
-                "raw_payload": payload,
-            })
-            continue
-
-        if not s_key or not s_sys:
-            quarantine_records.append({
-                "batch_id": batch_id,
-                "source_system": s_sys or "UNKNOWN",
-                "entity_type": e_type,
-                "stable_key": s_key or None,
-                "row_anchor": item["row_anchor"],
-                "reason": "MISSING_REQUIRED_KEY",
-                "raw_payload": payload,
+                "reason": reason,
+                "raw_payload": overflow if overflow is not None else payload,
             })
             continue
 
@@ -119,7 +137,7 @@ def run_intake_pipeline(
             valid_items.append((s_key, items[0]))
         else:
             distinct_contents = {
-                tuple((c, it["payload"].get(c, "").strip()) for c in business_cols)
+                tuple((c, (it["payload"].get(c) or "").strip()) for c in business_cols)
                 for it in items
             }
             if len(distinct_contents) > 1:
@@ -158,7 +176,7 @@ def run_intake_pipeline(
         flags = []
 
         for col, pattern in validators.items():
-            val = payload.get(col, "").strip()
+            val = (payload.get(col) or "").strip()
             if val and not re.match(pattern, val):
                 flags.append(f"INVALID_{col.upper()}")
 
@@ -189,7 +207,7 @@ def run_intake_pipeline(
             "norm_name_no_accent": normalize_text_no_accent(primary_name),
             "norm_tax_code": normalize_tax_id(payload.get("tax_code", "")),
             "norm_phone": normalize_phone(payload.get("phone", "")),
-            "norm_email": payload.get("email", "").strip().lower(),
+            "norm_email": (payload.get("email") or "").strip().lower(),
             "norm_address_no_accent": normalize_text_no_accent(addr),
         })
 
