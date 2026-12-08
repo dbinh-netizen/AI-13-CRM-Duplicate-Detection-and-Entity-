@@ -28,6 +28,16 @@ class CandidateEvidenceResponse(BaseModel):
     created_at: datetime | None = None
 
 
+class MatchingEvidenceOutput(BaseModel):
+    rule_version: list[str] = Field(default_factory=list)
+    score_components: list[CandidateEvidenceResponse] = Field(default_factory=list)
+    supporting_evidence: list[CandidateEvidenceResponse] = Field(default_factory=list)
+    conflicting_evidence: list[CandidateEvidenceResponse] = Field(default_factory=list)
+    conflict_flags: list[str] = Field(default_factory=list)
+    candidate_generation_reasons: list[str] = Field(default_factory=list)
+    evidence_limitations: list[str] = Field(default_factory=list)
+
+
 class CandidateReviewTaskResponse(BaseModel):
     task_id: UUID
     task_code: str
@@ -78,6 +88,7 @@ class CandidatePairResponse(BaseModel):
 
     evidence: list[CandidateEvidenceResponse]
     conflicts: list[CandidateEvidenceResponse]
+    matching_evidence: MatchingEvidenceOutput | None = None
 
     review_state: str | None
     review_tasks: list[CandidateReviewTaskResponse]
@@ -159,6 +170,7 @@ class CandidateDetailResponse(BaseModel):
     blocking_paths: list[CandidateBlockingPathResponse] = Field(default_factory=list)
     evidence: list[CandidateEvidenceResponse] = Field(default_factory=list)
     conflicts: list[CandidateEvidenceResponse] = Field(default_factory=list)
+    matching_evidence: MatchingEvidenceOutput | None = None
     active_constraints: list[CandidateConstraintResponse] = Field(default_factory=list)
     review_state: str | None = None
     review_tasks: list[CandidateReviewTaskDetailResponse] = Field(default_factory=list)
@@ -189,6 +201,7 @@ class CandidateEvidenceDetailResponse(BaseModel):
     conflicts_count: int
     evidence: list[CandidateEvidenceResponse] = Field(default_factory=list)
     conflicts: list[CandidateEvidenceResponse] = Field(default_factory=list)
+    matching_evidence: MatchingEvidenceOutput | None = None
 
 
 class CandidateSummaryScopeResponse(BaseModel):

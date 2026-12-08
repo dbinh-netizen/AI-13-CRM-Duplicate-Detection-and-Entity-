@@ -1,13 +1,4 @@
-"""PAIR-002 Reconciliation & Regression Tests (ACC-2010 vs ACC-2015).
-
-Giai đoạn 2A W06:
-- Kiểm tra mapping Backend đã hoàn thiện: SourceRecord -> SourceRecordInput
-  (entity_subtype/entity_level) -> CandidatePairEvidence (explanation) ->
-  Candidate API (source_system_code, record_type, entity_subtype, same_entity_blocked).
-- Giữ nguyên phân định phần còn phụ thuộc AI/BA: Matching Engine (SimilarityScorer)
-  hiện chưa đưa PARENT_BRANCH_RELATIONSHIP / ENTITY_LEVEL_MISMATCH vào conflicts_detected
-  nên same_entity_blocked vẫn là False và proposed_category vẫn là MERGE_CANDIDATE.
-"""
+"""PAIR-002 end-to-end safety regression (ACC-2010 vs ACC-2015)."""
 
 from backend.canonical.matching_pipeline_service import build_source_record_input
 from backend.matching.evidence_builder import EvidenceBuilder
@@ -32,10 +23,10 @@ SYNTHETIC_ACC_B_CSV = (
 )
 
 
-def test_pair002_reconcile_backend_mapping_and_reproduce_engine_gap(
+def test_pair002_reconcile_backend_mapping_and_hold_identity_conflict(
     client, db_session, tmp_path
 ):
-    """Đối chiếu PAIR-002 sau Giai đoạn 2A: Backend mapping đã đủ, AI/BA gap được ghi nhận rõ."""
+    """Reproduce and hold PAIR-002 through Matching Engine, persistence, and Candidate API."""
 
     csv_a = tmp_path / "pair002_a.csv"
     csv_b = tmp_path / "pair002_b.csv"
@@ -70,14 +61,13 @@ def test_pair002_reconcile_backend_mapping_and_reproduce_engine_gap(
     assert preview_res["candidates"][0]["proposed_category"] == "RELATED_BUT_DISTINCT"
     assert "PARENT_BRANCH_RELATIONSHIP" in preview_res["candidates"][0]["conflicts"]
 
-    # 3. Matching Engine chính thức (chưa thay đổi weights/rules vì chờ AI/BA)
+    # 3. Matching Engine phải giữ score nhưng phát hiện quan hệ pháp nhân khác cấp.
     scorer = SimilarityScorer(entity_pool="ACCOUNT")
     scoring_res = scorer.score_candidate_pair(inp_a, inp_b)
     assert scoring_res.total_score == 85.9
     assert scoring_res.attribute_scores["TAX_ID"].status == AttributeStatus.MATCH
     assert "Branch/Headquarter" in scoring_res.attribute_scores["TAX_ID"].explanation
-    # Tái hiện phần còn chờ AI/BA: SimilarityScorer chưa phát conflict
-    assert scoring_res.conflicts_detected == []
+    assert "PARENT_BRANCH_RELATIONSHIP" in scoring_res.conflicts_detected
 
     # 4. Chạy Matching Pipeline -> DB persistence
     match_res = client.post("/api/canonical/match-all")
@@ -87,8 +77,8 @@ def test_pair002_reconcile_backend_mapping_and_reproduce_engine_gap(
     db_pair = db_session.query(CandidatePair).one()
     assert str(db_pair.left_source_record_id) < str(db_pair.right_source_record_id)
     assert db_pair.total_score == 85.9
-    assert db_pair.proposed_category == "MERGE_CANDIDATE"
-    assert db_pair.same_entity_blocked is False
+    assert db_pair.proposed_category == "HOLD_CONFLICT"
+    assert db_pair.same_entity_blocked is True
 
     # Regression Backend fix: explanation từ EvidenceBuilder được lưu đầy đủ xuống DB
     db_evidences = (
@@ -96,10 +86,16 @@ def test_pair002_reconcile_backend_mapping_and_reproduce_engine_gap(
         .filter_by(candidate_pair_id=db_pair.id)
         .all()
     )
-    assert len(db_evidences) == 5
+    assert len(db_evidences) == 6
     tax_ev = [e for e in db_evidences if e.rule_name == "RULE_TAX_ID"][0]
     assert tax_ev.explanation is not None
     assert "Branch/Headquarter" in tax_ev.explanation
+    hierarchy_conflict = next(
+        e for e in db_evidences
+        if e.field_name == "parent_branch_relationship"
+    )
+    assert hierarchy_conflict.blocks_same_entity is True
+    assert hierarchy_conflict.left_raw_value != hierarchy_conflict.right_raw_value
 
     # 5. Candidate List API mapping source_system_code, record_type, entity_subtype, explanation
     api_res = client.get("/api/candidates")
@@ -111,10 +107,15 @@ def test_pair002_reconcile_backend_mapping_and_reproduce_engine_gap(
     assert api_pair["left_record_type"] == "ACCOUNT"
     assert api_pair["right_record_type"] == "ACCOUNT"
     assert {api_pair["left_entity_subtype"], api_pair["right_entity_subtype"]} == {"COMPANY", "BRANCH"}
-    assert api_pair["same_entity_blocked"] is False
+    assert api_pair["same_entity_blocked"] is True
     assert api_pair["version"] == 1
     api_tax_ev = [e for e in api_pair["evidence"] if e["rule_name"] == "RULE_TAX_ID"][0]
     assert "Branch/Headquarter" in api_tax_ev["explanation"]
+    matching_evidence = api_pair["matching_evidence"]
+    assert "1.0-EXPERIMENTAL" in matching_evidence["rule_version"]
+    assert "parent_branch_relationship" in matching_evidence["conflict_flags"]
+    assert matching_evidence["candidate_generation_reasons"]
+    assert any("human review" in limitation for limitation in matching_evidence["evidence_limitations"])
 
     # 6. Candidate Detail & Evidence API cũng bảo toàn chính xác
     role = Role(role_code="DATA_STEWARD", role_name="Data Steward")
@@ -143,8 +144,12 @@ def test_pair002_reconcile_backend_mapping_and_reproduce_engine_gap(
         detail_body["right_record"]["source_key"]: detail_body["right_record"]["entity_subtype"],
     }
     assert subtypes_by_key == {"ACC-2010": "COMPANY", "ACC-2015": "BRANCH"}
+    assert detail_body["same_entity_blocked"] is True
+    assert "parent_branch_relationship" in detail_body["matching_evidence"]["conflict_flags"]
 
     ev_res = client.get(f"/api/candidates/{db_pair.id}/evidence", headers=headers)
     assert ev_res.status_code == 200, ev_res.text
-    assert ev_res.json()["evidence_count"] == 5
-    assert ev_res.json()["candidate_version"] == 1
+    evidence_body = ev_res.json()
+    assert evidence_body["evidence_count"] == 6
+    assert evidence_body["candidate_version"] == 1
+    assert evidence_body["matching_evidence"]["conflict_flags"] == ["parent_branch_relationship"]

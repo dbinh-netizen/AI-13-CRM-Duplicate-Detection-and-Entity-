@@ -11,6 +11,7 @@ from backend.api.candidate_schemas import (
     CandidateEvidenceDetailResponse,
     CandidateListResponse,
     CandidateSummaryResponse,
+    MatchingEvidenceOutput,
 )
 from backend.database import get_db
 from backend.models import MatchingRun, SourceRecord
@@ -122,6 +123,41 @@ def _is_conflict_evidence(ev: dict[str, Any]) -> bool:
     ) or (ev.get("blocks_same_entity") is True)
 
 
+def _matching_evidence_output(
+    evidence: list[dict[str, Any]],
+    conflicts: list[dict[str, Any]],
+    blocking_paths: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Build the Review Workspace contract from persisted evidence, not prose guesses."""
+    versions = sorted(
+        {str(item["policy_version"]) for item in evidence if item.get("policy_version")}
+    )
+    return MatchingEvidenceOutput(
+        rule_version=versions,
+        score_components=[
+            item for item in evidence
+            if item.get("rule_name") != "RULE_CONFLICT_DETECTION"
+        ],
+        supporting_evidence=[
+            item for item in evidence if item.get("evidence_direction") == "POSITIVE"
+        ],
+        conflicting_evidence=conflicts,
+        conflict_flags=sorted({
+            str(item.get("field_name") or item.get("rule_name"))
+            for item in conflicts
+        }),
+        candidate_generation_reasons=sorted({
+            f"Blocking path: {item['blocking_key_name']}"
+            for item in blocking_paths
+        }),
+        evidence_limitations=[
+            "Candidate generation and similarity scores are advisory; human review is required.",
+            "Shared phone, email, or address values may not uniquely identify an entity.",
+            "Missing attributes are neutral and do not prove a match or a mismatch.",
+        ],
+    ).model_dump()
+
+
 def _serialize_review_task_summary(task: ReviewTask) -> dict[str, Any]:
     return {
         "task_id": task.id,
@@ -198,6 +234,7 @@ def _query_filtered_candidates(
 
     evidence_by_pair: dict[UUID, list[dict[str, Any]]] = defaultdict(list)
     tasks_by_pair: dict[UUID, list[dict[str, Any]]] = defaultdict(list)
+    paths_by_pair: dict[UUID, list[dict[str, Any]]] = defaultdict(list)
 
     if pair_ids:
         for idx in range(0, len(pair_ids), 500):
@@ -229,6 +266,21 @@ def _query_filtered_candidates(
                 tasks_by_pair[task.candidate_pair_id].append(
                     _serialize_review_task_summary(task)
                 )
+            blocking_paths = (
+                db.query(CandidateBlockingPath)
+                .filter(CandidateBlockingPath.candidate_pair_id.in_(chunk_ids))
+                .order_by(
+                    CandidateBlockingPath.blocking_key_name,
+                    CandidateBlockingPath.id,
+                )
+                .all()
+            )
+            for path in blocking_paths:
+                paths_by_pair[path.candidate_pair_id].append({
+                    "id": path.id,
+                    "blocking_key_name": path.blocking_key_name,
+                    "blocking_value": path.blocking_value,
+                })
 
     filtered_items: list[dict[str, Any]] = []
     for pair, l_rec, r_rec, l_sys_code, r_sys_code in rows:
@@ -273,6 +325,9 @@ def _query_filtered_candidates(
                 "version": pair.version,
                 "evidence": evidence,
                 "conflicts": conflicts,
+                "matching_evidence": _matching_evidence_output(
+                    evidence, conflicts, paths_by_pair[pair.id]
+                ),
                 "review_state": current_review_state,
                 "review_tasks": review_tasks,
                 "created_at": pair.created_at,
@@ -380,6 +435,9 @@ def _load_candidate_pair_bundle(
         "right_matched": right_matched,
         "evidence": evidence,
         "conflicts": conflicts,
+        "matching_evidence": _matching_evidence_output(
+            evidence, conflicts, blocking_paths
+        ),
         "blocking_paths": blocking_paths,
     }
 
@@ -669,6 +727,9 @@ def get_candidate_detail(
         "blocking_paths": blocking_paths,
         "evidence": evidence,
         "conflicts": conflicts,
+        "matching_evidence": _matching_evidence_output(
+            evidence, conflicts, blocking_paths
+        ),
         "active_constraints": [
             {
                 "id": con.id,
@@ -788,4 +849,7 @@ def get_candidate_evidence(
         "conflicts_count": len(conflicts),
         "evidence": evidence,
         "conflicts": conflicts,
+        "matching_evidence": _matching_evidence_output(
+            evidence, conflicts, blocking_paths
+        ),
     }

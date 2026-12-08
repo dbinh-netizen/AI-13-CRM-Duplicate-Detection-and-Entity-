@@ -170,6 +170,58 @@ class PairScoringResult(BaseModel):
 class SimilarityScorer:
     """Core Similarity Scoring Engine."""
 
+    @staticmethod
+    def _authoritative_identifier_conflicts(
+        left: SourceRecordInput, right: SourceRecordInput
+    ) -> List[str]:
+        authoritative_types = {"TAX_ID", "NATIONAL_ID", "PASSPORT"}
+        left_by_scope: Dict[Tuple[str, str, str, bool, str], Set[str]] = {}
+        right_by_scope: Dict[Tuple[str, str, str, bool, str], Set[str]] = {}
+
+        def collect(record: SourceRecordInput) -> Dict[Tuple[str, str, str, bool, str], Set[str]]:
+            identifiers: Dict[Tuple[str, str, str, bool, str], Set[str]] = {}
+            for item in record.identifiers:
+                identifier_type = item.identifier_type.strip().upper()
+                value = item.identifier_value.strip()
+                if identifier_type not in authoritative_types or not value:
+                    continue
+                scope = (
+                    identifier_type,
+                    (item.issuer or "").strip().upper(),
+                    (item.jurisdiction or "").strip().upper(),
+                    item.is_primary,
+                    (item.entity_level or "").strip().upper(),
+                )
+                identifiers.setdefault(scope, set()).add(value.upper())
+            return identifiers
+
+        left_by_scope = collect(left)
+        right_by_scope = collect(right)
+        conflicts = [
+            f"AUTHORITATIVE_IDENTIFIER_CONFLICT_{scope[0]}"
+            for scope in left_by_scope.keys() & right_by_scope.keys()
+            if left_by_scope[scope].isdisjoint(right_by_scope[scope])
+        ]
+
+        left_tax = clean_tax_id(left.tax_code or left.tax_code_root or "")
+        right_tax = clean_tax_id(right.tax_code or right.tax_code_root or "")
+        left_root = extract_tax_root(left_tax)
+        right_root = extract_tax_root(right_tax)
+        left_level = (left.entity_subtype or left.entity_level or "").strip().upper()
+        right_level = (right.entity_subtype or right.entity_level or "").strip().upper()
+        hierarchy_levels = {"COMPANY", "HEADQUARTER", "HEADQUARTERS", "BRANCH"}
+        if (
+            left_root
+            and left_root == right_root
+            and left_tax != right_tax
+            and left_level in hierarchy_levels
+            and right_level in hierarchy_levels
+            and left_level != right_level
+        ):
+            conflicts.append("PARENT_BRANCH_RELATIONSHIP")
+
+        return sorted(set(conflicts))
+
     def __init__(
         self,
         entity_pool: str = "ACCOUNT",
@@ -854,6 +906,9 @@ class SimilarityScorer:
                 and name_det and name_det.status == AttributeStatus.MISMATCH
             ):
                 conflicts_detected.append("SAME_COMPANY_DIFFERENT_CONTACT")
+
+        conflicts_detected.extend(self._authoritative_identifier_conflicts(left, right))
+        conflicts_detected = sorted(set(conflicts_detected))
 
         # 5. Determine Similarity Tier
         thresholds = self.policy.thresholds
