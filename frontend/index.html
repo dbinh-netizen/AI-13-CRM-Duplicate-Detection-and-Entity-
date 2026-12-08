@@ -1642,7 +1642,7 @@
                 <i
                   class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs"></i>
                 <input type="text" id="pair-search-input" oninput="pairRecordId = null; debouncedRenderPairs()"
-                  placeholder="Tìm mã cặp, tên, MST, bằng chứng..."
+                  placeholder="Tìm mã cặp, Source Key, UUID, bằng chứng..."
                   class="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 focus:outline-none focus:border-brand-600" />
               </div>
             </div>
@@ -3304,6 +3304,13 @@
 
     async function tryConnectLiveApi(silent = false) {
       cancelLiveSync();
+      invalidateApproverQueueLoad();
+      closeApproverModal();
+      APPROVER_QUEUE = [];
+      APPROVER_HISTORY = [];
+      APPROVER_API_META = { endpoint: null, pr20Blocker: false };
+      document.getElementById("nav-count-approver").textContent = "0";
+      document.getElementById("approver-total-badge").textContent = "0 chờ duyệt";
       const request = new AbortController();
       liveRequest = request;
       isLiveApiMode = true;
@@ -3336,6 +3343,7 @@
         uiGlobalState = CUSTOMERS.length || CANDIDATE_PAIRS.length ? "READY" : "EMPTY";
         populateSourceFilter();
         refreshAllViews();
+        if (currentScreen === "approver") loadApproverQueue(true);
         const summary = `${CUSTOMERS.length} bản ghi • ${CANDIDATE_PAIRS.length} cặp`;
         addAuditLog(`Đồng bộ Live FastAPI: ${summary}`, "FastAPI", "SYSTEM");
         if (!silent) showToast(`Đã đối soát Live FastAPI: ${summary}`);
@@ -3365,6 +3373,13 @@
 
     function activateMockAdapter() {
       cancelLiveSync();
+      invalidateApproverQueueLoad();
+      closeApproverModal();
+      APPROVER_QUEUE = [];
+      APPROVER_HISTORY = [];
+      APPROVER_API_META = { endpoint: null, pr20Blocker: false };
+      document.getElementById("nav-count-approver").textContent = "0";
+      document.getElementById("approver-total-badge").textContent = "0 chờ duyệt";
       const ds = MockAdapter.getDataset();
       isLiveApiMode = false;
       uiGlobalState = "READY";
@@ -3379,6 +3394,7 @@
       updateSourceUI();
       renderGlobalState();
       refreshAllViews();
+      loadApproverQueue(true);
       addAuditLog(
         "Chuyển sang Mock Adapter (12 bản ghi ↔ 6 cặp minh họa có gắn nhãn)",
         "Hệ thống",
@@ -3973,8 +3989,8 @@
               </div>
             </td>
             <td class="py-3.5 px-3 align-top text-right pr-4 whitespace-nowrap">
-              <button onclick="event.stopPropagation();openCompareModal('${escHtml(item.id)}','${escHtml(item.pairId || "")}')" class="${item.pairId ? "btn-primary" : "btn-outline"} px-3 py-1.5 rounded-lg text-xs font-semibold">
-                ${item.pairId ? "Đối chiếu" : "Chi tiết"}
+              <button onclick="event.stopPropagation();openCompareModal('${escHtml(item.id)}','${escHtml(item.pairId || "")}')" class="${item.pairId && !isLiveApiMode ? "btn-primary" : "btn-outline"} px-3 py-1.5 rounded-lg text-xs font-semibold">
+                ${item.pairId && !isLiveApiMode ? "Đối chiếu" : "Chi tiết"}
               </button>
             </td>
           `;
@@ -4114,14 +4130,10 @@
           p.pairId,
           p.recA.sourceKey,
           p.recA.id,
-          p.recA.name,
-          p.recA.taxId,
-          p.recA.phone,
+          ...(isLiveApiMode ? [] : [p.recA.name, p.recA.taxId, p.recA.phone]),
           p.recB.sourceKey,
           p.recB.id,
-          p.recB.name,
-          p.recB.taxId,
-          p.recB.phone,
+          ...(isLiveApiMode ? [] : [p.recB.name, p.recB.taxId, p.recB.phone]),
           ...p.evidence.map((e) => e.explanation + " " + e.kind),
         ];
         return hay.some((v) => norm(v).includes(nk));
@@ -4160,24 +4172,25 @@
                 <span class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs text-slate-600 dark:text-slate-300" title="ranking_value • calibrated: false (không phải xác suất)">
                   ${isLiveApiMode ? "Điểm tương đồng (0–100)" : "Giá trị xếp hạng"}: <strong class="font-mono tnum text-brand-700 dark:text-brand-400">${formatRanking(p.ranking)}</strong>
                 </span>
-                <button onclick="openCompareModal('${escHtml(p.recA.id)}', '${escHtml(p.pairId)}')" class="btn-outline px-3 py-1.5 rounded-lg text-xs font-semibold">
-                  ${isLiveApiMode ? "So sánh A/B" : "Đề xuất nhanh"}
-                </button>
+                ${isLiveApiMode
+                  ? '<button disabled title="Chưa xác minh được snapshot của Matching" class="btn-outline px-3 py-1.5 rounded-lg text-xs font-semibold">So sánh A/B</button>'
+                  : `<button onclick="openCompareModal('${escHtml(p.recA.id)}', '${escHtml(p.pairId)}')" class="btn-outline px-3 py-1.5 rounded-lg text-xs font-semibold">Đề xuất nhanh</button>`}
                 <button disabled title="Mở đúng cặp trong Steward Review đang chờ KAN-53" class="btn-primary px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5">
                   <i class="fa-solid fa-up-right-from-square text-[11px]"></i> Mở Steward Review
                 </button>
               </div>
             </div>
 
+            ${isLiveApiMode ? '<p class="text-xs text-amber-700 dark:text-amber-300">Chưa thể truy xuất đúng snapshot của cặp. Bản ghi nguồn cung cấp raw gốc. So sánh A/B đang tạm khóa để tránh đối chiếu nhầm dữ liệu với bằng chứng Matching.</p>' : ""}
             <div class="grid grid-cols-1 lg:grid-cols-11 gap-3 items-center text-xs">
               <div class="lg:col-span-5 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 space-y-1">
                 <div class="flex items-center justify-between text-[11px]">
                   <span class="font-mono font-semibold text-brand-700 dark:text-brand-400">Bản ghi A • #${highlightText(getRecordSourceKey(p.recA) || "—", kw)}</span>
-                  <span class="font-mono text-slate-400">${escHtml(p.recA.source)} • ${escHtml(p.recA.entityLevel ?? "—")}</span>
+                  <span class="font-mono text-slate-400">${escHtml(p.recA.source)}${isLiveApiMode ? "" : ` • ${escHtml(p.recA.entityLevel ?? "—")}`}</span>
                 </div>
-                <div class="font-semibold text-slate-900 dark:text-white text-[13px]">${highlightText(p.recA.name, kw)}</div>
+                ${isLiveApiMode ? "" : `<div class="font-semibold text-slate-900 dark:text-white text-[13px]">${highlightText(p.recA.name, kw)}</div>
                 <div class="font-mono tnum text-[11px] text-slate-600 dark:text-slate-300">MST: <strong>${highlightText(p.recA.taxId, kw)}</strong> • SĐT: ${highlightText(p.recA.phone, kw)}</div>
-                <div class="text-[11px] text-slate-500 truncate">${highlightText(p.recA.email, kw)} • ${highlightText(p.recA.address, kw)}</div>
+                <div class="text-[11px] text-slate-500 truncate">${highlightText(p.recA.email, kw)} • ${highlightText(p.recA.address, kw)}</div>`}
               </div>
 
               <div class="lg:col-span-1 flex flex-col items-center justify-center py-1">
@@ -4189,11 +4202,11 @@
               <div class="lg:col-span-5 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 space-y-1">
                 <div class="flex items-center justify-between text-[11px]">
                   <span class="font-mono font-semibold text-brand-700 dark:text-brand-400">Bản ghi B • #${highlightText(getRecordSourceKey(p.recB) || "—", kw)}</span>
-                  <span class="font-mono text-slate-400">${escHtml(p.recB.source)} • ${escHtml(p.recB.entityLevel ?? "—")}</span>
+                  <span class="font-mono text-slate-400">${escHtml(p.recB.source)}${isLiveApiMode ? "" : ` • ${escHtml(p.recB.entityLevel ?? "—")}`}</span>
                 </div>
-                <div class="font-semibold text-slate-900 dark:text-white text-[13px]">${highlightText(p.recB.name, kw)}</div>
+                ${isLiveApiMode ? "" : `<div class="font-semibold text-slate-900 dark:text-white text-[13px]">${highlightText(p.recB.name, kw)}</div>
                 <div class="font-mono tnum text-[11px] text-slate-600 dark:text-slate-300">MST: <strong>${highlightText(p.recB.taxId, kw)}</strong> • SĐT: ${highlightText(p.recB.phone, kw)}</div>
-                <div class="text-[11px] text-slate-500 truncate">${highlightText(p.recB.email, kw)} • ${highlightText(p.recB.address, kw)}</div>
+                <div class="text-[11px] text-slate-500 truncate">${highlightText(p.recB.email, kw)} • ${highlightText(p.recB.address, kw)}</div>`}
               </div>
             </div>
 
@@ -4604,14 +4617,16 @@
         closeCompareModal();
         return showToast("Không tìm thấy UUID bản ghi nguồn.", "warn");
       }
-      const pair = pairId
+      const requestedPair = pairId
         ? CANDIDATE_PAIRS.find((p) =>
           p.pairId === pairId && (p.recA.id === recId || p.recB.id === recId))
         : null;
-      if (pairId && !pair) {
+      if (pairId && !requestedPair) {
         closeCompareModal();
         return showToast("Không tìm thấy cặp khớp với bản ghi.", "warn");
       }
+      // The Live APIs do not provide the pair's exact version snapshots.
+      const pair = isLiveApiMode ? null : requestedPair;
       activeModalPairId = pair?.pairId ?? null;
 
       const body = document.getElementById("compare-modal-body");
@@ -4638,7 +4653,10 @@
                 <span class="font-mono font-bold text-brand-700 dark:text-brand-400">#${escHtml(rec.id)} • ${escHtml(rec.source)} (${escHtml(rec.entityLevel ?? "—")})</span>
                 ${getStatusPill(rec.status)}
               </div>
-              ${rec.candidateIds?.length > 1
+              ${isLiveApiMode
+                ? '<p class="text-slate-500">Raw gốc của bản ghi nguồn. Không dùng phần này để đối chiếu bằng chứng Matching.</p>'
+                : ""}
+              ${(rec.candidateIds?.length ?? 0) > (isLiveApiMode ? 0 : 1)
                 ? `<button class="btn-outline px-3 py-1.5 rounded-lg" onclick="showCandidatesForRecord('${escHtml(rec.id)}')">Xem ${rec.candidateIds.length} cặp ứng viên</button>`
                 : ""}
               ${fields
@@ -5141,7 +5159,7 @@
         actions.push({
           group: "Cặp trùng",
           icon: "fa-code-compare",
-          title: `#${p.pairId}: ${p.recA.name}`,
+          title: isLiveApiMode ? `#${p.pairId}` : `#${p.pairId}: ${p.recA.name}`,
           sub: `${p.pool} • Giá trị xếp hạng: ${formatRanking(p.ranking)}`,
           searchText: [p.recA.sourceKey, p.recB.sourceKey].join(" "),
           run: () => {
@@ -5364,6 +5382,60 @@
     let APPROVER_API_META = { endpoint: null, pr20Blocker: false };
     let approverState = "IDLE"; // LOADING | READY | EMPTY | UNAUTHORIZED | ERROR
     let activeApproverTaskId = null;
+    let activeApproverItem = null;
+    let activeApproverProposalId = null;
+    let activeApproverEvidenceRequest = null;
+    let approverQueueLoadGeneration = 0;
+
+    function invalidateApproverQueueLoad() {
+      approverQueueLoadGeneration += 1;
+    }
+
+    function buildMockApproverQueue() {
+      let store = {};
+      try {
+        store = JSON.parse(localStorage.getItem(STEWARD_STORE_KEY) || "{}");
+      } catch { /* malformed local mock data stays out of the queue */ }
+
+      const decisionTypes = {
+        same_entity: "DUPLICATE",
+        same: "DUPLICATE",
+        related_but_distinct: "RELATED",
+        related: "RELATED",
+        distinct: "DISTINCT",
+        insufficient_evidence: "INSUFFICIENT_EVIDENCE",
+        insufficient: "INSUFFICIENT_EVIDENCE",
+      };
+      return CANDIDATE_PAIRS.flatMap((pair) => {
+        const storeKey = [pair.recA?.id, pair.recB?.id].sort().join("|");
+        const proposal = store[storeKey];
+        const decisionType = decisionTypes[proposal?.decision_category];
+        if (!proposal || proposal.status !== "proposed" || !decisionType) return [];
+        return [{
+          proposal_id: mockApproverProposalId(pair.pairId, proposal),
+          task_id: `mock-task:${pair.pairId}`,
+          task_code: `MOCK-${pair.displayCode || pair.pairId}`,
+          task_type: "PAIR_REVIEW",
+          task_status: "OPEN",
+          candidate_pair_id: pair.pairId,
+          entity_pool: pair.pool,
+          proposer_id: proposal.steward_user || "steward_01",
+          proposer_username: proposal.steward_user || "steward_01",
+          decision_type: decisionType,
+          decision_rationale: proposal.reason || "",
+          submitted_at: proposal.proposed_at || null,
+          can_current_user_approve: true,
+          is_evidence_stale: false,
+          has_unresolved_conflict: Boolean(pair.hasConflict),
+          is_active: false,
+          _mock_store_key: storeKey,
+        }];
+      });
+    }
+
+    function mockApproverProposalId(pairId, proposal) {
+      return `mock:${pairId}:${proposal?.proposed_at || "draft"}`;
+    }
 
     function getApproverToken() {
       return (localStorage.getItem(APPROVER_TOKEN_KEY) || "").trim();
@@ -5428,25 +5500,41 @@
     }
 
     async function loadApproverQueue(silent = false) {
+      const loadGeneration = ++approverQueueLoadGeneration;
       updateAuthHeaderUI();
+      const epBadge = document.getElementById("approver-endpoint-badge");
+      const blockerBanner = document.getElementById("approver-blocker-banner");
+      if (blockerBanner) blockerBanner.classList.add("hidden");
+
+      if (!isLiveApiMode) {
+        APPROVER_API_META = { endpoint: "Mock local proposals", pr20Blocker: true };
+        APPROVER_QUEUE = buildMockApproverQueue();
+        if (epBadge) epBadge.textContent = APPROVER_API_META.endpoint;
+        document.getElementById("nav-count-approver").textContent = APPROVER_QUEUE.length;
+        document.getElementById("approver-total-badge").textContent = `${APPROVER_QUEUE.length} chờ duyệt`;
+        approverState = APPROVER_QUEUE.length ? "READY" : "EMPTY";
+        renderApproverStates();
+        if (approverState === "READY") renderApproverQueueList();
+        return;
+      }
+
       const token = getApproverToken();
       const headers = { Accept: "application/json" };
       if (token) headers.Authorization = `Bearer ${token}`;
 
       approverState = "LOADING";
       renderApproverStates();
-      const epBadge = document.getElementById("approver-endpoint-badge");
-      const blockerBanner = document.getElementById("approver-blocker-banner");
       const blockerText = document.getElementById("approver-blocker-text");
       if (epBadge) epBadge.textContent = "Đang gọi API...";
-      if (blockerBanner) blockerBanner.classList.add("hidden");
 
       try {
         // 1. Try PR #20 dedicated Approver Pending Proposals endpoint first
         let res = await fetch("/api/review/proposals/pending?page=1&limit=50", { headers });
+        if (loadGeneration !== approverQueueLoadGeneration || !isLiveApiMode) return;
 
         if (res.status === 401 || res.status === 403) {
           const errBody = await res.json().catch(() => ({}));
+          if (loadGeneration !== approverQueueLoadGeneration || !isLiveApiMode) return;
           approverState = "UNAUTHORIZED";
           APPROVER_QUEUE = [];
           document.getElementById("approver-unauth-msg").textContent =
@@ -5459,6 +5547,7 @@
 
         if (res.ok) {
           const data = await res.json();
+          if (loadGeneration !== approverQueueLoadGeneration || !isLiveApiMode) return;
           APPROVER_API_META = { endpoint: "GET /api/review/proposals/pending", pr20Blocker: false };
           APPROVER_QUEUE = (data.proposals || []).map((item) => ({
             ...item,
@@ -5467,8 +5556,10 @@
         } else if (res.status === 404) {
           // 2. Fallback to existing main Approval/Queue endpoints (when PR #20 is not merged yet)
           const qRes = await fetch("/api/review/queue?page=1&limit=50", { headers });
+          if (loadGeneration !== approverQueueLoadGeneration || !isLiveApiMode) return;
           if (qRes.status === 401 || qRes.status === 403) {
             const errBody = await qRes.json().catch(() => ({}));
+            if (loadGeneration !== approverQueueLoadGeneration || !isLiveApiMode) return;
             approverState = "UNAUTHORIZED";
             APPROVER_QUEUE = [];
             document.getElementById("approver-unauth-msg").textContent =
@@ -5483,17 +5574,20 @@
             throw new Error(`HTTP ${qRes.status} (/api/review/queue): ${errBody.detail || qRes.statusText}`);
           }
           const qData = await qRes.json();
+          if (loadGeneration !== approverQueueLoadGeneration || !isLiveApiMode) return;
           const tasks = qData.tasks || [];
           const payload = decodeJwtPayload(token);
           const currentUid = String(payload?.sub || "").toLowerCase();
 
           const enriched = await Promise.all(
             tasks.map(async (t) => {
+              if (loadGeneration !== approverQueueLoadGeneration || !isLiveApiMode) return null;
               let prop = null;
               try {
                 const pRes = await fetch(`/api/review/tasks/${encodeURIComponent(t.task_id)}/proposal`, { headers });
                 if (pRes.ok) prop = await pRes.json();
               } catch { /* ignore individual missing proposal */ }
+              if (loadGeneration !== approverQueueLoadGeneration || !isLiveApiMode) return null;
               if (!prop) return null;
               const matchedPair = CANDIDATE_PAIRS.find((cp) => cp.pairId === t.candidate_pair_id);
               const isSelf = currentUid && String(prop.proposer_id || "").toLowerCase() === currentUid;
@@ -5521,6 +5615,7 @@
               };
             }),
           );
+          if (loadGeneration !== approverQueueLoadGeneration || !isLiveApiMode) return;
 
           APPROVER_QUEUE = enriched.filter(Boolean);
           APPROVER_API_META = {
@@ -5548,6 +5643,7 @@
           showToast(`Đã tải Approver Queue: ${APPROVER_QUEUE.length} đề xuất chờ duyệt.`);
         }
       } catch (err) {
+        if (loadGeneration !== approverQueueLoadGeneration || !isLiveApiMode) return;
         approverState = "ERROR";
         APPROVER_QUEUE = [];
         document.getElementById("approver-error-msg").textContent = err?.message || "Lỗi kết nối Approval API";
@@ -5653,13 +5749,88 @@
       }).join("");
     }
 
-    function openApproverModal(taskId) {
+    function renderMatchingRawSnapshot(pair, evidenceSnapshot, errorMessage = "") {
+      const leftVersion = evidenceSnapshot?.left_source_record_version;
+      const rightVersion = evidenceSnapshot?.right_source_record_version;
+      const identityMatches = evidenceSnapshot?.data_source === "DATABASE" &&
+        evidenceSnapshot?.candidate_pair_id === pair.pairId &&
+        evidenceSnapshot?.left_source_record_id === pair.recA.id &&
+        evidenceSnapshot?.right_source_record_id === pair.recB.id;
+      const hasMatchingVersions = Boolean(leftVersion?.id && rightVersion?.id);
+      const rows = [...(evidenceSnapshot?.evidence || []), ...(evidenceSnapshot?.conflicts || [])]
+        .filter((evidence) => {
+          const provenance = String(evidence.provenance || "").split(":");
+          return evidence.field_name &&
+            (evidence.left_raw_value != null || evidence.right_raw_value != null) &&
+            provenance.includes(`left=${leftVersion?.id}`) &&
+            provenance.includes(`right=${rightVersion?.id}`);
+        });
+
+      if (!identityMatches || !hasMatchingVersions || !rows.length) {
+        const reason = errorMessage || "Không xác minh được snapshot hoặc raw evidence cho SourceRecordVersion lúc Matching.";
+        return `<div class="p-3.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 text-xs" role="status">
+          <strong>Raw A/B không khả dụng:</strong> ${escHtml(reason)} Không thay bằng phiên bản nguồn mới nhất.
+        </div>`;
+      }
+
+      return `<div class="space-y-2">
+        <div class="font-semibold text-slate-800 dark:text-slate-100">1. Raw A/B từ SourceRecordVersion lúc Matching (${escHtml(pair.displayCode || pair.pairId)}):</div>
+        <div class="font-mono text-[10px] text-slate-500">A v${escHtml(leftVersion.version_number)} • ${escHtml(leftVersion.id)} &nbsp; B v${escHtml(rightVersion.version_number)} • ${escHtml(rightVersion.id)}</div>
+        <table class="w-full text-left border border-slate-200 dark:border-slate-700 rounded-lg overflow-hidden">
+          <thead><tr class="bg-slate-50 dark:bg-slate-800 text-[11px] text-slate-500">
+            <th class="p-2">Trường evidence</th>
+            <th class="p-2">Bản ghi A (#${escHtml(pair.recA.sourceKey || pair.recA.id)})</th>
+            <th class="p-2">Bản ghi B (#${escHtml(pair.recB.sourceKey || pair.recB.id)})</th>
+          </tr></thead>
+          <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+            ${rows.map((evidence) => `<tr>
+              <td class="p-2 font-medium text-slate-500">${escHtml(evidence.field_name)}${evidence.rule_name ? ` <span class="text-[10px]">(${escHtml(evidence.rule_name)})</span>` : ""}</td>
+              <td class="p-2 text-slate-900 dark:text-slate-100">${escHtml(evidence.left_raw_value ?? "—")}</td>
+              <td class="p-2 text-slate-900 dark:text-slate-100">${escHtml(evidence.right_raw_value ?? "—")}</td>
+            </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`;
+    }
+
+    async function openApproverModal(taskId) {
       const item = APPROVER_QUEUE.find((x) => x.task_id === taskId);
       if (!item) return;
       activeApproverTaskId = taskId;
+      activeApproverItem = item;
+      activeApproverProposalId = item.proposal_id ? String(item.proposal_id) : null;
       const pair = CANDIDATE_PAIRS.find((p) => p.pairId === item.candidate_pair_id);
       document.getElementById("approver-modal-title").textContent =
         `Phê duyệt ${item.task_code || item.task_id} (${item.decision_type})`;
+
+      const requestToken = {};
+      activeApproverEvidenceRequest = requestToken;
+      const pendingModal = document.getElementById("approver-modal");
+      pendingModal.classList.remove("hidden");
+      pendingModal.classList.add("flex");
+      document.getElementById("btn-submit-adjudication").disabled = true;
+      document.getElementById("approver-modal-body").innerHTML =
+        '<div class="p-4 text-xs text-slate-500" role="status">Đang tải evidence của SourceRecordVersion lúc Matching...</div>';
+
+      let matchingEvidenceSnapshot = null;
+      let evidenceLoadError = "";
+      if (isLiveApiMode && item.candidate_pair_id) {
+        const token = getApproverToken();
+        const headers = { Accept: "application/json" };
+        if (token) headers.Authorization = `Bearer ${token}`;
+        try {
+          const response = await fetch(
+            `/api/candidates/${encodeURIComponent(item.candidate_pair_id)}/evidence`,
+            { headers },
+          );
+          if (response.ok) matchingEvidenceSnapshot = await response.json();
+          else evidenceLoadError = `HTTP ${response.status} khi tải evidence.`;
+        } catch (err) {
+          if (err?.name === "AbortError") return;
+          evidenceLoadError = err?.message || "Không tải được evidence từ Backend.";
+        }
+        if (activeApproverEvidenceRequest !== requestToken || activeApproverTaskId !== taskId || !isLiveApiMode) return;
+      }
 
       const fields = [
         ["Tên gốc (Raw)", "legal_name"],
@@ -5670,26 +5841,17 @@
       ];
 
       const compareHtml = pair
-        ? `<div class="space-y-2">
-            <div class="font-semibold text-slate-800 dark:text-slate-100">1. Đối chiếu hai bản ghi nguồn (${escHtml(pair.displayCode || pair.pairId)}):</div>
-            <table class="w-full text-left border border-slate-200 dark:border-slate-700 rounded-lg overflow-hidden">
-              <thead>
-                <tr class="bg-slate-50 dark:bg-slate-800 text-[11px] text-slate-500">
-                  <th class="p-2">Trường</th>
-                  <th class="p-2">Bản ghi A (#${escHtml(pair.recA.sourceKey || pair.recA.id)})</th>
-                  <th class="p-2">Bản ghi B (#${escHtml(pair.recB.sourceKey || pair.recB.id)})</th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
-                ${fields.map(([lbl, k]) => `
-                  <tr>
-                    <td class="p-2 font-medium text-slate-500">${lbl}</td>
-                    <td class="p-2 text-slate-900 dark:text-slate-100">${escHtml(pair.recA.raw?.[k] || "—")}</td>
-                    <td class="p-2 text-slate-900 dark:text-slate-100">${escHtml(pair.recB.raw?.[k] || "—")}</td>
-                  </tr>`).join("")}
-              </tbody>
-            </table>
-          </div>
+        ? `${isLiveApiMode
+            ? renderMatchingRawSnapshot(pair, matchingEvidenceSnapshot, evidenceLoadError)
+            : `<div class="space-y-2">
+                <div class="font-semibold text-slate-800 dark:text-slate-100">1. Đối chiếu hai bản ghi nguồn (${escHtml(pair.displayCode || pair.pairId)}):</div>
+                <table class="w-full text-left border border-slate-200 dark:border-slate-700 rounded-lg overflow-hidden">
+                  <thead><tr class="bg-slate-50 dark:bg-slate-800 text-[11px] text-slate-500"><th class="p-2">Trường</th><th class="p-2">Bản ghi A (#${escHtml(pair.recA.sourceKey || pair.recA.id)})</th><th class="p-2">Bản ghi B (#${escHtml(pair.recB.sourceKey || pair.recB.id)})</th></tr></thead>
+                  <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                    ${fields.map(([lbl, k]) => `<tr><td class="p-2 font-medium text-slate-500">${lbl}</td><td class="p-2 text-slate-900 dark:text-slate-100">${escHtml(pair.recA.raw?.[k] || "—")}</td><td class="p-2 text-slate-900 dark:text-slate-100">${escHtml(pair.recB.raw?.[k] || "—")}</td></tr>`).join("")}
+                  </tbody>
+                </table>
+              </div>`}
           <div class="space-y-2">
             <div class="font-semibold text-slate-800 dark:text-slate-100">2. Bằng chứng đối sánh từ Backend (${pair.evidence.length}):</div>
             <div class="grid grid-cols-1 gap-2">
@@ -5734,7 +5896,7 @@
 
         <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-3">
           <div class="font-semibold text-slate-900 dark:text-white">3. Quyết định của Approver (Adjudication):</div>
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
             <label class="p-2.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 flex items-center gap-2 cursor-pointer">
               <input type="radio" name="adj_action" value="APPROVE" checked onchange="onAdjActionChange()" class="text-emerald-600" />
               <span class="font-semibold text-emerald-700 dark:text-emerald-300">APPROVE</span>
@@ -5746,6 +5908,10 @@
             <label class="p-2.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 flex items-center gap-2 cursor-pointer">
               <input type="radio" name="adj_action" value="REQUEST_MORE_EVIDENCE" onchange="onAdjActionChange()" class="text-indigo-600" />
               <span class="font-semibold text-indigo-700 dark:text-indigo-300">Yêu cầu thêm BC</span>
+            </label>
+            <label class="p-2.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-900 flex items-center gap-2 cursor-pointer">
+              <input type="radio" name="adj_action" value="DEFER" onchange="onAdjActionChange()" class="text-amber-600" />
+              <span class="font-semibold text-amber-700 dark:text-amber-300">DEFER</span>
             </label>
           </div>
           <div id="adj-reject-wrap" class="hidden">
@@ -5764,6 +5930,7 @@
       const modal = document.getElementById("approver-modal");
       modal.classList.remove("hidden");
       modal.classList.add("flex");
+      document.getElementById("btn-submit-adjudication").disabled = false;
       onAdjActionChange();
     }
 
@@ -5774,13 +5941,16 @@
 
     function closeApproverModal() {
       activeApproverTaskId = null;
+      activeApproverItem = null;
+      activeApproverProposalId = null;
+      activeApproverEvidenceRequest = null;
       const modal = document.getElementById("approver-modal");
       modal.classList.add("hidden");
       modal.classList.remove("flex");
     }
 
     async function submitAdjudication() {
-      const item = APPROVER_QUEUE.find((x) => x.task_id === activeApproverTaskId);
+      const item = activeApproverItem;
       if (!item) return;
 
       const action = document.querySelector('input[name="adj_action"]:checked')?.value;
@@ -5795,6 +5965,69 @@
         return;
       }
 
+      if (action === "DEFER" && !notes) {
+        fb.className = "p-3.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 text-xs";
+        fb.textContent = "Vui lòng nhập lý do trong adjudication_notes khi chọn DEFER.";
+        fb.classList.remove("hidden");
+        return;
+      }
+
+      if (!activeApproverProposalId || String(item.proposal_id || "") !== activeApproverProposalId) {
+        fb.className = "p-3.5 rounded-xl border border-rose-300 bg-rose-50 text-rose-800 text-xs";
+        fb.textContent = "Không thể gửi quyết định vì proposal đang mở không còn hợp lệ. Hãy mở lại proposal từ hàng đợi.";
+        fb.classList.remove("hidden");
+        return;
+      }
+
+      if (!isLiveApiMode) {
+        let store = {};
+        try {
+          store = JSON.parse(localStorage.getItem(STEWARD_STORE_KEY) || "{}");
+        } catch { /* invalid local mock state cannot be adjudicated */ }
+        const proposal = store[item._mock_store_key];
+        if (!proposal || proposal.status !== "proposed" ||
+            mockApproverProposalId(item.candidate_pair_id, proposal) !== activeApproverProposalId) {
+          fb.className = "p-3.5 rounded-xl border border-rose-300 bg-rose-50 text-rose-800 text-xs";
+          fb.textContent = "Đề xuất Mock đã thay đổi hoặc không còn chờ duyệt. Hãy tải lại hàng đợi.";
+          fb.classList.remove("hidden");
+          return;
+        }
+
+        const mockStatuses = {
+          APPROVE: "APPROVED",
+          REJECT: "REJECTED",
+          REQUEST_MORE_EVIDENCE: "ESCALATED",
+          DEFER: "DEFERRED",
+        };
+        proposal.status = mockStatuses[action];
+        proposal.approver_user = "approver_mock";
+        proposal.adjudication_action = action;
+        proposal.adjudication_notes = notes || null;
+        proposal.rejection_reason = action === "REJECT" ? rejectReason : null;
+        store[item._mock_store_key] = proposal;
+        localStorage.setItem(STEWARD_STORE_KEY, JSON.stringify(store));
+
+        const mockResult = {
+          decision_id: null,
+          task_id: item.task_id,
+          task_code: item.task_code,
+          action_taken: action,
+          status: proposal.status,
+          proposed_by: item.proposer_id,
+          approved_by: "approver_mock",
+          adjudication_notes: notes || null,
+          is_active: false,
+          identity_link_activated: false,
+        };
+        APPROVER_HISTORY.unshift(mockResult);
+        renderApproverHistory();
+        addAuditLog(`Mock Approver xử lý ${item.task_code}: ${action} → status=${proposal.status} (is_active=false)`, "approver_mock", "SYSTEM");
+        closeApproverModal();
+        loadApproverQueue(true);
+        showToast(`Đã ghi nhận quyết định Mock ${action} (${proposal.status}).`, "warn");
+        return;
+      }
+
       const token = getApproverToken();
       const headers = { "Content-Type": "application/json", Accept: "application/json" };
       if (token) headers.Authorization = `Bearer ${token}`;
@@ -5805,10 +6038,10 @@
         adjudication_notes: notes || null,
         rejection_reason: action === "REJECT" ? rejectReason : null,
       };
-      if (!APPROVER_API_META.pr20Blocker) {
-        const pair = CANDIDATE_PAIRS.find((p) => p.pairId === item.candidate_pair_id);
-        if (item.proposal_id) payload.expected_proposal_id = item.proposal_id;
-        if (pair?.version != null) payload.expected_candidate_version = pair.version;
+      payload.expected_proposal_id = activeApproverProposalId;
+      const reviewedCandidateVersion = item.evidence_snapshot?.candidate_version;
+      if (Number.isInteger(reviewedCandidateVersion)) {
+        payload.expected_candidate_version = reviewedCandidateVersion;
       }
 
       const btn = document.getElementById("btn-submit-adjudication");

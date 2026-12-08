@@ -18,13 +18,18 @@ from backend.review.approval_service import (
     AdjudicationRequest,
     AdjudicationResultView,
     ApprovalService,
+    ReviewDecisionListResponse,
+    ReviewDecisionView,
 )
 from backend.review.cluster_service import (
     ClusterDetailView,
     ClusterService,
     ClusterValidationResult,
 )
+from backend.review.evidence_snapshot import verify_active_db_user
 from backend.review.proposal_service import (
+    CandidateProposalRequest,
+    PendingProposalQueueResponse,
     ProposalDecisionType,
     ProposalService,
     ProposalSubmissionRequest,
@@ -76,6 +81,16 @@ def get_review_queue(
     db: Session = Depends(get_db),
 ):
     """Retrieve filtered and paginated review task queue."""
+    try:
+        verify_active_db_user(
+            session=db,
+            user_id=user.user_id,
+            required_roles={"DATA_STEWARD", "APPROVER", "AUDITOR", "ADMINISTRATOR"},
+            required_permissions={"TASK_REVIEW", "RECORD_VIEW", "AUDIT_VIEW", "ADMIN_ALL"},
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+
     filters = TaskFilterParams(
         status=status_filter,
         task_type=task_type,
@@ -103,12 +118,17 @@ def assign_review_task(
             task_id=task_id,
             user_id=target_user_id,
             actor_username=user.username,
+            actor_user_id=user.user_id,
         )
         return {"status": "SUCCESS", "task_id": str(task.id), "assigned_to": str(task.assigned_to)}
-    except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except RuntimeError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.post("/tasks/{task_id}/release")
@@ -123,16 +143,21 @@ def release_review_task(
             session=db,
             task_id=task_id,
             actor_username=user.username,
+            actor_user_id=user.user_id,
         )
         return {"status": "SUCCESS", "task_id": str(task.id), "task_status": task.status}
-    except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except RuntimeError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 # ---------------------------------------------------------------------------
-# 2. Maker Proposal Submission Endpoints (P2.4.4)
+# 2. Maker Proposal Submission Endpoints (P2.4.4 / W06 Phase 2B)
 # ---------------------------------------------------------------------------
 
 @router.post("/tasks/{task_id}/proposal", response_model=ProposalView)
@@ -153,6 +178,38 @@ def submit_maker_proposal(
             actor_username=user.username,
         )
         return proposal
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.post("/candidates/{candidate_id}/proposal", response_model=ProposalView)
+def submit_candidate_proposal(
+    candidate_id: str,
+    request: CandidateProposalRequest,
+    user: UserContext = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Create or reuse ReviewTask for a CandidatePair and submit a Maker proposal."""
+    try:
+        return proposal_service.submit_proposal_for_candidate(
+            session=db,
+            candidate_pair_id=candidate_id,
+            request=request,
+            proposer_user_id=user.user_id,
+            actor_username=user.username,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
@@ -164,11 +221,49 @@ def get_task_active_proposal(
     db: Session = Depends(get_db),
 ):
     """Get active pending proposal associated with a ReviewTask."""
-    return proposal_service.get_active_proposal(db, task_id)
+    try:
+        verify_active_db_user(
+            session=db,
+            user_id=user.user_id,
+            required_roles={"DATA_STEWARD", "APPROVER", "AUDITOR", "ADMINISTRATOR"},
+            required_permissions={"TASK_REVIEW", "RECORD_VIEW", "AUDIT_VIEW", "ADMIN_ALL"},
+        )
+        return proposal_service.get_active_proposal(db, task_id)
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.get("/proposals/pending", response_model=PendingProposalQueueResponse)
+def get_pending_proposals_queue(
+    entity_pool: Optional[str] = Query(None),
+    decision_type: Optional[str] = Query(None),
+    exclude_own_proposals: bool = Query(False),
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
+    user: UserContext = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Retrieve pending Maker proposals awaiting independent Approver adjudication."""
+    try:
+        return proposal_service.get_pending_proposals(
+            session=db,
+            approver_user_id=user.user_id,
+            page=page,
+            limit=limit,
+            entity_pool=entity_pool,
+            decision_type=decision_type,
+            exclude_own_proposals=exclude_own_proposals,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 # ---------------------------------------------------------------------------
-# 3. Independent Checker Approval Endpoints (P2.4.5)
+# 3. Independent Checker Approval & Decision Query Endpoints (P2.4.5 / W06)
 # ---------------------------------------------------------------------------
 
 @router.post("/tasks/{task_id}/adjudicate", response_model=AdjudicationResultView)
@@ -194,8 +289,60 @@ def adjudicate_checker_decision(
         return result
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except RuntimeError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.get("/decisions", response_model=ReviewDecisionListResponse)
+def list_review_decisions(
+    status_filter: Optional[str] = Query(None, alias="status"),
+    decision_type: Optional[str] = Query(None),
+    task_id: Optional[str] = Query(None),
+    candidate_pair_id: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
+    user: UserContext = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """List persisted ReviewDecisions directly from Database."""
+    try:
+        return approval_service.get_decisions(
+            session=db,
+            caller_user_id=user.user_id,
+            status_filter=status_filter,
+            decision_type=decision_type,
+            task_id=task_id,
+            candidate_pair_id=candidate_pair_id,
+            page=page,
+            limit=limit,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.get("/tasks/{task_id}/decision", response_model=ReviewDecisionView)
+def get_review_task_decision(
+    task_id: str,
+    user: UserContext = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Retrieve persisted ReviewDecision for a specific ReviewTask."""
+    try:
+        return approval_service.get_task_decision(
+            session=db,
+            caller_user_id=user.user_id,
+            task_id=task_id,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
@@ -212,7 +359,15 @@ def get_cluster_details(
 ):
     """Retrieve comprehensive candidate cluster details and members."""
     try:
+        verify_active_db_user(
+            session=db,
+            user_id=user.user_id,
+            required_roles={"DATA_STEWARD", "APPROVER", "AUDITOR", "ADMINISTRATOR"},
+            required_permissions={"TASK_REVIEW", "RECORD_VIEW", "AUDIT_VIEW", "ADMIN_ALL"},
+        )
         return cluster_service.get_cluster_details(db, cluster_id)
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
@@ -236,6 +391,8 @@ def split_candidate_cluster(
         )
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
@@ -274,4 +431,13 @@ def get_detected_conflicts(
     db: Session = Depends(get_db),
 ):
     """Retrieve detected contradictions across candidate clusters."""
+    try:
+        verify_active_db_user(
+            session=db,
+            user_id=user.user_id,
+            required_roles={"DATA_STEWARD", "APPROVER", "AUDITOR", "ADMINISTRATOR"},
+            required_permissions={"TASK_REVIEW", "RECORD_VIEW", "AUDIT_VIEW", "ADMIN_ALL"},
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     return resolution_service.detect_conflicts(db, cluster_id=cluster_id)

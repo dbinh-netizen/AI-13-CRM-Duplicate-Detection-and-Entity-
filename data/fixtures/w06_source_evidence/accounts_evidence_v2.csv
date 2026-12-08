@@ -1,0 +1,3 @@
+source_key,source_system,entity_type,legal_name,tax_code,phone,email,address
+ACC-EV-01,CRM_A,COMPANY,Logistics Phuong Nam,0315001122,02838112233,info@pn.vn,"88 Vo Van Kiet, Q1, HCM"
+ACC-EV-02,CRM_A,COMPANY,Cong nghe VietCloud,0108009988,02439990000,cs@vc.vn,"Tang 8 CMC, Cau Giay, Ha Noi"

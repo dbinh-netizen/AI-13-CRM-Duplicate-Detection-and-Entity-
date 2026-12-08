@@ -1,0 +1,4 @@
+source_key,source_system,entity_type,legal_name,tax_code,phone,email,address
+ACC-BAD-01,CRM_A,UNKNOWN_TYPE,Sai Entity,0101112223,0901112223,a@test.vn,Ha Noi
+,CRM_A,COMPANY,Thieu Key,0101112224,0901112224,b@test.vn,Ha Noi
+ACC-OK-01,CRM_A,COMPANY,Hop Le Chuan,0101112226,0901112226,ok@test.vn,"10 Le Loi, Ha Noi"

@@ -1,4 +1,9 @@
+from pathlib import Path
+
 import pytest
+import sqlalchemy as sa
+from alembic import command
+from alembic.config import Config
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
@@ -7,6 +12,45 @@ from sqlalchemy.orm import sessionmaker
 from backend.database import get_db
 from backend.models import Base
 from main import app
+
+
+@pytest.fixture
+def sqlite_migrate(tmp_path, monkeypatch):
+    """Verify the actual migration connection before opening a test database."""
+    root = Path(__file__).resolve().parents[1]
+
+    def migrate(db_path, target, *, downgrade=False, foreign_keys=False):
+        path = Path(db_path).resolve()
+        assert path.is_relative_to(tmp_path.resolve()) and path != tmp_path.resolve()
+        url = sa.URL.create("sqlite", database=path.as_posix())
+        config = Config(str(root / "alembic.ini"))
+        config.set_main_option("script_location", str(root / "backend/alembic"))
+        config.set_main_option("sqlalchemy.url", url.render_as_string(hide_password=False))
+        engine = create_engine(url, poolclass=sa.pool.NullPool)
+
+        @event.listens_for(engine, "connect")
+        def verify_db(dbapi_connection, connection_record):
+            with_path = dbapi_connection.execute("PRAGMA database_list").fetchall()
+            assert Path(next(row[2] for row in with_path if row[1] == "main")).resolve() == path
+            dbapi_connection.execute(f"PRAGMA foreign_keys = {int(foreign_keys)}")
+
+        @event.listens_for(engine, "close")
+        def verify_fk_restored(dbapi_connection, connection_record):
+            assert dbapi_connection.execute("PRAGMA foreign_keys").fetchone() == (int(foreign_keys),)
+
+        def checked_engine(configuration, prefix, **kwargs):
+            assert sa.make_url(configuration[f"{prefix}url"]) == engine.url == url
+            return engine
+
+        try:
+            with monkeypatch.context() as override:
+                override.setattr(sa, "engine_from_config", checked_engine)
+                operation = command.downgrade if downgrade else command.upgrade
+                operation(config, target)
+        finally:
+            engine.dispose()
+
+    return migrate
 
 
 @pytest.fixture

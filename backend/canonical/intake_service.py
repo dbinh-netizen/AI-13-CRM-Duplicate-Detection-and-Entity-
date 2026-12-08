@@ -26,7 +26,6 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
-import json
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -38,7 +37,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, and_
 from sqlalchemy.orm import Session
 
-from backend.models.intake import BatchRowResult, ImportBatch, SourceRecord, SourceRecordVersion, SourceSystem
+from backend.models.intake import BatchRowResult, ImportBatch, SourceRecord, SourceSystem
+from backend.services.intake_processor import (
+    CSV_ROW_COLUMN_COUNT_MISMATCH,
+    canonical_csv_validation_view,
+    csv_overflow_evidence,
+    csv_row_payload,
+)
+from backend.services.source_record_versioning import save_version, payload_checksum
 
 logger = logging.getLogger(__name__)
 
@@ -82,16 +88,35 @@ class IntakeService:
         """
         Ingest a CSV source file (File A, B, or C) with rigorous row-level validation.
         """
-        pool = kwargs.get("entity_pool", entity_type)
-        entity_pool = str(pool).upper().strip()
+        try:
+            return self._ingest_csv_file(
+                session, file_path_or_bytes, source_code,
+                kwargs.get("entity_pool", entity_type), file_name, actor_id,
+                strict_header=bool(kwargs.get("strict_header", False)),
+                require_non_empty_rows=bool(kwargs.get("require_non_empty_rows", False)),
+                max_rows=kwargs.get("max_rows"),
+            )
+        except Exception:
+            session.rollback()
+            raise
+
+    def _ingest_csv_file(
+        self, session, file_path_or_bytes, source_code, entity_type, file_name, actor_id,
+        *, strict_header: bool, require_non_empty_rows: bool, max_rows: Optional[int],
+    ) -> BatchIngestionReport:
+        source_code = str(source_code or "").strip()
+        if not source_code:
+            raise ValueError("INVALID_SOURCE_CODE: source_code must not be empty.")
+
+        entity_pool = str(entity_type).upper().strip()
         if entity_pool not in ("ACCOUNT", "CONTACT"):
-            raise ValueError(f"Invalid entity_type '{entity_type}'. Must be ACCOUNT or CONTACT.")
+            raise ValueError(f"INVALID_ENTITY_POOL: Invalid entity_type '{entity_type}'. Must be ACCOUNT or CONTACT.")
 
         # Read content bytes
         if isinstance(file_path_or_bytes, (str, Path)):
             p = Path(file_path_or_bytes)
-            if not p.exists():
-                raise FileNotFoundError(f"Input file not found at '{file_path_or_bytes}'.")
+            if not p.exists() or not p.is_file():
+                raise FileNotFoundError("Input CSV file not found or inaccessible.")
             content_bytes = p.read_bytes()
             if not file_name:
                 file_name = p.name
@@ -99,16 +124,29 @@ class IntakeService:
             content_bytes = file_path_or_bytes
             if not file_name:
                 file_name = f"upload_{source_code}_{uuid.uuid4().hex[:6]}.csv"
+            else:
+                file_name = Path(file_name).name
+
+        if not content_bytes or not content_bytes.strip():
+            raise ValueError("EMPTY_FILE: Uploaded or target CSV file is empty.")
+        if b"\x00" in content_bytes:
+            raise ValueError("INVALID_FILE_TYPE: Binary NUL bytes detected; valid UTF-8 CSV required.")
 
         file_checksum = hashlib.sha256(content_bytes).hexdigest()
         file_size_bytes = len(content_bytes)
 
-        # 1. Resolve or register SourceSystem
+        # 1. Resolve or register SourceSystem (enforce entity_pool consistency)
         source_sys = session.execute(
             select(SourceSystem).where(SourceSystem.source_code == source_code)
         ).scalar_one_or_none()
 
-        if not source_sys:
+        if source_sys is not None:
+            if source_sys.entity_type and source_sys.entity_type.upper() != entity_pool:
+                raise ValueError(
+                    f"ENTITY_POOL_MISMATCH: SourceSystem '{source_code}' is registered for "
+                    f"'{source_sys.entity_type}', not '{entity_pool}'."
+                )
+        else:
             source_sys = SourceSystem(
                 id=uuid.uuid4(),
                 source_code=source_code,
@@ -131,10 +169,16 @@ class IntakeService:
         ).scalar_one_or_none()
 
         if existing_batch:
+            if existing_batch.status != "COMPLETED":
+                raise ValueError(
+                    f"Batch {existing_batch.batch_code} has not completed ({existing_batch.status})."
+                )
             logger.info("Found existing batch %s for file %s. Returning existing.", existing_batch.batch_code, file_name)
             # Fetch existing row results
             row_records = session.execute(
-                select(BatchRowResult).where(BatchRowResult.import_batch_id == existing_batch.id)
+                select(BatchRowResult)
+                .where(BatchRowResult.import_batch_id == existing_batch.id)
+                .order_by(BatchRowResult.row_number)
             ).scalars().all()
 
             results = [
@@ -142,7 +186,11 @@ class IntakeService:
                     row_number=r.row_number,
                     source_key=r.source_key,
                     row_status=r.row_status,
-                    validation_errors=r.validation_errors or [],
+                    validation_errors=(
+                        r.validation_errors.get("errors", [])
+                        if isinstance(r.validation_errors, dict)
+                        else r.validation_errors or []
+                    ),
                     raw_data=r.raw_row_data or {},
                     source_record_id=str(r.source_record_id) if r.source_record_id else None,
                 )
@@ -154,8 +202,8 @@ class IntakeService:
                 batch_code=existing_batch.batch_code,
                 source_code=source_code,
                 entity_type=entity_pool,
-                file_name=file_name,
-                file_checksum=file_checksum,
+                file_name=existing_batch.file_name,
+                file_checksum=existing_batch.file_checksum,
                 total_rows_received=existing_batch.total_rows_received,
                 total_rows_valid=existing_batch.total_rows_valid,
                 total_rows_quarantined=existing_batch.total_rows_quarantined,
@@ -166,13 +214,47 @@ class IntakeService:
         # 2. Decode UTF-8
         try:
             text_data = content_bytes.decode("utf-8-sig")  # Handles BOM gracefully
-        except UnicodeDecodeError as e:
-            raise ValueError(f"File '{file_name}' violates UTF-8 encoding requirement: {e}")
+        except UnicodeDecodeError:
+            raise ValueError(f"INVALID_ENCODING: File '{file_name}' violates UTF-8 encoding requirement.")
 
-        # 3. Parse CSV rows
-        reader = csv.DictReader(io.StringIO(text_data))
-        if not reader.fieldnames:
-            raise ValueError(f"File '{file_name}' contains no readable header.")
+        # 3. Parse and validate CSV structure before persisting ImportBatch
+        if strict_header and (text_data.count('"') % 2 != 0):
+            raise ValueError("MALFORMED_CSV: Unclosed quote character detected in CSV payload.")
+
+        try:
+            reader = csv.DictReader(io.StringIO(text_data))
+            fieldnames = reader.fieldnames
+            if not fieldnames:
+                raise ValueError(f"INVALID_CSV_HEADER: File '{file_name}' contains no readable header.")
+
+            normalized_headers = [str(h).strip() for h in fieldnames if h is not None]
+            if strict_header:
+                if not normalized_headers or any(not h for h in normalized_headers):
+                    raise ValueError("INVALID_CSV_HEADER: Empty column name detected in CSV header.")
+                if len(set(normalized_headers)) != len(normalized_headers):
+                    raise ValueError("INVALID_CSV_HEADER: Duplicate column names detected in CSV header.")
+                if not ({"source_key", "id", "code"} & set(normalized_headers)):
+                    raise ValueError(
+                        "INVALID_CSV_HEADER: CSV header must include 'source_key' (or compatible key column 'id'/'code')."
+                    )
+
+            parsed_rows: List[Dict[Any, Any]] = []
+            for row in reader:
+                if strict_header:
+                    if None in row or any(v is None for v in row.values()):
+                        raise ValueError(
+                            "MALFORMED_CSV: Row column count does not match CSV header."
+                        )
+                parsed_rows.append(row)
+                if max_rows is not None and len(parsed_rows) > max_rows:
+                    raise ValueError(
+                        f"ROW_LIMIT_EXCEEDED: CSV row count exceeds configured safety limit ({max_rows} rows)."
+                    )
+        except csv.Error as e:
+            raise ValueError(f"MALFORMED_CSV: CSV syntax error: {e}")
+
+        if require_non_empty_rows and len(parsed_rows) == 0:
+            raise ValueError("NO_DATA_ROWS: CSV file contains header only with zero data rows.")
 
         now_dt = datetime.now(timezone.utc)
         batch_id = uuid.uuid4()
@@ -201,20 +283,25 @@ class IntakeService:
         total_rejected = 0
         row_validation_reports: List[RowValidationResult] = []
 
-        for idx, row in enumerate(reader, start=1):
+        for idx, row in enumerate(parsed_rows, start=1):
             total_received += 1
             row_errors: List[str] = []
             row_status = "VALID"
 
-            # Clean raw keys and values
-            clean_row = {str(k).strip(): str(v).strip() for k, v in row.items() if k is not None}
-            row_json_str = json.dumps(clean_row, sort_keys=True, ensure_ascii=False)
-            row_hash = hashlib.sha256(row_json_str.encode("utf-8")).hexdigest()
+            overflow = csv_overflow_evidence(row)
+            raw_row = overflow["named_fields"] if overflow is not None else csv_row_payload(row)
+            row_evidence = overflow if overflow is not None else raw_row
+            clean_row = canonical_csv_validation_view(raw_row)
+            row_hash = payload_checksum(row_evidence)
 
             # Identify source_key
             source_key = clean_row.get("source_key") or clean_row.get("id") or clean_row.get("code")
 
-            if not source_key:
+            if overflow is not None:
+                row_status = "QUARANTINED"
+                row_errors.append(CSV_ROW_COLUMN_COUNT_MISMATCH)
+                total_quarantined += 1
+            elif not source_key:
                 row_status = "REJECTED"
                 row_errors.append("Mandatory field 'source_key' is missing or empty.")
                 total_rejected += 1
@@ -240,6 +327,7 @@ class IntakeService:
                         total_quarantined += 1
 
             source_record_id = None
+            row_time = datetime.now(timezone.utc)
             if row_status == "VALID":
                 total_valid += 1
                 # Check if SourceRecord already exists for this source system + key
@@ -250,49 +338,30 @@ class IntakeService:
                             SourceRecord.entity_type == entity_pool,
                             SourceRecord.source_key == source_key,
                         )
-                    )
+                    ).with_for_update()
                 ).scalar_one_or_none()
 
-                if existing_rec:
-                    source_record_id = existing_rec.id
-                    existing_rec.record_payload = clean_row
-                    existing_rec.updated_at = now_dt
-                else:
-                    source_record_id = uuid.uuid4()
-                    new_rec = SourceRecord(
-                        id=source_record_id,
+                if existing_rec is None:
+                    existing_rec = SourceRecord(
                         source_system_id=source_sys.id,
                         entity_type=entity_pool,
                         source_key=source_key,
                         import_batch_id=batch.id,
                         entity_subtype=clean_row.get("entity_subtype") or clean_row.get("entity_type") or "COMPANY",
                         status="ACTIVE",
-                        record_payload=clean_row,
+                        record_payload=raw_row,
                         created_at=now_dt,
                         updated_at=now_dt,
                     )
-                    session.add(new_rec)
+                    session.add(existing_rec)
                     session.flush()
 
-                # Add SourceRecordVersion (Version 1 or increment)
-                ver_count = session.execute(
-                    select(SourceRecordVersion).where(SourceRecordVersion.source_record_id == source_record_id)
-                ).scalars().all()
-                next_ver = len(ver_count) + 1
-
-                rec_ver = SourceRecordVersion(
-                    id=uuid.uuid4(),
-                    source_record_id=source_record_id,
-                    version_number=next_ver,
-                    import_batch_id=batch.id,
-                    row_anchor_hash=row_hash,
-                    raw_payload=clean_row,
-                    checksum=row_hash,
-                    effective_from=now_dt,
-                    is_current=True,
-                    created_at=now_dt,
+                source_record_id = existing_rec.id
+                version, _ = save_version(
+                    session, existing_rec, batch_id=batch.id, payload=raw_row,
+                    checksum=row_hash, row_anchor_hash=row_hash,
                 )
-                session.add(rec_ver)
+                row_time = max(datetime.now(timezone.utc), version.effective_from)
 
             # Record BatchRowResult
             batch_row = BatchRowResult(
@@ -304,9 +373,9 @@ class IntakeService:
                 validation_errors={"errors": row_errors} if row_errors else None,
                 quarantine_reason="; ".join(row_errors) if row_errors and row_status != "VALID" else None,
                 raw_row_hash=row_hash,
-                raw_row_data=clean_row,
+                raw_row_data=row_evidence,
                 source_record_id=source_record_id,
-                created_at=now_dt,
+                created_at=row_time,
             )
             session.add(batch_row)
 
@@ -316,7 +385,7 @@ class IntakeService:
                     source_key=source_key,
                     row_status=row_status,
                     validation_errors=row_errors,
-                    raw_data=clean_row,
+                    raw_data=row_evidence,
                     source_record_id=str(source_record_id) if source_record_id else None,
                 )
             )
