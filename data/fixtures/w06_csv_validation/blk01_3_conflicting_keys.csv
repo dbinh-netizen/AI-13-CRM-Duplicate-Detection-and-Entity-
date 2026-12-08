@@ -1,0 +1,5 @@
+source_key,source_system,entity_type,legal_name,tax_code,phone,email,address
+ACC-CONFLICT-01,CRM_A,COMPANY,Cong ty Anh Duong,0312345678,0901234567,a@ad.vn,12 Nguyen Hue
+ACC-CONFLICT-01,CRM_A,COMPANY,Cong ty Sao Mai,0399887766,0909998888,s@sm.vn,100 Nguyen Hue
+ACC-EXACT-01,CRM_A,COMPANY,Cong ty Trung Het,0315556667,0905556667,t@th.vn,20 Hai Ba Trung
+ACC-EXACT-01,CRM_A,COMPANY,Cong ty Trung Het,0315556667,0905556667,t@th.vn,20 Hai Ba Trung

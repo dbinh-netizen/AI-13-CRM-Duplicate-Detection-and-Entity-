@@ -1,0 +1,7 @@
+{
+  "batch_code": "BATCH_W06_INC",
+  "expected_row_count": 5,
+  "actual_row_count": 1,
+  "is_complete": false,
+  "expected_checksum": "66ed0564d0602859c502ca643455b524e9ddc36c2657c48d4ea146cfe3d21aff"
+}

@@ -1,7 +1,7 @@
 """Comprehensive API tests for Phase 2A: Candidate List, Detail, Evidence & Summary."""
 
 from datetime import datetime, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from alembic import command
@@ -449,6 +449,46 @@ def test_candidate_detail_and_evidence_not_found_and_invalid_uuid(client, auth_u
     ):
         r422 = client.get(bad_path, headers=auth_users["steward_headers"])
         assert r422.status_code == 422
+
+
+def test_candidate_evidence_uses_matching_versions_and_lists_deferred_tasks(
+    client, db_session, phase2a_dataset, auth_users,
+):
+    pair_id = phase2a_dataset["pair_acc_blocked_id"]
+    pair = db_session.get(CandidatePair, UUID(pair_id))
+    latest_right = db_session.query(SourceRecordVersion).filter_by(
+        source_record_id=pair.right_source_record_id, version_number=2,
+    ).one()
+    matched_right = SourceRecordVersion(
+        source_record_id=latest_right.source_record_id,
+        import_batch_id=latest_right.import_batch_id,
+        version_number=1,
+        row_anchor_hash="anchor-b1-v1",
+        checksum="chk-b1-v1",
+        raw_payload={"legal_name": "Previous branch name"},
+        is_current=False,
+    )
+    db_session.add(matched_right)
+    db_session.flush()
+    pair.right_source_record_version_id = matched_right.id
+    task = db_session.query(ReviewTask).filter_by(candidate_pair_id=pair.id).one()
+    task.status = "DEFERRED"
+    db_session.commit()
+
+    headers = auth_users["steward_headers"]
+    detail = client.get(f"/api/candidates/{pair_id}", headers=headers)
+    assert detail.status_code == 200
+    assert detail.json()["right_record"]["latest_version"]["version_number"] == 2
+    assert detail.json()["provenance"]["right_version_id"] == str(matched_right.id)
+    evidence = client.get(f"/api/candidates/{pair_id}/evidence", headers=headers)
+    assert evidence.status_code == 200
+    assert evidence.json()["right_source_record_version"]["id"] == str(matched_right.id)
+    assert evidence.json()["left_source_record_version"] is None
+
+    listing = client.get("/api/candidates", params={"review_state": "DEFERRED"}, headers=headers)
+    summary = client.get("/api/candidates/summary", params={"review_state": "DEFERRED"}, headers=headers)
+    assert listing.status_code == summary.status_code == 200
+    assert listing.json()["total_candidates"] == summary.json()["by_review_state"]["DEFERRED"] == 1
 
 
 def test_candidate_evidence_strictly_scoped_and_preserves_nullable_fields(

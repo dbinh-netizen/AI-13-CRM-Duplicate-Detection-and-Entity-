@@ -32,6 +32,7 @@ from backend.models.governance import AuditEvent
 from backend.models.matching import CandidatePair
 from backend.models.review import CandidateCluster, ReviewTask
 from backend.review.evidence_snapshot import verify_active_db_user
+from backend.review.task_transactions import lock_review_task
 
 logger = logging.getLogger(__name__)
 
@@ -291,12 +292,12 @@ class ReviewQueueService:
             required_roles={"DATA_STEWARD", "ADMINISTRATOR"},
         )
 
-        task = session.execute(
-            select(ReviewTask).where(ReviewTask.id == t_uuid)
-        ).scalar_one_or_none()
+        task = lock_review_task(session, t_uuid)
 
         if not task:
             raise ValueError(f"ReviewTask '{task_id}' not found.")
+        if task.status == "DEFERRED":
+            raise RuntimeError("Resume a deferred review by submitting an updated proposal.")
 
         if task.status in ("RESOLVED", "CANCELLED"):
             raise RuntimeError(
@@ -354,12 +355,12 @@ class ReviewQueueService:
         )
 
         t_uuid = UUID(str(task_id))
-        task = session.execute(
-            select(ReviewTask).where(ReviewTask.id == t_uuid)
-        ).scalar_one_or_none()
+        task = lock_review_task(session, t_uuid)
 
         if not task:
             raise ValueError(f"ReviewTask '{task_id}' not found.")
+        if task.status == "DEFERRED":
+            raise RuntimeError("Resume a deferred review by submitting an updated proposal.")
 
         if task.status in ("RESOLVED", "CANCELLED"):
             raise RuntimeError(

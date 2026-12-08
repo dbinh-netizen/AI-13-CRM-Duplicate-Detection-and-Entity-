@@ -33,6 +33,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, desc, select
 from sqlalchemy.orm import Session
 
+from backend.canonical.snapshot_transactions import reserve_sqlite_writer
 from backend.models.governance import AuditEvent
 from backend.models.matching import CandidatePair, CandidatePairEvidence
 from backend.models.review import CandidateCluster, ReviewDecision, ReviewTask
@@ -43,6 +44,8 @@ from backend.review.evidence_snapshot import (
     verify_active_db_user,
 )
 from backend.review.security import verify_independent_approver
+from backend.review.snapshots import ReviewedSnapshot, capture_review_snapshot
+from backend.review.task_transactions import last_review_deferral, lock_review_task
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +116,7 @@ class ProposalView(BaseModel):
     decision_rationale: str
     evidence_snapshot: Optional[Dict[str, Any]] = None
     submitted_at: datetime
+    reviewed_snapshot: Optional[ReviewedSnapshot] = Field(default=None, exclude=True, repr=False)
 
 
 class PendingProposalItemView(BaseModel):
@@ -161,6 +165,23 @@ class ProposalService:
         actor_username: str,
     ) -> ProposalView:
         """Create or reuse the single ReviewTask for a CandidatePair and submit a Maker proposal."""
+        try:
+            return self._submit_proposal_for_candidate(
+                session, candidate_pair_id, request, proposer_user_id, actor_username,
+            )
+        except Exception:
+            session.rollback()
+            raise
+
+    def _submit_proposal_for_candidate(
+        self,
+        session: Session,
+        candidate_pair_id: Union[str, UUID],
+        request: CandidateProposalRequest,
+        proposer_user_id: Union[str, UUID],
+        actor_username: str,
+    ) -> ProposalView:
+        reserve_sqlite_writer(session)
         verify_active_db_user(
             session=session,
             user_id=proposer_user_id,
@@ -173,9 +194,7 @@ class ProposalService:
         except ValueError:
             raise ValueError(f"Invalid candidate_pair_id UUID: '{candidate_pair_id}'.")
 
-        pair_stmt = select(CandidatePair).where(CandidatePair.id == p_uuid)
-        if session.bind is not None and session.bind.dialect.name == "postgresql":
-            pair_stmt = pair_stmt.with_for_update()
+        pair_stmt = select(CandidatePair).where(CandidatePair.id == p_uuid).with_for_update()
         pair = session.execute(pair_stmt).scalar_one_or_none()
         if pair is None:
             raise LookupError(f"CandidatePair '{candidate_pair_id}' not found.")
@@ -212,7 +231,7 @@ class ProposalService:
             evidence_refs=request.evidence_refs,
             expected_candidate_version=request.expected_candidate_version,
         )
-        return self.submit_proposal(
+        return self._submit_proposal(
             session=session,
             request=wrapped_req,
             proposer_user_id=proposer_user_id,
@@ -234,6 +253,19 @@ class ProposalService:
         - RuntimeError (409): closed task, existing decision, stale version, or conflict guardrail.
         - ValueError (400): invalid inputs or evidence_refs not belonging to candidate.
         """
+        try:
+            return self._submit_proposal(session, request, proposer_user_id, actor_username)
+        except Exception:
+            session.rollback()
+            raise
+
+    def _submit_proposal(
+        self,
+        session: Session,
+        request: ProposalSubmissionRequest,
+        proposer_user_id: Union[str, UUID],
+        actor_username: str,
+    ) -> ProposalView:
         db_user, db_roles, _ = verify_active_db_user(
             session=session,
             user_id=proposer_user_id,
@@ -246,7 +278,7 @@ class ProposalService:
         except ValueError:
             raise ValueError(f"Invalid task_id UUID: '{request.task_id}'.")
 
-        task = session.execute(select(ReviewTask).where(ReviewTask.id == t_uuid)).scalar_one_or_none()
+        task = lock_review_task(session, t_uuid)
         if not task:
             raise LookupError(f"ReviewTask '{request.task_id}' not found.")
 
@@ -267,9 +299,12 @@ class ProposalService:
             select(ReviewDecision).where(ReviewDecision.review_task_id == t_uuid)
         ).scalar_one_or_none()
         if existing_decision is not None:
+            if existing_decision.status == "DEFERRED":
+                raise ValueError("A historical deferred decision occupies this task. A reviewed transition is required.")
             raise RuntimeError(
                 f"Cannot submit proposal: Task '{task.task_code}' already has a final ReviewDecision."
             )
+        deferral = last_review_deferral(session, t_uuid) if task.status == "DEFERRED" else None
 
         # Validate evidence_refs belong to this candidate pair
         validated_refs: List[str] = []
@@ -353,6 +388,7 @@ class ProposalService:
 
         now_dt = datetime.now(timezone.utc)
         proposal_id = str(uuid.uuid4())
+        reviewed_snapshot = capture_review_snapshot(session, task)
 
         try:
             task.assigned_to = db_user.id
@@ -374,6 +410,10 @@ class ProposalService:
                 "evidence_snapshot": server_snapshot,
                 "submitted_at": now_dt.isoformat(),
             }
+            if reviewed_snapshot is not None:
+                proposal_payload["reviewed_snapshot"] = reviewed_snapshot.model_dump(mode="json")
+            if deferral is not None:
+                proposal_payload["resumed_from_proposal_id"] = deferral["proposal_id"]
 
             self._record_audit(
                 session=session,
@@ -403,6 +443,7 @@ class ProposalService:
             decision_rationale=request.decision_rationale,
             evidence_snapshot=server_snapshot,
             submitted_at=now_dt,
+            reviewed_snapshot=reviewed_snapshot,
         )
 
     def get_active_proposal(
@@ -430,6 +471,10 @@ class ProposalService:
             return None
 
         details = audit.details_payload or {}
+        deferred = last_review_deferral(session, t_uuid)
+        if deferred is not None and deferred["proposal_id"] == details.get("proposal_id"):
+            return None
+        reviewed_snapshot = details.get("reviewed_snapshot")
         return ProposalView(
             proposal_id=details.get("proposal_id", str(audit.id)),
             task_id=details.get("task_id", str(t_uuid)),
@@ -449,6 +494,7 @@ class ProposalService:
             decision_rationale=details.get("decision_rationale", ""),
             evidence_snapshot=details.get("evidence_snapshot"),
             submitted_at=audit.created_at,
+            reviewed_snapshot=reviewed_snapshot,
         )
 
     def get_pending_proposals(

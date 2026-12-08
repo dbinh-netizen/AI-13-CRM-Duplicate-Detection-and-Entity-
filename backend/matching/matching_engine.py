@@ -426,7 +426,7 @@ class MatchingEngine:
             builder = EvidenceBuilder(
                 entity_pool=pool,
                 normalization_policy_version=request.normalization_policy_version,
-                scoring_policy_version=request.scoring_policy_version,
+                scoring_policy_version=scorer.policy.version,
             )
             evidence_packages: List[EvidencePackage] = []
 

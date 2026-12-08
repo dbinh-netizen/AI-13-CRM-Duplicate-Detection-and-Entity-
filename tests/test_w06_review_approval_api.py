@@ -1178,7 +1178,7 @@ def test_source_record_changed_before_proposal_and_unverifiable_provenance_block
     Matching-time version vs latest version:
     1) SourceRecordVersion changing BEFORE Steward submits proposal still blocks DUPLICATE (409).
     2) Missing or truncated provenance on versioned records (lacking schema 0011) blocks DUPLICATE (409).
-    3) Lossless EvidenceBuilder provenance fits within DB String(100).
+    3) EvidenceBuilder preserves both matching version IDs and the normalization policy.
     """
     actors = _seed_roles_and_users(db_session)
 
@@ -1239,7 +1239,7 @@ def test_source_record_changed_before_proposal_and_unverifiable_provenance_block
     assert r_trunc.status_code == 409, r_trunc.text
     assert "schema 0011" in r_trunc.text or "truncated" in r_trunc.text
 
-    # 3. EvidenceBuilder lossless provenance fits inside String(100)
+    # 3. Preserve the main representation used by reviewed snapshots.
     from backend.matching.evidence_builder import EvidenceBuilder
     from backend.matching.blocking_engine import SourceRecordInput
     from backend.matching.similarity_scorer import SimilarityScorer
@@ -1263,9 +1263,7 @@ def test_source_record_changed_before_proposal_and_unverifiable_provenance_block
         scoring_result=sr,
         matching_run_id=uuid4(),
     )
-    assert len(pkg.evidence_items[0].provenance) <= 100
-    assert l_in.version_id.replace("-", "") in pkg.evidence_items[0].provenance
-    assert r_in.version_id.replace("-", "") in pkg.evidence_items[0].provenance
+    assert pkg.evidence_items[0].provenance == f"left={l_in.version_id}:right={r_in.version_id}:norm_ver=1.0"
 
 
 def test_superseded_proposal_request_more_evidence_resubmit_and_object_claim_guard(client, db_session):

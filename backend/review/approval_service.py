@@ -49,6 +49,7 @@ from backend.review.evidence_snapshot import (
 )
 from backend.review.proposal_service import ProposalService
 from backend.review.security import verify_independent_approver
+from backend.review.task_transactions import last_review_deferral, lock_review_task
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,7 @@ logger = logging.getLogger(__name__)
 class AdjudicationAction(str, Enum):
     APPROVE = "APPROVE"
     REJECT = "REJECT"
+    DEFER = "DEFER"
     REQUEST_MORE_EVIDENCE = "REQUEST_MORE_EVIDENCE"
 
 
@@ -66,7 +68,9 @@ class AdjudicationRequest(BaseModel):
     action: AdjudicationAction
     adjudication_notes: Optional[str] = Field(default=None, description="Checker review notes")
     rejection_reason: Optional[str] = Field(default=None, description="Mandatory when action is REJECT")
-    expected_proposal_id: Optional[str] = None
+    expected_proposal_id: Optional[UUID] = Field(
+        default=None, description="ID of the reviewed proposal. Required after resuming a deferred review.",
+    )
     expected_candidate_version: Optional[int] = None
     expected_snapshot_fingerprint: Optional[str] = None
 
@@ -142,6 +146,8 @@ class ApprovalService:
         request: AdjudicationRequest,
         approver_user_id: Union[str, UUID],
         actor_username: str,
+        *,
+        expected_proposal_id: Optional[Union[str, UUID]] = None,
     ) -> AdjudicationResultView:
         """
         Adjudicate a review task under strict Dual Control (Maker-Checker).
@@ -151,6 +157,25 @@ class ApprovalService:
         - RuntimeError (409): closed task, stale evidence/version, unresolved conflict, or concurrent decision.
         - ValueError (400): missing proposal or missing rejection_reason.
         """
+        try:
+            proposal_id = request.expected_proposal_id
+            if expected_proposal_id is not None:
+                service_proposal_id = UUID(str(expected_proposal_id))
+                if proposal_id is not None and proposal_id != service_proposal_id:
+                    raise RuntimeError("Conflicting expected proposal IDs were supplied.")
+                proposal_id = service_proposal_id
+            return self._adjudicate_task(session, request, approver_user_id, proposal_id)
+        except Exception:
+            session.rollback()
+            raise
+
+    def _adjudicate_task(
+        self,
+        session: Session,
+        request: AdjudicationRequest,
+        approver_user_id: Union[str, UUID],
+        expected_proposal_id: Optional[UUID],
+    ) -> AdjudicationResultView:
         # 1. Verify active DB User & APPROVER/ADMINISTRATOR role from DB
         approver_user, _, _ = verify_active_db_user(
             session=session,
@@ -165,11 +190,7 @@ class ApprovalService:
         except ValueError:
             raise ValueError(f"Invalid task_id UUID: '{request.task_id}'.")
 
-        task_stmt = select(ReviewTask).where(ReviewTask.id == t_uuid)
-        if session.bind is not None and session.bind.dialect.name == "postgresql":
-            task_stmt = task_stmt.with_for_update()
-
-        task = session.execute(task_stmt).scalar_one_or_none()
+        task = lock_review_task(session, t_uuid)
         if not task:
             raise LookupError(f"ReviewTask '{request.task_id}' not found.")
 
@@ -177,10 +198,14 @@ class ApprovalService:
             raise RuntimeError(
                 f"Concurrent modification conflict: Task '{task.task_code}' has already been resolved or cancelled."
             )
+        if task.status == "DEFERRED":
+            raise RuntimeError("This review is deferred. The Steward must submit a new proposal first.")
 
         # 2. Fetch active proposal for this task
         proposal = self.proposal_service.get_active_proposal(session, t_uuid)
         if not proposal:
+            if expected_proposal_id is not None:
+                raise RuntimeError("The reviewed proposal is no longer active. Read the current proposal before adjudicating.")
             raise ValueError(
                 f"Cannot adjudicate: No active proposal submitted for task '{task.task_code}'. "
                 "Data Steward must submit a proposal first."
@@ -189,11 +214,12 @@ class ApprovalService:
         if str(proposal.task_id) != str(task.id):
             raise RuntimeError("Proposal task_id mismatch with target ReviewTask.")
 
-        if request.expected_proposal_id and request.expected_proposal_id != proposal.proposal_id:
+        if expected_proposal_id is not None and str(expected_proposal_id) != proposal.proposal_id:
             raise RuntimeError(
-                f"Stale proposal conflict: expected proposal '{request.expected_proposal_id}', "
-                f"active proposal is '{proposal.proposal_id}'."
+                "The reviewed proposal has changed. Read the current proposal before adjudicating."
             )
+        if expected_proposal_id is None and last_review_deferral(session, t_uuid) is not None:
+            raise RuntimeError("Adjudicating a resumed review requires the ID of the reviewed proposal in expected_proposal_id.")
 
         proposer_uuid = UUID(proposal.proposer_id)
 
@@ -287,6 +313,7 @@ class ApprovalService:
                     target_id=str(task.id),
                     actor=approver_user.username,
                     actor_id=a_uuid,
+                    target_type="review_tasks",
                     details={
                         "task_code": task.task_code,
                         "proposal_id": proposal.proposal_id,
@@ -313,6 +340,53 @@ class ApprovalService:
                 evidence_snapshot=current_snapshot,
                 is_active=False,
                 identity_link_activated=False,
+                adjudicated_at=now_dt,
+            )
+
+        # -------------------------------------------------------------------
+        # Action: DEFER (RFP REV 01 / Walkthrough Step 3)
+        # -------------------------------------------------------------------
+        if request.action == AdjudicationAction.DEFER:
+            reason = (request.adjudication_notes or "").strip()
+            if not reason:
+                raise ValueError("A reason in adjudication_notes is required to defer a review.")
+            details = {
+                "task_id": str(task.id),
+                "task_code": task.task_code,
+                "proposal_id": proposal.proposal_id,
+                "proposed_by": str(proposer_uuid),
+                "reason": reason,
+                "deferred_at": now_dt.isoformat(),
+                "previous_status": task.status,
+                "status": "DEFERRED",
+                "reviewed_snapshot": (proposal.reviewed_snapshot.model_dump(mode="json")
+                                      if proposal.reviewed_snapshot else None),
+            }
+            task.status = "DEFERRED"
+            task.updated_at = now_dt
+
+            self._record_audit(
+                session=session,
+                action="UPDATE",
+                event_type="REVIEW_DEFERRED",
+                target_id=str(task.id),
+                actor=approver_user.username,
+                details=details,
+                target_type="review_tasks",
+                actor_id=a_uuid,
+            )
+            session.commit()
+
+            return AdjudicationResultView(
+                decision_id=None,
+                task_id=str(task.id),
+                task_code=task.task_code,
+                action_taken="DEFER",
+                status="DEFERRED",
+                proposed_by=str(proposer_uuid),
+                approved_by=str(a_uuid),
+                decision_type=proposal.decision_type,
+                adjudication_notes=reason,
                 adjudicated_at=now_dt,
             )
 
@@ -386,6 +460,12 @@ class ApprovalService:
                         cluster.status = "APPROVED"
                         cluster.updated_at = now_dt
 
+                if proposal.reviewed_snapshot is not None:
+                    reviewed_snapshot = {
+                        "reviewed_snapshot": proposal.reviewed_snapshot.model_dump(mode="json"),
+                    }
+                else:
+                    reviewed_snapshot = {}
                 self._record_audit(
                     session=session,
                     action="APPROVE",
@@ -404,6 +484,7 @@ class ApprovalService:
                         "snapshot_fingerprint": current_snapshot.get("snapshot_fingerprint"),
                         "status": "APPROVED",
                         "identity_link_activated": False,
+                        **reviewed_snapshot,
                     },
                 )
 
@@ -744,6 +825,8 @@ class ApprovalService:
         actor: str,
         details: Dict[str, Any],
         actor_id: Optional[Union[str, UUID]] = None,
+        *,
+        target_type: str = "review_decisions",
     ) -> AuditEvent:
         """Append an auditable event with cryptographic hash chaining."""
         from backend.matching.matching_run_service import generate_event_hash
@@ -752,7 +835,7 @@ class ApprovalService:
         last_row = session.execute(
             select(AuditEvent.event_hash, AuditEvent.created_at)
             .where(
-                AuditEvent.target_entity_type == "review_decisions",
+                AuditEvent.target_entity_type == target_type,
                 AuditEvent.target_entity_id == target_id,
             )
             .order_by(desc(AuditEvent.created_at), desc(AuditEvent.id))
@@ -768,7 +851,7 @@ class ApprovalService:
             previous_hash=last_event,
             event_type=event_type,
             action=action,
-            target_type="review_decisions",
+            target_type=target_type,
             target_id=target_id,
             timestamp_str=now_dt.isoformat(),
             payload=details,
@@ -779,7 +862,7 @@ class ApprovalService:
             event_type=event_type,
             actor_id=UUID(str(actor_id)) if actor_id else None,
             actor_username=actor,
-            target_entity_type="review_decisions",
+            target_entity_type=target_type,
             target_entity_id=target_id,
             action=action,
             details_payload=details,

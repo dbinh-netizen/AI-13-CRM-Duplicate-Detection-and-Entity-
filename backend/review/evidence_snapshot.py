@@ -91,7 +91,7 @@ def _normalize_dt_utc(dt: Optional[datetime]) -> Optional[datetime]:
 
 def _normalize_uuid_token(raw: Optional[str]) -> Tuple[Optional[str], bool]:
     """Return (canonical_uuid_str_or_prefix, is_complete_uuid)."""
-    if not raw:
+    if not isinstance(raw, str) or not raw:
         return None, False
     tok = raw.strip()
     if tok.startswith("num_"):
@@ -148,8 +148,8 @@ def extract_matching_version_provenance(
             except (ValueError, TypeError):
                 pass
 
-        m_left = re.search(r"(?:^|:)(?:lv|left_ver)=([^:]+)", prov)
-        m_right = re.search(r"(?:^|:)(?:rv|right_ver)=([^:]+)", prov)
+        m_left = re.search(r"(?:^|:)(?:left|lv|left_ver)=([^:]+)", prov)
+        m_right = re.search(r"(?:^|:)(?:right|rv|right_ver)=([^:]+)", prov)
         if m_left or m_right:
             lv_raw = m_left.group(1) if m_left else None
             rv_raw = m_right.group(1) if m_right else None
@@ -469,6 +469,13 @@ def build_task_evidence_snapshot(session: Session, task: ReviewTask) -> Dict[str
     raise ValueError(f"ReviewTask '{task.id}' has neither candidate_pair_id nor candidate_cluster_id.")
 
 
+def _matching_tax_id(session: Session, record: SourceRecord, version_id: Optional[str]) -> str:
+    # SourceRecord keeps the original import even when matching uses a newer version.
+    version = session.get(SourceRecordVersion, UUID(version_id)) if version_id is not None else None
+    payload = (version.raw_payload if version is not None else record.record_payload) or {}
+    return clean_tax_id(payload.get("tax_code") or payload.get("tax_id") or "")
+
+
 def check_pair_duplicate_safety(
     session: Session,
     candidate_pair_id: Union[str, UUID],
@@ -550,10 +557,10 @@ def check_pair_duplicate_safety(
                 "cannot be approved as DUPLICATE without AI/BA resolution."
             )
 
-        l_payload = left_rec.record_payload or {}
-        r_payload = right_rec.record_payload or {}
-        l_tax = clean_tax_id(l_payload.get("tax_code") or l_payload.get("tax_id") or "")
-        r_tax = clean_tax_id(r_payload.get("tax_code") or r_payload.get("tax_id") or "")
+    if left_rec is not None and right_rec is not None and freshness["is_fresh"]:
+        matching = freshness["matching_provenance"]
+        l_tax = _matching_tax_id(session, left_rec, matching["left_version_id"])
+        r_tax = _matching_tax_id(session, right_rec, matching["right_version_id"])
         if l_tax and r_tax:
             l_root = extract_tax_root(l_tax)
             r_root = extract_tax_root(r_tax)

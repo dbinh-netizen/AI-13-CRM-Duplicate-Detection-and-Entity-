@@ -22,6 +22,7 @@ from backend.models.matching import (
     CandidatePairEvidence,
 )
 from backend.models.review import PairDecisionConstraint, ReviewTask
+from backend.review.evidence_snapshot import extract_matching_version_provenance
 from backend.review.security import UserContext, get_current_user
 
 router = APIRouter(tags=["Candidate Pairs API"])
@@ -32,7 +33,7 @@ DEFAULT_SCOPE_NOTE = (
 )
 ALLOWED_CANDIDATE_READ_ROLES = {"DATA_STEWARD", "APPROVER", "AUDITOR", "ADMINISTRATOR"}
 ALLOWED_CANDIDATE_READ_PERMISSIONS = {"RECORD_VIEW", "ADMIN_ALL"}
-REVIEW_STATE_KEYS = ("UNREVIEWED", "OPEN", "IN_PROGRESS", "RESOLVED", "ESCALATED", "CANCELLED")
+REVIEW_STATE_KEYS = ("UNREVIEWED", "OPEN", "IN_PROGRESS", "RESOLVED", "ESCALATED", "DEFERRED", "CANCELLED")
 
 
 def verify_candidate_read_access(
@@ -141,6 +142,7 @@ def _query_filtered_candidates(
         "IN_PROGRESS",
         "RESOLVED",
         "ESCALATED",
+        "DEFERRED",
         "CANCELLED",
     ] | None = None,
     same_entity_blocked: bool | None = None,
@@ -342,6 +344,13 @@ def _load_candidate_pair_bundle(
         .order_by(CandidatePairEvidence.rule_name, CandidatePairEvidence.id)
         .all()
     )
+    matching = extract_matching_version_provenance(pair, evidence_rows)
+    left_matched = _load_matching_version(
+        db, left_rec.id, pair.left_source_record_version_id, matching, "left",
+    )
+    right_matched = _load_matching_version(
+        db, right_rec.id, pair.right_source_record_version_id, matching, "right",
+    )
     evidence = [_serialize_evidence(item) for item in evidence_rows]
     conflicts = [item for item in evidence if _is_conflict_evidence(item)]
 
@@ -367,10 +376,19 @@ def _load_candidate_pair_bundle(
         "right_sys": right_sys,
         "left_ver": left_ver,
         "right_ver": right_ver,
+        "left_matched": left_matched,
+        "right_matched": right_matched,
         "evidence": evidence,
         "conflicts": conflicts,
         "blocking_paths": blocking_paths,
     }
+
+
+def _load_matching_version(db, record_id, version_id, provenance, side):
+    if version_id is None and provenance[f"{side}_complete"]:
+        version_id = UUID(provenance[f"{side}_version_id"])
+    version = db.get(SourceRecordVersion, version_id) if version_id is not None else None
+    return version if version is not None and version.source_record_id == record_id else None
 
 
 @router.get(
@@ -394,6 +412,7 @@ def get_duplicate_candidates(
         "IN_PROGRESS",
         "RESOLVED",
         "ESCALATED",
+        "DEFERRED",
         "CANCELLED",
     ] | None = None,
     same_entity_blocked: bool | None = None,
@@ -439,6 +458,7 @@ def get_candidates_summary(
         "IN_PROGRESS",
         "RESOLVED",
         "ESCALATED",
+        "DEFERRED",
         "CANCELLED",
     ] | None = None,
     same_entity_blocked: bool | None = None,
@@ -680,8 +700,8 @@ def get_candidate_detail(
             "matching_run_code": matching_run.run_code if matching_run else None,
             "policy_versions": policy_versions,
             "evidence_provenances": evidence_provenances,
-            "left_version_id": str(left_ver.id) if left_ver else None,
-            "right_version_id": str(right_ver.id) if right_ver else None,
+            "left_version_id": str(bundle["left_matched"].id) if bundle["left_matched"] else None,
+            "right_version_id": str(bundle["right_matched"].id) if bundle["right_matched"] else None,
             "legacy_pair_id": pair.legacy_pair_id,
             "is_migrated_legacy": pair.is_migrated_legacy,
         },
@@ -724,8 +744,8 @@ def get_candidate_evidence(
     right_rec = bundle["right_rec"]
     left_sys = bundle["left_sys"]
     right_sys = bundle["right_sys"]
-    left_ver = bundle["left_ver"]
-    right_ver = bundle["right_ver"]
+    left_ver = bundle["left_matched"]
+    right_ver = bundle["right_matched"]
     evidence = bundle["evidence"]
     conflicts = bundle["conflicts"]
     blocking_paths = bundle["blocking_paths"]
