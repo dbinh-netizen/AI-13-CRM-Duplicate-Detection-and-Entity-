@@ -54,7 +54,7 @@ from backend.models.review import (
 from backend.review.approval_service import AdjudicationAction, AdjudicationRequest, ApprovalService
 from backend.review.proposal_service import ProposalDecisionType, ProposalService, ProposalSubmissionRequest
 from backend.review.queue_service import ReviewQueueService
-from backend.review.snapshots import approved_snapshot
+from backend.review.snapshots import approved_snapshot, capture_review_snapshot
 
 
 def _build_sqlite_engine(db_path: Path, *, timeout: float = 5):
@@ -389,7 +389,7 @@ def test_w06_03_blk_02_three_record_cluster_and_conflict_evidence(migrated_db):
     session.commit()
 
     prop_svc = ProposalService()
-    with pytest.raises(ValueError, match="Severe Tax ID Conflict Detected"):
+    with pytest.raises(RuntimeError, match="Negative TAX_ID conflict detected"):
         prop_svc.submit_proposal(
             session=session,
             request=ProposalSubmissionRequest(
@@ -1033,7 +1033,10 @@ def test_w06_07_backend_services_persist_0012_fields_to_db(migrated_db, tmp_path
     proposal_audit = session.query(AuditEvent).filter_by(
         event_type="PROPOSAL_SUBMITTED", target_entity_id=str(defer_task.id),
     ).one()
-    assert proposal_audit.details_payload["evidence_snapshot"] == {"rule_version": "rules-0.1", "tax_match": True}
+    evidence_snapshot = proposal_audit.details_payload["evidence_snapshot"]
+    assert evidence_snapshot["candidate_pair_id"] == str(persisted_pair.id)
+    assert evidence_snapshot["snapshot_fingerprint"]
+    assert "tax_match" not in evidence_snapshot
 
     # 3 & 4. CanonicalActivationService persists source_record_version_id; GoldenRecordService persists precedence_rule & competing_values
     app_task = ReviewTask(
@@ -1129,11 +1132,11 @@ def test_w06_07_backend_services_persist_0012_fields_to_db(migrated_db, tmp_path
     assert not exp_svc.export_dir.exists()
 
 
-def _snapshot_intake(session, source, name, *, key="shared", phone="02838881111"):
+def _snapshot_intake(session, source, name, *, key="shared", phone="02838881111", tax_code="0312345678"):
     """Write through the CSV intake path and return the actual current version."""
     content = (
         "source_key,source_system,entity_type,legal_name,tax_code,phone,email,address\n"
-        f"{key},{source},ACCOUNT,{name},0312345678,{phone},crm@example.com,Main Street\n"
+        f"{key},{source},ACCOUNT,{name},{tax_code},{phone},crm@example.com,Main Street\n"
     ).encode()
     result = IntakeService().ingest_csv_file(session, content, source)
     assert result.total_rows_valid == 1
@@ -1380,6 +1383,41 @@ def _assert_no_activation(session):
     assert session.query(CanonicalMembership).count() == 0
 
 
+def _seed_historical_snapshot_approval(session, pair, reviewers):
+    """Seed an approval from before the duplicate-proposal freshness guard."""
+    maker, checker = reviewers
+    task = ReviewQueueService().create_task_for_pair(session, pair.id)
+    snapshot = capture_review_snapshot(session, task)
+    task.status = "RESOLVED"
+    now = datetime.now(timezone.utc)
+    decision = ReviewDecision(
+        id=uuid.uuid4(),
+        review_task_id=task.id,
+        decision_type="DUPLICATE",
+        status="APPROVED",
+        proposed_by=maker.id,
+        approved_by=checker.id,
+        proposed_at=now,
+        approved_at=now,
+        decision_rationale="Historical approval fixture.",
+        is_active=False,
+    )
+    session.add(decision)
+    details = {"reviewed_snapshot": snapshot.model_dump(mode="json")} if snapshot else {}
+    ApprovalService()._record_audit(
+        session=session, action="APPROVE", event_type="DECISION_APPROVED",
+        target_id=str(decision.id), actor=checker.username, actor_id=checker.id, details=details,
+    )
+    session.commit()
+    return decision.id
+
+
+def _grant_approver_role(session, maker):
+    approver_role = session.query(Role).filter_by(role_code="APPROVER").one()
+    session.add(UserRole(user_id=maker.id, role_id=approver_role.id))
+    session.commit()
+
+
 def test_act_snap_01(snapshot_db, snapshot_reviewers):
     pair = _snapshot_persist(snapshot_db, *_snapshot_inputs(snapshot_db))
     decision = _snapshot_approve(snapshot_db, pair, snapshot_reviewers)
@@ -1390,9 +1428,10 @@ def test_act_snap_01(snapshot_db, snapshot_reviewers):
     assert {member.review_decision_id for member in memberships} == {decision}
     audit = snapshot_db.get(AuditEvent, uuid.UUID(results[0].audit_event_id))
     assert audit.details_payload["source_versions"] == {str(a): str(b) for a, b in _pair_version_map(pair).items()}
-    assert snapshot_db.get(ReviewDecision, decision).evidence_snapshot == {
-        "reviewed_snapshot": {"untrusted_client_hint": True},
-    }
+    decision_evidence = snapshot_db.get(ReviewDecision, decision).evidence_snapshot
+    assert decision_evidence["snapshot_fingerprint"]
+    assert decision_evidence["candidate_pair_id"] == str(pair.id)
+    assert "reviewed_snapshot" not in decision_evidence
 
 
 def test_act_snap_02(snapshot_db, snapshot_reviewers):
@@ -1403,6 +1442,21 @@ def test_act_snap_02(snapshot_db, snapshot_reviewers):
         CanonicalActivationService().activate_from_decision(snapshot_db, decision)
     assert snapshot_db.get(ReviewDecision, decision).status == "APPROVED"
     assert snapshot_db.query(ReviewTask).count() == 1
+    _assert_no_activation(snapshot_db)
+
+
+def test_act_snap_approval_uses_corrected_tax_id_without_overwriting_original(snapshot_db, snapshot_reviewers):
+    key = "corrected-tax"
+    record_id, _ = _snapshot_intake(
+        snapshot_db, "CRM_A", "Acme Tax", key=key, tax_code="0311111111",
+    )
+    _snapshot_intake(snapshot_db, "CRM_A", "Acme Tax", key=key)
+    _snapshot_intake(snapshot_db, "CRM_B", "Acme Tax", key=key)
+    pair = _snapshot_persist(snapshot_db, *(item for item in _snapshot_inputs(snapshot_db) if item.source_key == key))
+
+    decision = _snapshot_approve(snapshot_db, pair, snapshot_reviewers)
+    assert snapshot_db.get(ReviewDecision, decision).status == "APPROVED"
+    assert snapshot_db.get(SourceRecord, record_id).record_payload["tax_code"] == "0311111111"
     _assert_no_activation(snapshot_db)
 
 
@@ -1426,7 +1480,10 @@ def test_act_snap_reject_invalid_version(snapshot_db, snapshot_reviewers, missin
             fixture_connection.rollback()
             fixture_connection.exec_driver_sql("PRAGMA foreign_keys=ON")
     snapshot_db.expire_all()
-    decision = _snapshot_approve(snapshot_db, snapshot_db.get(CandidatePair, pair_id), snapshot_reviewers)
+    pair = snapshot_db.get(CandidatePair, pair_id)
+    with pytest.raises(RuntimeError, match="SourceRecordVersion changed after Matching"):
+        _snapshot_submit(snapshot_db, pair, snapshot_reviewers[0])
+    decision = _seed_historical_snapshot_approval(snapshot_db, pair, snapshot_reviewers)
     with pytest.raises(ValueError, match="missing or belongs to another record"):
         CanonicalActivationService().activate_from_decision(snapshot_db, decision)
     _assert_no_activation(snapshot_db)
@@ -1435,7 +1492,9 @@ def test_act_snap_reject_invalid_version(snapshot_db, snapshot_reviewers, missin
 def test_act_snap_05(snapshot_db, snapshot_reviewers):
     left, right = _snapshot_inputs(snapshot_db)
     pair = _snapshot_persist(snapshot_db, left.model_copy(update={"version_id": None}), right)
-    decision = _snapshot_approve(snapshot_db, pair, snapshot_reviewers)
+    with pytest.raises(RuntimeError, match="Cannot verify both matching-time SourceRecordVersions"):
+        _snapshot_submit(snapshot_db, pair, snapshot_reviewers[0])
+    decision = _seed_historical_snapshot_approval(snapshot_db, pair, snapshot_reviewers)
     assert snapshot_db.get(ReviewDecision, decision).status == "APPROVED"
     with pytest.raises(ValueError, match="missing trustworthy snapshot lineage"):
         CanonicalActivationService().activate_from_decision(snapshot_db, decision)
@@ -1455,6 +1514,7 @@ def test_act_snap_06(snapshot_db, snapshot_reviewers):
 def test_act_snap_07(snapshot_db, snapshot_reviewers):
     pair = _snapshot_persist(snapshot_db, *_snapshot_inputs(snapshot_db))
     maker, _ = snapshot_reviewers
+    _grant_approver_role(snapshot_db, maker)
     task = _snapshot_submit(snapshot_db, pair, maker)
     with pytest.raises(PermissionError, match="Self-approval"):
         _snapshot_adjudicate(snapshot_db, task, maker, AdjudicationAction.APPROVE)
@@ -1784,7 +1844,15 @@ def test_end_to_end_snapshot_lineage(snapshot_db, snapshot_reviewers):
     stored_evidence = {row.id: (row.provenance, row.left_raw_value, row.right_raw_value)
                        for row in snapshot_db.query(CandidatePairEvidence).filter_by(candidate_pair_id=stale.id)}
     assert _pair_version_map(stale) == v1
-    stale_decision = _snapshot_approve(snapshot_db, stale, snapshot_reviewers)
+    with pytest.raises(RuntimeError, match="SourceRecordVersion changed after Matching"):
+        _snapshot_submit(snapshot_db, stale, snapshot_reviewers[0])
+    stale_task = snapshot_db.query(ReviewTask).filter_by(candidate_pair_id=stale.id).one()
+    assert stale_task.status == "OPEN"
+    assert snapshot_db.query(AuditEvent).filter_by(event_type="PROPOSAL_SUBMITTED").count() == 0
+    assert snapshot_db.query(ReviewDecision).count() == 0
+
+    # A historical approval persisted before the freshness guard must still fail activation.
+    stale_decision = _seed_historical_snapshot_approval(snapshot_db, stale, snapshot_reviewers)
     activation = CanonicalActivationService()
     with pytest.raises(ValueError, match="no longer current"):
         activation.activate_from_decision(snapshot_db, stale_decision)
@@ -1899,12 +1967,13 @@ def test_def_05_06_enforces_roles_and_independent_checker(snapshot_db, review_in
                     full_name="Synthetic Reader", is_active=True)
     snapshot_db.add(outsider)
     snapshot_db.commit()
-    with pytest.raises(PermissionError, match="role APPROVER"):
+    with pytest.raises(PermissionError, match="lacks required role"):
         _defer_action(snapshot_db, task, outsider)
+    _grant_approver_role(snapshot_db, maker)
     with pytest.raises(PermissionError, match="Self-approval"):
         _defer_action(snapshot_db, task, maker)
     _defer_action(snapshot_db, task, checker)
-    with pytest.raises(ValueError, match="DATA_STEWARD"):
+    with pytest.raises(PermissionError, match="lacks required role"):
         _resume_task(snapshot_db, task, outsider)
     snapshot_db.rollback()
     assert snapshot_db.get(ReviewTask, task).status == "DEFERRED"
@@ -1918,7 +1987,7 @@ def test_def_07_08_09_resume_new_proposal_approve(snapshot_db, review_in_progres
     with pytest.raises(RuntimeError, match="updated proposal"):
         queued.assign_task(snapshot_db, task, maker.id, maker.username)
     with pytest.raises(RuntimeError, match="updated proposal"):
-        queued.release_task(snapshot_db, task, maker.username)
+        queued.release_task(snapshot_db, task, maker.username, actor_user_id=maker.id)
     snapshot_db.rollback()
     new = _resume_task(snapshot_db, task, maker)
     assert new.proposal_id != old.proposal_id
@@ -1926,7 +1995,8 @@ def test_def_07_08_09_resume_new_proposal_approve(snapshot_db, review_in_progres
     _assert_no_activation(snapshot_db)
     result = _defer_action(snapshot_db, task, checker, AdjudicationAction.APPROVE, new.proposal_id)
     decision = snapshot_db.get(ReviewDecision, uuid.UUID(result.decision_id))
-    assert decision.evidence_snapshot == {"submitted_by_client": True}
+    assert "submitted_by_client" not in decision.evidence_snapshot
+    assert decision.evidence_snapshot["snapshot_fingerprint"] == new.evidence_snapshot["snapshot_fingerprint"]
     assert decision.approved_by == checker.id and decision.proposed_by == maker.id
     approval = snapshot_db.query(AuditEvent).filter_by(
         event_type="DECISION_APPROVED", target_entity_id=result.decision_id,
@@ -1962,14 +2032,14 @@ def test_def_11_multiple_deferrals_preserve_audit(snapshot_db, review_in_progres
     assert snapshot_db.query(ReviewDecision).count() == 0
 
 
-def test_def_12_rejects_stale_activation_after_defer(snapshot_db, review_in_progress):
+def test_def_12_rejects_stale_resume(snapshot_db, review_in_progress):
     task, maker, checker = review_in_progress
     _defer_action(snapshot_db, task, checker)
     _snapshot_intake(snapshot_db, "CRM_A", "Changed while review was deferred")
-    new = _resume_task(snapshot_db, task, maker)
-    decision = _defer_action(snapshot_db, task, checker, AdjudicationAction.APPROVE, new.proposal_id)
-    with pytest.raises(ValueError, match="no longer current"):
-        CanonicalActivationService().activate_from_decision(snapshot_db, decision.decision_id)
+    with pytest.raises(RuntimeError, match="SourceRecordVersion changed after Matching"):
+        _resume_task(snapshot_db, task, maker)
+    assert snapshot_db.get(ReviewTask, task).status == "DEFERRED"
+    assert snapshot_db.query(ReviewDecision).count() == 0
     _assert_no_activation(snapshot_db)
 
 
@@ -2197,17 +2267,20 @@ def test_http_def_rejects_unbound_proposal(snapshot_db, http_review, resumed_htt
     _assert_no_activation(snapshot_db)
 
 
-def test_http_def_13_14_rejects_unauthorized_approval(snapshot_db, http_review, resumed_http_review, governance_http):
+def test_http_def_13_14_rejects_unauthorized_approval(
+    snapshot_db, http_review, resumed_http_review, governance_http, snapshot_reviewers,
+):
     task, maker, _ = http_review
     _, p2 = resumed_http_review
     outsider = User(username="http_review_reader", full_name="Synthetic Reader", email="http_reader@example.com",
                     password_hash="fixture", is_active=True)
     snapshot_db.add(outsider)
     snapshot_db.commit()
+    _grant_approver_role(snapshot_db, snapshot_reviewers[0])
     response = _http_adjudicate(governance_http, task, maker, "APPROVE", p2)
     assert response.status_code == 403 and "Self-approval" in response.json()["detail"]
     response = _http_adjudicate(governance_http, task, _governance_token(outsider, "VIEWER"), "APPROVE", p2)
-    assert response.status_code == 403 and "role APPROVER" in response.json()["detail"]
+    assert response.status_code == 403 and "lacks required role" in response.json()["detail"]
     assert _http_adjudicate(governance_http, task, {}, "APPROVE", p2).status_code == 401
     assert snapshot_db.query(ReviewDecision).count() == 0
 

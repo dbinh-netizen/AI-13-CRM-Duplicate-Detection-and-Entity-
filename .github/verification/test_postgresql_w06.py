@@ -19,7 +19,7 @@ from backend.canonical.golden_record_service import FieldConsolidationPolicy, Go
 from backend.models.canonical import CanonicalEntity, CanonicalField, CanonicalMembership, EntityRelationship
 from backend.models.governance import AuditEvent
 from backend.models.intake import SourceRecordVersion
-from backend.models.review import ReviewDecision
+from backend.models.review import ReviewDecision, ReviewTask
 from backend.review.approval_service import AdjudicationAction
 from scripts.verify_postgresql_intake_concurrency import seed_historical_evidence, sqlstate
 from scripts.verify_postgresql_triggers import (
@@ -372,10 +372,12 @@ def test_source_advances_between_proposal_and_approval(snapshot_db, snapshot_rev
     with sessionmaker(bind=snapshot_db.bind)() as intake:
         record, new_version = _snapshot_intake(intake, "CRM_A", "Changed after Maker proposed")
     assert new_version != expected[record]
-    decision = _snapshot_adjudicate(snapshot_db, task, checker, AdjudicationAction.APPROVE)
-    with pytest.raises(ValueError, match="no longer current"):
-        CanonicalActivationService().activate_from_decision(snapshot_db, decision)
-    assert snapshot_db.get(ReviewDecision, decision).status == "APPROVED"
+    with pytest.raises(RuntimeError, match="Stale evidence conflict"):
+        _snapshot_adjudicate(snapshot_db, task, checker, AdjudicationAction.APPROVE)
+    assert snapshot_db.get(ReviewTask, task).status == "IN_PROGRESS"
+    assert snapshot_db.query(ReviewDecision).filter_by(review_task_id=task).count() == 0
+    assert snapshot_db.query(AuditEvent).filter_by(event_type="DECISION_APPROVED").count() == 0
+    assert _pair_version_map(pair) == expected
     assert not _memberships(snapshot_db)
 
 

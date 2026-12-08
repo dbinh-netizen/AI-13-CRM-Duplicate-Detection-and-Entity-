@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 from uuid import UUID
 
@@ -40,6 +40,7 @@ from backend.models.review import (
     ReviewDecision,
     ReviewTask,
 )
+from backend.review.evidence_snapshot import verify_active_db_user
 
 logger = logging.getLogger(__name__)
 
@@ -110,18 +111,12 @@ class ResolutionService:
         c_uuid = UUID(str(request.cluster_id))
         a_uuid = UUID(str(approver_user_id))
 
-        # Verify Approver authority
-        roles = session.execute(
-            select(Role.role_code)
-            .join(UserRole, Role.id == UserRole.role_id)
-            .where(UserRole.user_id == a_uuid)
-        ).scalars().all()
-
-        if not any(r in {"APPROVER", "ADMINISTRATOR"} for r in roles):
-            raise PermissionError(
-                f"Permission denied: Only APPROVER or ADMINISTRATOR can execute cluster split. "
-                f"User '{actor_username}' has roles: {roles}."
-            )
+        # Verify Approver authority & active DB status
+        approver_user, _, _ = verify_active_db_user(
+            session=session,
+            user_id=a_uuid,
+            required_roles={"APPROVER", "ADMINISTRATOR"},
+        )
 
         cluster = session.execute(
             select(CandidateCluster).where(CandidateCluster.id == c_uuid)
@@ -228,7 +223,8 @@ class ResolutionService:
             action="SPLIT",
             event_type="CLUSTER_SPLIT",
             target_id=str(cluster.id),
-            actor=actor_username,
+            actor=approver_user.username,
+            actor_id=approver_user.id,
             details={
                 "original_cluster_code": cluster.cluster_code,
                 "split_rationale": request.split_rationale,
@@ -246,7 +242,7 @@ class ResolutionService:
             status="SPLIT",
             new_clusters_created=new_clusters_info,
             split_at=now_dt,
-            performed_by=actor_username,
+            performed_by=approver_user.username,
         )
 
     def unlink_pair(
@@ -258,11 +254,17 @@ class ResolutionService:
     ) -> PairDecisionConstraint:
         """
         Unlink two records and insert a permanent MUST_NOT_MERGE constraint.
-        Requires APPROVER or ADMINISTRATOR role.
+        Requires active DB user with APPROVER or ADMINISTRATOR role.
         """
         id_a = UUID(str(request.source_record_a_id))
         id_b = UUID(str(request.source_record_b_id))
         a_uuid = UUID(str(approver_user_id))
+
+        approver_user, _, _ = verify_active_db_user(
+            session=session,
+            user_id=a_uuid,
+            required_roles={"APPROVER", "ADMINISTRATOR"},
+        )
 
         if id_a == id_b:
             raise ValueError("Cannot unlink a record from itself.")
@@ -310,7 +312,11 @@ class ResolutionService:
             other_user = session.execute(
                 select(User.id).where(User.id != a_uuid).limit(1)
             ).scalar_one_or_none()
-            proposer_id = other_user or uuid.uuid4()
+            if other_user is None:
+                raise ValueError(
+                    "Cannot create unlink decision without a distinct proposer user in database."
+                )
+            proposer_id = other_user
 
             decision = ReviewDecision(
                 id=decision_id,
@@ -378,7 +384,8 @@ class ResolutionService:
             action="UPDATE",
             event_type="PAIR_UNLINKED",
             target_id=f"{src_a}:{src_b}",
-            actor=actor_username,
+            actor=approver_user.username,
+            actor_id=approver_user.id,
             details={
                 "source_record_a_id": str(src_a),
                 "source_record_b_id": str(src_b),
@@ -456,20 +463,26 @@ class ResolutionService:
         target_id: str,
         actor: str,
         details: Dict[str, Any],
+        actor_id: Optional[Union[str, UUID]] = None,
     ) -> AuditEvent:
         """Append an auditable event with cryptographic hash chaining."""
         from backend.matching.matching_run_service import generate_event_hash
 
         now_dt = datetime.now(timezone.utc)
-        last_event = session.execute(
-            select(AuditEvent.event_hash)
+        last_row = session.execute(
+            select(AuditEvent.event_hash, AuditEvent.created_at)
             .where(
                 AuditEvent.target_entity_type == "candidate_clusters",
                 AuditEvent.target_entity_id == target_id,
             )
-            .order_by(desc(AuditEvent.created_at))
+            .order_by(desc(AuditEvent.created_at), desc(AuditEvent.id))
             .limit(1)
-        ).scalar_one_or_none()
+        ).first()
+        last_event = last_row[0] if last_row else None
+        if last_row and last_row[1] is not None:
+            last_ts = last_row[1] if last_row[1].tzinfo else last_row[1].replace(tzinfo=timezone.utc)
+            if now_dt <= last_ts:
+                now_dt = last_ts + timedelta(microseconds=1)
 
         evt_hash = generate_event_hash(
             previous_hash=last_event,
@@ -484,7 +497,7 @@ class ResolutionService:
         audit_rec = AuditEvent(
             id=uuid.uuid4(),
             event_type=event_type,
-            actor_id=None,
+            actor_id=UUID(str(actor_id)) if actor_id else None,
             actor_username=actor,
             target_entity_type="candidate_clusters",
             target_entity_id=target_id,

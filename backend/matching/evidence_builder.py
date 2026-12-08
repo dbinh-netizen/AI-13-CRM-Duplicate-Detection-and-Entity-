@@ -56,10 +56,15 @@ class EvidenceItemRecord(BaseModel):
     similarity_score: Optional[float] = None
     evidence_direction: str  # POSITIVE, NEGATIVE, NEUTRAL
     evidence_weight: Optional[float] = None
+    method: Optional[str] = None
+    sharing: Optional[str] = None
+    blocks_same_entity: bool = False
+    sufficient_alone: bool = False
     provenance: str = "PIPELINE_CALCULATED"
     policy_version: Optional[str] = None
     is_legacy_evidence: bool = False
     explanation: Optional[str] = None
+    explanation_source: Optional[str] = None
 
     def __lt__(self, other: EvidenceItemRecord) -> bool:
         return (self.rule_name, self.field_name, self.evidence_direction) < (
