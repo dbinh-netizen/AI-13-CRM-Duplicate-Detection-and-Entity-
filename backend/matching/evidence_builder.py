@@ -36,6 +36,8 @@ from backend.matching.similarity_scorer import (
     AttributeStatus,
     PairScoringResult,
     SignalDirection,
+    _find_authoritative_identifier_conflict_pairs,
+    _normalize_authoritative_identifier_value,
 )
 
 logger = logging.getLogger(__name__)
@@ -256,33 +258,37 @@ class EvidenceBuilder:
             items.append(ev)
 
         # 4. Generate Explicit Pattern Conflict Evidence Items
+        identifier_conflict_pairs = _find_authoritative_identifier_conflict_pairs(left, right)
         for conflict_code in scoring_result.conflicts_detected:
-            tax_detail = scoring_result.attribute_scores.get("TAX_ID")
             blocks_same_entity = conflict_code.startswith(
                 ("AUTHORITATIVE_IDENTIFIER_CONFLICT_", "PARENT_BRANCH_")
             )
-            left_raw = tax_detail.left_raw if tax_detail else None
-            right_raw = tax_detail.right_raw if tax_detail else None
-            left_normalized = tax_detail.left_normalized if tax_detail else None
-            right_normalized = tax_detail.right_normalized if tax_detail else None
+            left_raw = None
+            right_raw = None
+            left_normalized = None
+            right_normalized = None
+            if conflict_code in {"SAME_NAME_DIFFERENT_TAX_ID", "PARENT_BRANCH_RELATIONSHIP"}:
+                tax_detail = scoring_result.attribute_scores.get("TAX_ID")
+                left_raw = tax_detail.left_raw if tax_detail else None
+                right_raw = tax_detail.right_raw if tax_detail else None
+                left_normalized = tax_detail.left_normalized if tax_detail else None
+                right_normalized = tax_detail.right_normalized if tax_detail else None
             if conflict_code.startswith("AUTHORITATIVE_IDENTIFIER_CONFLICT_"):
                 identifier_type = conflict_code[
                     len("AUTHORITATIVE_IDENTIFIER_CONFLICT_"):
                 ]
-                left_identifier = next(
-                    (item for item in left.identifiers
-                     if item.identifier_type.upper() == identifier_type),
-                    None,
-                )
-                right_identifier = next(
-                    (item for item in right.identifiers
-                     if item.identifier_type.upper() == identifier_type),
-                    None,
-                )
+                conflict_pair = identifier_conflict_pairs.get(identifier_type)
+                left_identifier, right_identifier = conflict_pair or (None, None)
                 left_raw = left_identifier.identifier_value if left_identifier else None
                 right_raw = right_identifier.identifier_value if right_identifier else None
-                left_normalized = left_raw.strip().upper() if left_raw else None
-                right_normalized = right_raw.strip().upper() if right_raw else None
+                left_normalized = (
+                    _normalize_authoritative_identifier_value(identifier_type, left_raw)
+                    if left_raw else None
+                )
+                right_normalized = (
+                    _normalize_authoritative_identifier_value(identifier_type, right_raw)
+                    if right_raw else None
+                )
             conflict_ev = EvidenceItemRecord(
                 candidate_pair_id=pair_id_str,
                 rule_name="RULE_CONFLICT_DETECTION",

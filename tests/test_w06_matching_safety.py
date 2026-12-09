@@ -69,6 +69,134 @@ def test_authoritative_identifiers_in_same_scope_conflict():
     assert conflict.right_raw_value == "ID-200"
 
 
+def test_tax_id_formatting_is_normalized_before_conflict_detection():
+    left = _record(
+        str(uuid4()),
+        "ACCOUNT-A",
+        identifiers=[
+            IdentifierItem(
+                identifier_type="TAX_ID",
+                identifier_value="031.489.2100",
+                issuer="TAX",
+                jurisdiction="VN",
+                is_primary=True,
+                entity_level="COMPANY",
+            )
+        ],
+    )
+    right = _record(
+        str(uuid4()),
+        "ACCOUNT-B",
+        identifiers=[
+            IdentifierItem(
+                identifier_type="TAX_ID",
+                identifier_value="0314892100",
+                issuer="TAX",
+                jurisdiction="VN",
+                is_primary=True,
+                entity_level="COMPANY",
+            )
+        ],
+    )
+
+    result = SimilarityScorer("ACCOUNT").score_candidate_pair(left, right)
+
+    assert result.attribute_scores["TAX_ID"].status.value == "MATCH"
+    assert not any(
+        conflict.startswith("AUTHORITATIVE_IDENTIFIER_CONFLICT")
+        for conflict in result.conflicts_detected
+    )
+
+
+def test_authoritative_conflict_evidence_uses_the_conflicting_scope():
+    left = _record(
+        str(uuid4()),
+        "ACCOUNT-A",
+        identifiers=[
+            IdentifierItem(
+                identifier_type="TAX_ID",
+                identifier_value="0314892100",
+                issuer="LEGACY",
+                jurisdiction="VN",
+                is_primary=False,
+                entity_level="COMPANY",
+            ),
+            IdentifierItem(
+                identifier_type="TAX_ID",
+                identifier_value="0314892100-001",
+                issuer="CURRENT",
+                jurisdiction="VN",
+                is_primary=True,
+                entity_level="COMPANY",
+            ),
+        ],
+    )
+    right = _record(
+        str(uuid4()),
+        "ACCOUNT-B",
+        identifiers=[
+            IdentifierItem(
+                identifier_type="TAX_ID",
+                identifier_value="0314892100",
+                issuer="LEGACY",
+                jurisdiction="VN",
+                is_primary=False,
+                entity_level="COMPANY",
+            ),
+            IdentifierItem(
+                identifier_type="TAX_ID",
+                identifier_value="0314892100-002",
+                issuer="CURRENT",
+                jurisdiction="VN",
+                is_primary=True,
+                entity_level="COMPANY",
+            ),
+        ],
+    )
+
+    result = SimilarityScorer("ACCOUNT").score_candidate_pair(left, right)
+    package = EvidenceBuilder("ACCOUNT").build_evidence(uuid4(), left, right, result)
+    conflict = next(
+        item for item in package.evidence_items
+        if item.field_name == "authoritative_identifier_conflict_tax_id"
+    )
+
+    assert conflict.left_raw_value == "0314892100-001"
+    assert conflict.right_raw_value == "0314892100-002"
+    assert conflict.left_normalized_value == "0314892100001"
+    assert conflict.right_normalized_value == "0314892100002"
+
+
+def test_non_tax_conflict_evidence_does_not_relabel_tax_values():
+    left = _record(
+        str(uuid4()),
+        "ACCOUNT-A",
+        tax_code="0314892100",
+        primary_name="Example Co.",
+        normalized_name="EXAMPLE COMPANY",
+    )
+    right = _record(
+        str(uuid4()),
+        "ACCOUNT-B",
+        tax_code="0314892100",
+        primary_name="Example Company Ltd.",
+        normalized_name="EXAMPLE COMPANY",
+    )
+
+    result = SimilarityScorer("ACCOUNT").score_candidate_pair(left, right)
+    assert "BRAND_MATCH_LEGAL_VARIANCE" in result.conflicts_detected
+    package = EvidenceBuilder("ACCOUNT").build_evidence(uuid4(), left, right, result)
+    conflict = next(
+        item for item in package.evidence_items
+        if item.field_name == "brand_match_legal_variance"
+    )
+
+    assert conflict.left_raw_value is None
+    assert conflict.right_raw_value is None
+    assert conflict.left_normalized_value is None
+    assert conflict.right_normalized_value is None
+
+
 @pytest.mark.parametrize("shared_field", ["phone", "email", "address"])
 def test_shared_contact_or_address_is_supporting_only(shared_field):
     values = {

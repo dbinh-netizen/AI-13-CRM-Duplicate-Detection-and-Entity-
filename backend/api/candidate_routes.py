@@ -1,3 +1,4 @@
+import re
 from collections import defaultdict
 from typing import Any, Literal
 from uuid import UUID
@@ -121,6 +122,66 @@ def _is_conflict_evidence(ev: dict[str, Any]) -> bool:
         ev.get("rule_name") == "RULE_CONFLICT_DETECTION"
         and ev.get("evidence_direction") == "NEGATIVE"
     ) or (ev.get("blocks_same_entity") is True)
+
+
+_AUTHORITATIVE_CONFLICT_VALUE_FIELDS = (
+    "left_raw_value",
+    "right_raw_value",
+    "left_normalized_value",
+    "right_normalized_value",
+)
+
+
+def _is_authoritative_identifier_conflict(ev: dict[str, Any]) -> bool:
+    if ev.get("rule_name") != "RULE_CONFLICT_DETECTION":
+        return False
+    field_name = str(ev.get("field_name") or "").casefold()
+    return (
+        field_name.startswith("authoritative_identifier_conflict_")
+        or field_name in {"same_name_different_tax_id", "parent_branch_relationship"}
+        or ev.get("method") == "AUTHORITATIVE_IDENTIFIER_COMPARISON"
+    )
+
+
+def _redact_public_authoritative_conflict_values(candidate: dict[str, Any]) -> None:
+    """Redact identifier values from the public list response without changing stored evidence."""
+    evidence = candidate.get("evidence", [])
+    authoritative_conflicts = [
+        item for item in evidence if _is_authoritative_identifier_conflict(item)
+    ]
+    sensitive_values = {
+        value
+        for item in authoritative_conflicts
+        for field in _AUTHORITATIVE_CONFLICT_VALUE_FIELDS
+        if isinstance((value := item.get(field)), str) and value
+    }
+
+    if not sensitive_values:
+        return
+
+    value_pattern = re.compile(
+        "|".join(re.escape(value) for value in sorted(sensitive_values, key=len, reverse=True)),
+        re.IGNORECASE,
+    )
+
+    def redact(value: Any) -> Any:
+        if isinstance(value, dict):
+            is_authoritative_conflict = _is_authoritative_identifier_conflict(value)
+            for key, child in value.items():
+                if is_authoritative_conflict and key in _AUTHORITATIVE_CONFLICT_VALUE_FIELDS:
+                    value[key] = None
+                else:
+                    value[key] = redact(child)
+            return value
+        if isinstance(value, list):
+            return [redact(item) for item in value]
+        if isinstance(value, str):
+            return value_pattern.sub("[REDACTED]", value)
+        return value
+
+    for key in ("evidence", "conflicts", "matching_evidence"):
+        if key in candidate:
+            candidate[key] = redact(candidate[key])
 
 
 def _matching_evidence_output(
@@ -487,6 +548,8 @@ def get_duplicate_candidates(
     )
     total = len(filtered_items)
     page_items = filtered_items[offset : offset + limit]
+    for candidate in page_items:
+        _redact_public_authoritative_conflict_values(candidate)
 
     return {
         "data_source": "DATABASE",

@@ -1,4 +1,5 @@
 
+import json
 from uuid import uuid4
 
 import pytest
@@ -187,6 +188,138 @@ def test_candidate_conflicts(client, candidate_data):
     assert len(conflicts) == 1
     assert conflicts[0]["rule_name"] == "RULE_CONFLICT_DETECTION"
     assert conflicts[0]["evidence_direction"] == "NEGATIVE"
+
+
+def test_public_candidate_list_redacts_authoritative_conflict_identifiers(
+    client, db_session, candidate_data
+):
+    pair_id = candidate_data["ACCOUNT"]["id"]
+    identifiers = {
+        "TAX_ID": ("031.489.2100", "0314892100"),
+        "NATIONAL_ID": ("079123456789", "079123456789"),
+        "PASSPORT": ("P8-SECRET-42", "P8SECRET42"),
+    }
+
+    for identifier_type, (left_value, normalized_value) in identifiers.items():
+        right_value = f"{left_value}-RIGHT"
+        right_normalized = f"{normalized_value}RIGHT"
+        db_session.add(
+            CandidatePairEvidence(
+                candidate_pair_id=pair_id,
+                rule_name="RULE_CONFLICT_DETECTION",
+                field_name=f"authoritative_identifier_conflict_{identifier_type.lower()}",
+                left_raw_value=left_value,
+                right_raw_value=right_value,
+                left_normalized_value=normalized_value,
+                right_normalized_value=right_normalized,
+                similarity_score=0.0,
+                evidence_direction="NEGATIVE",
+                evidence_weight=0.0,
+                method="AUTHORITATIVE_IDENTIFIER_COMPARISON",
+                blocks_same_entity=True,
+                explanation=(
+                    f"Conflicting {identifier_type} values {left_value} and {right_value}; "
+                    f"normalized {normalized_value} and {right_normalized}. "
+                    "This review explanation should remain visible."
+                ),
+            )
+        )
+
+    tax_id, normalized_tax_id = identifiers["TAX_ID"]
+    db_session.add(
+        CandidatePairEvidence(
+            candidate_pair_id=pair_id,
+            rule_name="RULE_TAX_ID",
+            field_name="tax_id",
+            left_raw_value=tax_id,
+            right_raw_value=f"{tax_id}-RIGHT",
+            left_normalized_value=normalized_tax_id,
+            right_normalized_value=f"{normalized_tax_id}RIGHT",
+            similarity_score=85.0,
+            evidence_direction="POSITIVE",
+            evidence_weight=0.2,
+            explanation=f"Tax evidence references {tax_id} and {normalized_tax_id}.",
+        )
+    )
+    db_session.flush()
+
+    response = client.get("/api/candidates?entity_type=ACCOUNT")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    pair = body["candidates"][0]
+    serialized = json.dumps(body, ensure_ascii=False)
+
+    for identifier_type, (left_value, normalized_value) in identifiers.items():
+        right_value = f"{left_value}-RIGHT"
+        right_normalized = f"{normalized_value}RIGHT"
+        for secret in (left_value, right_value, normalized_value, right_normalized):
+            assert secret not in serialized
+
+        conflict_field = f"authoritative_identifier_conflict_{identifier_type.lower()}"
+        conflict = next(item for item in pair["conflicts"] if item["field_name"] == conflict_field)
+        assert conflict["rule_name"] == "RULE_CONFLICT_DETECTION"
+        assert conflict["method"] == "AUTHORITATIVE_IDENTIFIER_COMPARISON"
+        assert conflict["blocks_same_entity"] is True
+        assert "This review explanation should remain visible." in conflict["explanation"]
+        assert all(
+            conflict[field] is None
+            for field in (
+                "left_raw_value",
+                "right_raw_value",
+                "left_normalized_value",
+                "right_normalized_value",
+            )
+        )
+        nested_conflict = next(
+            item
+            for item in pair["matching_evidence"]["conflicting_evidence"]
+            if item["field_name"] == conflict_field
+        )
+        assert nested_conflict["left_raw_value"] is None
+        assert nested_conflict["right_normalized_value"] is None
+
+    assert all(
+        field in pair["matching_evidence"]["conflict_flags"]
+        for field in (
+            "authoritative_identifier_conflict_tax_id",
+            "authoritative_identifier_conflict_national_id",
+            "authoritative_identifier_conflict_passport",
+        )
+    )
+    tax_component = next(
+        item
+        for item in pair["matching_evidence"]["score_components"]
+        if item["rule_name"] == "RULE_TAX_ID"
+    )
+    assert tax_component["left_raw_value"] == "[REDACTED]"
+    assert "Tax evidence references [REDACTED] and [REDACTED]." == tax_component["explanation"]
+
+    persisted_conflicts = (
+        db_session.query(CandidatePairEvidence)
+        .filter(
+            CandidatePairEvidence.candidate_pair_id == pair_id,
+            CandidatePairEvidence.field_name.like("authoritative_identifier_conflict_%"),
+        )
+        .all()
+    )
+    assert len(persisted_conflicts) == 3
+    for persisted in persisted_conflicts:
+        expected_left, expected_normalized = identifiers[
+            persisted.field_name.removeprefix("authoritative_identifier_conflict_").upper()
+        ]
+        assert persisted.left_raw_value == expected_left
+        assert persisted.right_raw_value == f"{expected_left}-RIGHT"
+        assert persisted.left_normalized_value == expected_normalized
+        assert persisted.right_normalized_value == f"{expected_normalized}RIGHT"
+
+    persisted_tax_component = (
+        db_session.query(CandidatePairEvidence)
+        .filter_by(candidate_pair_id=pair_id, rule_name="RULE_TAX_ID")
+        .one()
+    )
+    assert persisted_tax_component.left_raw_value == tax_id
+    assert persisted_tax_component.left_normalized_value == normalized_tax_id
 
 
 # 4. Kiem tra review state
