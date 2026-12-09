@@ -52,6 +52,11 @@
 - Bổ sung trên mỗi item trong `evidence` & `conflicts`:
   - `left_raw_value`, `right_raw_value`, `left_normalized_value`, `right_normalized_value`
   - `method`, `sharing`, `blocks_same_entity`, `sufficient_alone`, `explanation`, `explanation_source`, `is_legacy_evidence`, `created_at`
+- Bổ sung `matching_evidence` dùng chung cho Review Workspace:
+  - `score_components` giữ từng component cùng raw/normalized values, score, weight và direction.
+  - `supporting_evidence` và `conflicting_evidence` tách theo hướng evidence.
+  - `conflict_flags`, `rule_version`, `candidate_generation_reasons` và `evidence_limitations` lấy từ dữ liệu đã lưu.
+  - Mọi candidate chỉ là đề xuất; không endpoint Matching nào phê duyệt hoặc kích hoạt identity link.
 - Frontend adapter (`FastApiAdapter`) nên định danh cặp theo `id` (UUID) và định danh bản ghi nguồn theo `left_source_record_id` / `right_source_record_id` kết hợp `source_system_code`, không dựa duy nhất vào `source_key`.
 
 ### 3.2. `GET /api/candidates/summary`
@@ -77,5 +82,5 @@
 ## 4. Điểm lưu ý cho Frontend & Blocker chờ xác nhận
 
 1. **Auth cho Frontend:** 3 endpoint mới yêu cầu Bearer JWT. Hiện `frontend/index.html` chưa có luồng đăng nhập JWT; `GET /api/candidates` tạm giữ không bắt buộc JWT để không gãy Dashboard hiện tại.
-2. **PAIR-002 (`ACC-2010` ↔ `ACC-2015`):** Backend đã trả đầy đủ `left_source_system_code`/`right_source_system_code`, `left_entity_subtype`/`right_entity_subtype` (`COMPANY` vs `BRANCH`), và `explanation` của `RULE_TAX_ID`. Tuy nhiên `same_entity_blocked` vẫn là `false` và `proposed_category` vẫn là `MERGE_CANDIDATE` cho đến khi AI/BA chốt cập nhật `SimilarityScorer`.
+2. **PAIR-002 (`ACC-2010` ↔ `ACC-2015`):** `SimilarityScorer` bảo toàn score component `TAX_ID` nhưng bổ sung `PARENT_BRANCH_RELATIONSHIP` khi tax root chung thuộc COMPANY/BRANCH với full tax identifiers khác nhau. Candidate được lưu với `same_entity_blocked=true`, category `HOLD_CONFLICT`; phải review thủ công, không được DUPLICATE/merge tự động.
 3. **Phạm vi multi-run mặc định:** Dashboard cần hiển thị rõ nếu đang tổng hợp nhiều `matching_run_id`, hoặc truyền `matching_run_id` cụ thể để khớp 1-1 với một run.

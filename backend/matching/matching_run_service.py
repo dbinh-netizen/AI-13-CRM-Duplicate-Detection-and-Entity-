@@ -487,6 +487,12 @@ class MatchingRunService:
                 (pkg.left_source_record_id, pkg.right_source_record_id): pkg.total_score
                 for pkg in ordered_packages
             }
+            blocked_by_pair: Dict[Tuple[str, str], bool] = {
+                (pkg.left_source_record_id, pkg.right_source_record_id): any(
+                    item.blocks_same_entity for item in pkg.evidence_items
+                )
+                for pkg in ordered_packages
+            }
 
             pairs_to_insert = []
             paths_to_insert = []
@@ -508,8 +514,23 @@ class MatchingRunService:
                     pair_id_map[tuple_key] = cand_id
 
                     total_score = score_by_pair.get(tuple_key, 0.0)
-                    tier = "HIGH_CONFIDENCE" if total_score >= 85.0 else ("SUSPECTED" if total_score >= 60.0 else "LOW_CONFIDENCE")
-                    cat = "MERGE_CANDIDATE" if total_score >= 85.0 else "REVIEW"
+                    same_entity_blocked = blocked_by_pair.get(tuple_key, False)
+                    tier = (
+                        "REVIEW_REQUIRED"
+                        if same_entity_blocked
+                        else "HIGH_CONFIDENCE"
+                        if total_score >= 85.0
+                        else "SUSPECTED"
+                        if total_score >= 60.0
+                        else "LOW_CONFIDENCE"
+                    )
+                    cat = (
+                        "HOLD_CONFLICT"
+                        if same_entity_blocked
+                        else "MERGE_CANDIDATE"
+                        if total_score >= 85.0
+                        else "REVIEW"
+                    )
 
                     pairs_to_insert.append(
                         {
@@ -523,6 +544,7 @@ class MatchingRunService:
                             "total_score": total_score,
                             "decision_tier": tier,
                             "proposed_category": cat,
+                            "same_entity_blocked": same_entity_blocked,
                             "is_migrated_legacy": False,
                         }
                     )

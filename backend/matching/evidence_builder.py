@@ -36,6 +36,8 @@ from backend.matching.similarity_scorer import (
     AttributeStatus,
     PairScoringResult,
     SignalDirection,
+    _find_authoritative_identifier_conflict_pairs,
+    _normalize_authoritative_identifier_value,
 )
 
 logger = logging.getLogger(__name__)
@@ -224,6 +226,10 @@ class EvidenceBuilder:
                 explanation_text = (
                     f"{detail.explanation} [RELATIONAL_ONLY: Does not assert personal contact identity]"
                 )
+            elif detail.status == AttributeStatus.MISSING:
+                explanation_text = (
+                    f"{attr_name} is missing; no positive evidence was generated."
+                )
 
             ev = EvidenceItemRecord(
                 candidate_pair_id=pair_id_str,
@@ -236,6 +242,14 @@ class EvidenceBuilder:
                 similarity_score=score_val,
                 evidence_direction=direction,
                 evidence_weight=detail.weight,
+                sharing=(
+                    "SHARED_VALUE"
+                    if attr_name in ("PHONE", "EMAIL", "ADDRESS")
+                    and direction == "POSITIVE"
+                    and detail.similarity_score >= 100.0
+                    else None
+                ),
+                blocks_same_entity=detail.conflict_flag,
                 provenance=provenance_str,
                 policy_version=self.scoring_policy_version,
                 is_legacy_evidence=False,
@@ -244,22 +258,59 @@ class EvidenceBuilder:
             items.append(ev)
 
         # 4. Generate Explicit Pattern Conflict Evidence Items
+        identifier_conflict_pairs = _find_authoritative_identifier_conflict_pairs(left, right)
         for conflict_code in scoring_result.conflicts_detected:
+            blocks_same_entity = conflict_code.startswith(
+                ("AUTHORITATIVE_IDENTIFIER_CONFLICT_", "PARENT_BRANCH_")
+            )
+            left_raw = None
+            right_raw = None
+            left_normalized = None
+            right_normalized = None
+            if conflict_code in {"SAME_NAME_DIFFERENT_TAX_ID", "PARENT_BRANCH_RELATIONSHIP"}:
+                tax_detail = scoring_result.attribute_scores.get("TAX_ID")
+                left_raw = tax_detail.left_raw if tax_detail else None
+                right_raw = tax_detail.right_raw if tax_detail else None
+                left_normalized = tax_detail.left_normalized if tax_detail else None
+                right_normalized = tax_detail.right_normalized if tax_detail else None
+            if conflict_code.startswith("AUTHORITATIVE_IDENTIFIER_CONFLICT_"):
+                identifier_type = conflict_code[
+                    len("AUTHORITATIVE_IDENTIFIER_CONFLICT_"):
+                ]
+                conflict_pair = identifier_conflict_pairs.get(identifier_type)
+                left_identifier, right_identifier = conflict_pair or (None, None)
+                left_raw = left_identifier.identifier_value if left_identifier else None
+                right_raw = right_identifier.identifier_value if right_identifier else None
+                left_normalized = (
+                    _normalize_authoritative_identifier_value(identifier_type, left_raw)
+                    if left_raw else None
+                )
+                right_normalized = (
+                    _normalize_authoritative_identifier_value(identifier_type, right_raw)
+                    if right_raw else None
+                )
             conflict_ev = EvidenceItemRecord(
                 candidate_pair_id=pair_id_str,
                 rule_name="RULE_CONFLICT_DETECTION",
                 field_name=conflict_code.lower(),
-                left_raw_value=None,
-                right_raw_value=None,
-                left_normalized_value=None,
-                right_normalized_value=None,
+                left_raw_value=left_raw,
+                right_raw_value=right_raw,
+                left_normalized_value=left_normalized,
+                right_normalized_value=right_normalized,
                 similarity_score=0.0,
                 evidence_direction="NEGATIVE",
                 evidence_weight=0.0,
+                method="AUTHORITATIVE_IDENTIFIER_COMPARISON" if blocks_same_entity else None,
+                blocks_same_entity=blocks_same_entity,
                 provenance=provenance_str,
                 policy_version=self.scoring_policy_version,
                 is_legacy_evidence=False,
-                explanation=f"Critical pattern conflict detected: {conflict_code}.",
+                explanation=(
+                    "Distinct account hierarchy levels share a tax root but carry different "
+                    "full identifiers; human review is required."
+                    if conflict_code == "PARENT_BRANCH_RELATIONSHIP"
+                    else f"Critical pattern conflict detected: {conflict_code}."
+                ),
             )
             items.append(conflict_ev)
 

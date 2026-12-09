@@ -1,3 +1,4 @@
+import re
 from collections import defaultdict
 from typing import Any, Literal
 from uuid import UUID
@@ -11,6 +12,7 @@ from backend.api.candidate_schemas import (
     CandidateEvidenceDetailResponse,
     CandidateListResponse,
     CandidateSummaryResponse,
+    MatchingEvidenceOutput,
 )
 from backend.database import get_db
 from backend.models import MatchingRun, SourceRecord
@@ -122,6 +124,101 @@ def _is_conflict_evidence(ev: dict[str, Any]) -> bool:
     ) or (ev.get("blocks_same_entity") is True)
 
 
+_AUTHORITATIVE_CONFLICT_VALUE_FIELDS = (
+    "left_raw_value",
+    "right_raw_value",
+    "left_normalized_value",
+    "right_normalized_value",
+)
+
+
+def _is_authoritative_identifier_conflict(ev: dict[str, Any]) -> bool:
+    if ev.get("rule_name") != "RULE_CONFLICT_DETECTION":
+        return False
+    field_name = str(ev.get("field_name") or "").casefold()
+    return (
+        field_name.startswith("authoritative_identifier_conflict_")
+        or field_name in {"same_name_different_tax_id", "parent_branch_relationship"}
+        or ev.get("method") == "AUTHORITATIVE_IDENTIFIER_COMPARISON"
+    )
+
+
+def _redact_public_authoritative_conflict_values(candidate: dict[str, Any]) -> None:
+    """Redact identifier values from the public list response without changing stored evidence."""
+    evidence = candidate.get("evidence", [])
+    authoritative_conflicts = [
+        item for item in evidence if _is_authoritative_identifier_conflict(item)
+    ]
+    sensitive_values = {
+        value
+        for item in authoritative_conflicts
+        for field in _AUTHORITATIVE_CONFLICT_VALUE_FIELDS
+        if isinstance((value := item.get(field)), str) and value
+    }
+
+    if not sensitive_values:
+        return
+
+    value_pattern = re.compile(
+        "|".join(re.escape(value) for value in sorted(sensitive_values, key=len, reverse=True)),
+        re.IGNORECASE,
+    )
+
+    def redact(value: Any) -> Any:
+        if isinstance(value, dict):
+            is_authoritative_conflict = _is_authoritative_identifier_conflict(value)
+            for key, child in value.items():
+                if is_authoritative_conflict and key in _AUTHORITATIVE_CONFLICT_VALUE_FIELDS:
+                    value[key] = None
+                else:
+                    value[key] = redact(child)
+            return value
+        if isinstance(value, list):
+            return [redact(item) for item in value]
+        if isinstance(value, str):
+            return value_pattern.sub("[REDACTED]", value)
+        return value
+
+    for key in ("evidence", "conflicts", "matching_evidence"):
+        if key in candidate:
+            candidate[key] = redact(candidate[key])
+
+
+def _matching_evidence_output(
+    evidence: list[dict[str, Any]],
+    conflicts: list[dict[str, Any]],
+    blocking_paths: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Build the Review Workspace contract from persisted evidence, not prose guesses."""
+    versions = sorted(
+        {str(item["policy_version"]) for item in evidence if item.get("policy_version")}
+    )
+    return MatchingEvidenceOutput(
+        rule_version=versions,
+        score_components=[
+            item for item in evidence
+            if item.get("rule_name") != "RULE_CONFLICT_DETECTION"
+        ],
+        supporting_evidence=[
+            item for item in evidence if item.get("evidence_direction") == "POSITIVE"
+        ],
+        conflicting_evidence=conflicts,
+        conflict_flags=sorted({
+            str(item.get("field_name") or item.get("rule_name"))
+            for item in conflicts
+        }),
+        candidate_generation_reasons=sorted({
+            f"Blocking path: {item['blocking_key_name']}"
+            for item in blocking_paths
+        }),
+        evidence_limitations=[
+            "Candidate generation and similarity scores are advisory; human review is required.",
+            "Shared phone, email, or address values may not uniquely identify an entity.",
+            "Missing attributes are neutral and do not prove a match or a mismatch.",
+        ],
+    ).model_dump()
+
+
 def _serialize_review_task_summary(task: ReviewTask) -> dict[str, Any]:
     return {
         "task_id": task.id,
@@ -198,6 +295,7 @@ def _query_filtered_candidates(
 
     evidence_by_pair: dict[UUID, list[dict[str, Any]]] = defaultdict(list)
     tasks_by_pair: dict[UUID, list[dict[str, Any]]] = defaultdict(list)
+    paths_by_pair: dict[UUID, list[dict[str, Any]]] = defaultdict(list)
 
     if pair_ids:
         for idx in range(0, len(pair_ids), 500):
@@ -229,6 +327,21 @@ def _query_filtered_candidates(
                 tasks_by_pair[task.candidate_pair_id].append(
                     _serialize_review_task_summary(task)
                 )
+            blocking_paths = (
+                db.query(CandidateBlockingPath)
+                .filter(CandidateBlockingPath.candidate_pair_id.in_(chunk_ids))
+                .order_by(
+                    CandidateBlockingPath.blocking_key_name,
+                    CandidateBlockingPath.id,
+                )
+                .all()
+            )
+            for path in blocking_paths:
+                paths_by_pair[path.candidate_pair_id].append({
+                    "id": path.id,
+                    "blocking_key_name": path.blocking_key_name,
+                    "blocking_value": path.blocking_value,
+                })
 
     filtered_items: list[dict[str, Any]] = []
     for pair, l_rec, r_rec, l_sys_code, r_sys_code in rows:
@@ -273,6 +386,9 @@ def _query_filtered_candidates(
                 "version": pair.version,
                 "evidence": evidence,
                 "conflicts": conflicts,
+                "matching_evidence": _matching_evidence_output(
+                    evidence, conflicts, paths_by_pair[pair.id]
+                ),
                 "review_state": current_review_state,
                 "review_tasks": review_tasks,
                 "created_at": pair.created_at,
@@ -380,6 +496,9 @@ def _load_candidate_pair_bundle(
         "right_matched": right_matched,
         "evidence": evidence,
         "conflicts": conflicts,
+        "matching_evidence": _matching_evidence_output(
+            evidence, conflicts, blocking_paths
+        ),
         "blocking_paths": blocking_paths,
     }
 
@@ -429,6 +548,8 @@ def get_duplicate_candidates(
     )
     total = len(filtered_items)
     page_items = filtered_items[offset : offset + limit]
+    for candidate in page_items:
+        _redact_public_authoritative_conflict_values(candidate)
 
     return {
         "data_source": "DATABASE",
@@ -669,6 +790,9 @@ def get_candidate_detail(
         "blocking_paths": blocking_paths,
         "evidence": evidence,
         "conflicts": conflicts,
+        "matching_evidence": _matching_evidence_output(
+            evidence, conflicts, blocking_paths
+        ),
         "active_constraints": [
             {
                 "id": con.id,
@@ -788,4 +912,7 @@ def get_candidate_evidence(
         "conflicts_count": len(conflicts),
         "evidence": evidence,
         "conflicts": conflicts,
+        "matching_evidence": _matching_evidence_output(
+            evidence, conflicts, blocking_paths
+        ),
     }

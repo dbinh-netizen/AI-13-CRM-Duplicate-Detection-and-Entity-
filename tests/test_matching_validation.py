@@ -193,6 +193,9 @@ def test_bug01_official_matching_engine_treats_empty_name_as_missing_neutral(
     assert name_detail.signal_direction == SignalDirection.NEUTRAL
     assert attr_key in score_res.missing_attributes
 
+    score_res.attribute_scores[attr_key] = name_detail.model_copy(
+        update={"explanation": f"Exact normalized {attr_key} match."}
+    )
     builder = EvidenceBuilder(entity_pool=entity_pool)
     pkg = builder.build_evidence(
         candidate_pair_id="00000000-0000-4000-8000-000000000013",
@@ -204,6 +207,8 @@ def test_bug01_official_matching_engine_treats_empty_name_as_missing_neutral(
     assert len(name_ev) == 1
     assert name_ev[0].evidence_direction == "NEUTRAL"
     assert name_ev[0].similarity_score is None
+    assert "missing" in name_ev[0].explanation.lower()
+    assert "match" not in name_ev[0].explanation.lower()
 
 
 @pytest.mark.parametrize(
