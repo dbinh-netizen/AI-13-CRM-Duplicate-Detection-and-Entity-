@@ -1,0 +1,9 @@
+source_key,source_system,entity_type,legal_name,tax_code,phone,email,address
+ACC-W07-001,CRM_A,COMPANY,Cong ty TNHH Logistics Phuong Nam,0315001122,02838112233,info@pn.vn,"88 Vo Van Kiet, Q1, HCM"
+ACC-W07-002,CRM_A,COMPANY,Cong ty CP Cong nghe VietCloud,0108009988,02439990000,cs@vc.vn,"Tang 8 CMC, Cau Giay, Ha Noi"
+ACC-W07-003,CRM_A,COMPANY,Cong ty TNHH Thuong mai Dong A,0309112233,0903112233,contact@donga.vn,"220 Dien Bien Phu, Q3, HCM"
+ACC-W07-004,CRM_A,COMPANY,,0317778899,0912345678,sales@noname.vn,"12 Le Loi, Q1, HCM"
+ACC-W07-005,CRM_A,COMPANY,Cong ty TNHH Sao Viet,0318889900,invalid-phone,bad-email,"45 Tran Hung Dao, Ha Noi"
+ACC-W07-006,CRM_A,PERSON,Nguyen Van Sai Loai,0310000001,0901111222,sai@crm.vn,"10 Hai Ba Trung, HCM"
+ACC-W07-007,CRM_A,COMPANY,Cong ty Trung Key Mot,0311111111,0902222333,k1@crm.vn,"11 Nguyen Hue, HCM"
+ACC-W07-007,CRM_A,COMPANY,Cong ty Trung Key Hai,0312222222,0903333444,k2@crm.vn,"22 Nguyen Hue, HCM"

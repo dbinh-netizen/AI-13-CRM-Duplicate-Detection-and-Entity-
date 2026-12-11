@@ -1,0 +1,7 @@
+source_key,source_system,entity_type,legal_name,tax_code,phone,email,address
+CUS-W07-101,CRM_B,COMPANY,Logistics Phuong Nam Co. Ltd,0315001122,+842838112233,support@pn.vn,"15 Nguyen Van Linh, Q7, HCM"
+CUS-W07-102,CRM_B,COMPANY,VietCloud Tech JSC,0108009988,02437778899,info@vc.vn,"Tang 8 CMC, Cau Giay, Ha Noi"
+CUS-W07-103,CRM_B,COMPANY,Thuong mai Dong A,INVALID_TAX,0903999888,info@da.vn,"220 Dien Bien Phu, Q3, HCM"
+CUS-W07-104,CRM_B,COMPANY,Cong ty Co phan Minh Phat,0316665544,0988777666,mp@minhphat.vn,"99 Pasteur, Q1, HCM"
+CUS-W07-105,CRM_B,COMPANY,Cong ty TNHH An Khang,0109998877,02435556677,ak@ankhang.vn,"50 Lieu Giai, Ba Dinh, Ha Noi"
+CUS-W07-105,CRM_B,COMPANY,Cong ty TNHH An Khang,0109998877,02435556677,ak@ankhang.vn,"50 Lieu Giai, Ba Dinh, Ha Noi"
