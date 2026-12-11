@@ -702,6 +702,16 @@
           class="sb-hide px-1.5 py-0.5 text-[10px] font-mono tnum rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">0</span>
       </button>
 
+      <button onclick="switchScreen('canonical')" id="nav-canonical" data-tip="Canonical Identity (W07)"
+        class="nav-item w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-[13px] font-medium text-slate-300 hover:bg-brand-500/15 hover:text-white">
+        <span class="flex items-center gap-3">
+          <i class="fa-solid fa-fingerprint w-4 text-center text-cyan-400"></i>
+          <span class="sb-hide">Canonical Identity</span>
+        </span>
+        <span id="nav-count-canonical"
+          class="sb-hide px-1.5 py-0.5 text-[10px] font-mono tnum rounded bg-cyan-500/20 text-cyan-300 border border-cyan-400/30">0</span>
+      </button>
+
       <a id="nav-steward-workspace" href="#" data-tip="Trang Đối chiếu Chi tiết (S7)"
         class="nav-item w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-[13px] font-medium text-brand-200 bg-brand-500/15 border border-brand-400/30 hover:bg-brand-500/25 hover:text-white mt-2">
         <span class="flex items-center gap-3">
@@ -2093,6 +2103,122 @@
             <div id="approver-history-list" class="divide-y divide-slate-100 dark:divide-slate-800 text-xs"></div>
           </div>
         </section>
+
+        <!-- ==================== SCREEN 7: CANONICAL IDENTITY (W07 - KAN-80) ==================== -->
+        <section id="screen-canonical" class="space-y-5 hidden">
+          <div class="corp-card p-5 space-y-4">
+            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <h2 class="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <i class="fa-solid fa-fingerprint text-cyan-600"></i>
+                    Canonical Identity — Thực thể Hợp nhất &amp; Truy xuất Nguồn gốc (W07)
+                  </h2>
+                  <span id="canonical-total-badge"
+                    class="font-mono text-xs px-2 py-0.5 rounded-full bg-cyan-50 dark:bg-cyan-950/50 text-cyan-700 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-800 tnum">0 thực thể</span>
+                  <span id="canonical-endpoint-badge"
+                    class="font-mono text-[10px] px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">GET /api/canonical/entities</span>
+                </div>
+                <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Hiển thị Canonical ID, danh sách Source Records liên kết, phiên bản bản ghi (<code class="font-mono">record_version</code>) và <code class="font-mono">provenance</code> trực tiếp từ Backend. Frontend <strong>không tự sinh Canonical ID</strong> và <strong>không hiển thị ACTIVE</strong> khi Backend chưa xác nhận kích hoạt.
+                </p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 shrink-0">
+                <button onclick="switchScreen('approver')" class="btn-outline px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5">
+                  <i class="fa-solid fa-gavel text-emerald-600"></i>Approver Queue
+                </button>
+                <button onclick="loadCanonicalEntities(true)" class="btn-primary px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5">
+                  <i class="fa-solid fa-arrows-rotate"></i>Tải lại Canonical API
+                </button>
+              </div>
+            </div>
+
+            <!-- API Capability & Blocker Notice -->
+            <div id="canonical-capability-banner" class="hidden rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200"></div>
+
+            <!-- Status Summary Strip (proposed / approved / rejected / active / hold) -->
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              <div class="rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/60 dark:bg-emerald-950/25 p-3">
+                <div class="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">ACTIVE (Đã kích hoạt)</div>
+                <div id="can-stat-active" class="text-xl font-bold font-mono tnum text-emerald-800 dark:text-emerald-200 mt-0.5">0</div>
+              </div>
+              <div class="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/60 dark:bg-amber-950/25 p-3">
+                <div class="text-[11px] font-medium text-amber-700 dark:text-amber-300">PROPOSED (Chờ duyệt)</div>
+                <div id="can-stat-proposed" class="text-xl font-bold font-mono tnum text-amber-800 dark:text-amber-200 mt-0.5">0</div>
+              </div>
+              <div class="rounded-xl border border-blue-200 dark:border-blue-800/70 bg-blue-50/60 dark:bg-blue-950/25 p-3">
+                <div class="text-[11px] font-medium text-blue-700 dark:text-blue-300">APPROVED (Chưa kích hoạt)</div>
+                <div id="can-stat-approved" class="text-xl font-bold font-mono tnum text-blue-800 dark:text-blue-200 mt-0.5">0</div>
+              </div>
+              <div class="rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50/60 dark:bg-rose-950/25 p-3">
+                <div class="text-[11px] font-medium text-rose-700 dark:text-rose-300">REJECTED (Từ chối)</div>
+                <div id="can-stat-rejected" class="text-xl font-bold font-mono tnum text-rose-800 dark:text-rose-200 mt-0.5">0</div>
+              </div>
+              <div class="rounded-xl border border-orange-200 dark:border-orange-800/70 bg-orange-50/60 dark:bg-orange-950/25 p-3">
+                <div class="text-[11px] font-medium text-orange-700 dark:text-orange-300">CONFLICT / HOLD</div>
+                <div id="can-stat-hold" class="text-xl font-bold font-mono tnum text-orange-800 dark:text-orange-200 mt-0.5">0</div>
+              </div>
+            </div>
+
+            <!-- Canonical Lookup Box -->
+            <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/40 p-3.5 space-y-2.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                  <i class="fa-solid fa-magnifying-glass text-cyan-600"></i>
+                  Canonical Lookup (Tra cứu theo Canonical ID hoặc Source System + Source Key)
+                </div>
+                <span id="canonical-lookup-status-tag" class="font-mono text-[10px] px-2 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300">Đang kiểm tra API Lookup...</span>
+              </div>
+              <div class="grid grid-cols-1 md:grid-cols-12 gap-2">
+                <input id="canonical-lookup-id" type="text" placeholder="Canonical ID / Code (vd: CAN-ACC-001 hoặc UUID)..."
+                  class="md:col-span-5 px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono" />
+                <select id="canonical-lookup-system"
+                  class="md:col-span-2 px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                  <option value="">Mọi nguồn</option>
+                  <option value="CRM_A">CRM_A</option>
+                  <option value="CRM_B">CRM_B</option>
+                  <option value="CRM_C">CRM_C</option>
+                </select>
+                <input id="canonical-lookup-key" type="text" placeholder="Source Key (vd: ACC009, CUS020)..."
+                  class="md:col-span-3 px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono" />
+                <button onclick="runCanonicalLookup()" class="md:col-span-2 btn-primary px-3 py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5">
+                  <i class="fa-solid fa-search"></i>Tra cứu
+                </button>
+              </div>
+              <div id="canonical-lookup-result" class="hidden text-xs"></div>
+            </div>
+
+            <!-- Filters -->
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5 pt-1">
+              <div class="md:col-span-5 relative">
+                <i class="fa-solid fa-filter text-slate-400 text-xs absolute left-3 top-2.5"></i>
+                <input id="canonical-search" oninput="renderCanonicalEntitiesList()" type="text"
+                  placeholder="Lọc theo Canonical ID, mã thực thể, tên, source key..."
+                  class="w-full pl-8 pr-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100" />
+              </div>
+              <select id="canonical-pool-filter" onchange="renderCanonicalEntitiesList()"
+                class="md:col-span-3 px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                <option value="ALL">Nhóm thực thể: Tất cả</option>
+                <option value="ACCOUNT">ACCOUNT / COMPANY</option>
+                <option value="CONTACT">CONTACT / PERSON</option>
+              </select>
+              <select id="canonical-status-filter" onchange="renderCanonicalEntitiesList()"
+                class="md:col-span-4 px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                <option value="ALL">Trạng thái Contract: Tất cả</option>
+                <option value="ACTIVE">ACTIVE (Đã kích hoạt bởi Backend)</option>
+                <option value="PROPOSED">PROPOSED (Chờ phê duyệt — is_active=false)</option>
+                <option value="APPROVED">APPROVED (Đã duyệt — chưa kích hoạt)</option>
+                <option value="REJECTED">REJECTED (Bị từ chối)</option>
+                <option value="HELD">HELD / CONFLICT (Tạm giữ)</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Canonical List / State Container -->
+          <div id="canonical-state-box" class="corp-card p-6 hidden"></div>
+          <div id="canonical-list-container" class="space-y-3"></div>
+        </section>
+
       </div>
     </main>
   </div>
@@ -2140,6 +2266,32 @@
             <i class="fa-solid fa-paper-plane"></i>Ghi nhận Đề xuất (Proposed)
           </button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== CANONICAL ENTITY DETAIL & PROVENANCE DRAWER (W07) ==================== -->
+  <div id="canonical-detail-modal" role="dialog" aria-modal="true"
+    onclick="if (event.target === this) closeCanonicalDetailModal();"
+    class="fixed inset-0 bg-slate-950/60 backdrop-blur-xs z-50 hidden items-center justify-end">
+    <div
+      class="w-full max-w-4xl bg-white dark:bg-slate-900 h-full shadow-2xl border-l border-slate-200 dark:border-slate-800 flex flex-col justify-between">
+      <div class="p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+        <div>
+          <div class="flex items-center gap-2">
+            <span class="px-2 py-0.5 rounded bg-cyan-50 dark:bg-cyan-950 text-cyan-700 dark:text-cyan-300 font-mono text-[11px] font-semibold">CANONICAL IDENTITY (W07)</span>
+            <h3 id="canonical-modal-title" class="text-sm font-bold text-slate-900 dark:text-white">Chi tiết Canonical Entity &amp; Source Provenance</h3>
+          </div>
+          <p id="canonical-modal-sub" class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Chỉ đọc từ Live API — không tự sinh ID hoặc kích hoạt phía giao diện.</p>
+        </div>
+        <button onclick="closeCanonicalDetailModal()" class="btn-outline px-3 py-1.5 rounded-lg text-xs font-medium">
+          <i class="fa-solid fa-xmark mr-1"></i>Đóng
+        </button>
+      </div>
+      <div id="canonical-modal-body" class="p-6 space-y-5 flex-1 overflow-y-auto text-xs"></div>
+      <div class="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+        <span><i class="fa-solid fa-lock text-cyan-600 mr-1"></i>Chế độ chỉ đọc (Governance Read-Only): mọi kích hoạt phải đi qua Backend Activation Service.</span>
+        <button onclick="closeCanonicalDetailModal()" class="btn-outline px-3 py-1.5 rounded-lg text-xs font-medium">Đóng</button>
       </div>
     </div>
   </div>
@@ -2997,6 +3149,36 @@
             evidenceById.set(item.id ?? Symbol(), ev);
           }
           const evidence = [...evidenceById.values()];
+          const matchingEvidence = c.matching_evidence ?? null;
+          const isMissingNameRec = (rec) => {
+            if (!rec) return true;
+            const raw = rec.raw_payload || rec.payload || rec.raw || null;
+            if (raw && typeof raw === "object") {
+              const rawVal = raw.legal_name ?? raw.full_name ?? raw.contact_name ?? raw.name;
+              if (rawVal !== undefined) return !String(rawVal ?? "").trim();
+            }
+            const nm = String(rec.name ?? rec.legal_name ?? "").trim();
+            return !nm || nm === "—" || nm === rec.source_key || nm === rec.id;
+          };
+          const nameMissingA = isMissingNameRec(recA);
+          const nameMissingB = isMissingNameRec(recB);
+          const evLimitations = Array.isArray(matchingEvidence?.evidence_limitations) ? matchingEvidence.evidence_limitations : [];
+          const hasNameMissing =
+            nameMissingA ||
+            nameMissingB ||
+            evLimitations.some((x) => String(x || "").toUpperCase().includes("NAME_MISSING") || String(x || "").toLowerCase().includes("missing_legal_name")) ||
+            evidence.some((e) => {
+              const fn = String(e.field_name || e.kind || "").toLowerCase();
+              const isNameRule = fn.includes("name");
+              const emptyRaw = (e.left_raw_value !== undefined && !String(e.left_raw_value ?? "").trim()) || (e.right_raw_value !== undefined && !String(e.right_raw_value ?? "").trim());
+              return isNameRule && (emptyRaw || String(e.method || "").toUpperCase().includes("MISSING"));
+            });
+          const conflictFlags = Array.from(new Set([
+            ...(Array.isArray(matchingEvidence?.conflict_flags) ? matchingEvidence.conflict_flags : []),
+            ...evidence.filter((e) => e.isConflict).map((e) => e.field_name || e.kind),
+          ].filter(Boolean)));
+          const positiveEvidenceCount = evidence.filter((e) => e.polarity === "supporting").length;
+          const negativeEvidenceCount = evidence.filter((e) => e.polarity === "conflicting" || e.isConflict).length;
           const hasConflict = evidence.some((e) => e.isConflict);
           const blockedFlag =
             c.same_entity_blocked != null
@@ -3013,6 +3195,7 @@
             c.decision_tier ? `Mức tin cậy: ${c.decision_tier}` : null,
             positiveRules.length ? `Khớp từ Backend: ${positiveRules.join(", ")}` : null,
             conflictRules.length ? `Cảnh báo xung đột: ${conflictRules.join(", ")}` : null,
+            hasNameMissing ? "Contract NAME_MISSING (NEUTRAL): Thiếu legal_name — không tạo bằng chứng khớp tên" : null,
           ].filter(Boolean).join(" • ");
 
           return {
@@ -3037,6 +3220,15 @@
             recA,
             recB,
             evidence,
+            matchingEvidence,
+            nameMissingA,
+            nameMissingB,
+            hasNameMissing,
+            conflictFlags,
+            positiveEvidenceCount,
+            negativeEvidenceCount,
+            ruleVersion: matchingEvidence?.rule_version ?? null,
+            evidenceLimitations: evLimitations,
           };
         });
 
@@ -3129,7 +3321,16 @@
 
     /* ==================== GLOBAL VIEW STATE & CONNECTION UI ==================== */
     function renderGlobalState() {
-      const screens = ["overview", "records", "pairs", "intake", "proposals", "approver"];
+      if (typeof lastCanonicalLoadedMode !== "undefined" && lastCanonicalLoadedMode !== null && lastCanonicalLoadedMode !== isLiveApiMode) {
+        if (currentScreen === "canonical") {
+          loadCanonicalEntities(true);
+        } else {
+          lastCanonicalLoadedMode = null;
+          CANONICAL_ENTITIES = [];
+          if (typeof updateCanonicalStats === "function") updateCanonicalStats();
+        }
+      }
+      const screens = ["overview", "records", "pairs", "intake", "proposals", "approver", "canonical"];
       document
         .getElementById("global-loading")
         .classList.toggle("hidden", uiGlobalState !== "LOADING");
@@ -3500,8 +3701,9 @@
         intake: "Tiếp nhận Dữ liệu CSV & Phòng Kiểm thử",
         proposals: "Nhật ký Đề xuất Data Steward (is_active = false)",
         approver: "Approver Queue — Phê duyệt Độc lập (W06)",
+        canonical: "Canonical Identity — Thực thể Hợp nhất & Provenance (W07)",
       };
-      ["overview", "records", "pairs", "intake", "proposals", "approver"].forEach((s) => {
+      ["overview", "records", "pairs", "intake", "proposals", "approver", "canonical"].forEach((s) => {
         const nav = document.getElementById("nav-" + s);
         if (!nav) return;
         nav.className =
@@ -3514,6 +3716,7 @@
       document.getElementById("main-scroll").scrollTop = 0;
       if (id === "proposals") renderProposalsTable();
       if (id === "approver") loadApproverQueue(true);
+      if (id === "canonical") loadCanonicalEntities(true);
     }
 
     function toggleSidebar() {
@@ -4081,9 +4284,33 @@
             "bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200",
         }[ev.polarity] || "bg-slate-50 border-slate-200 text-slate-700";
 
-      const sharingTag = ev.sharing
-        ? `<span class="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200 font-mono text-[10px]">Bằng chứng yếu: ${escHtml(ev.sharing)}</span>`
+      const dirLabel = ev.polarity === "supporting"
+        ? `<span class="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 font-mono text-[10px] font-semibold">POSITIVE (+)</span>`
+        : ev.polarity === "conflicting" || ev.isConflict
+          ? `<span class="px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200 font-mono text-[10px] font-semibold">NEGATIVE • CONFLICT</span>`
+          : `<span class="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-mono text-[10px] font-semibold">NEUTRAL</span>`;
+      const isNameMissingEv =
+        String(ev.field_name || ev.kind || "").toLowerCase().includes("name") &&
+        (
+          ev.polarity === "neutral" ||
+          String(ev.method || "").toUpperCase().includes("MISSING") ||
+          (ev.left_raw_value !== undefined && !String(ev.left_raw_value ?? "").trim()) ||
+          (ev.right_raw_value !== undefined && !String(ev.right_raw_value ?? "").trim())
+        );
+      const nameMissingTag = isNameMissingEv
+        ? `<span class="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700 font-mono text-[10px] font-semibold">NAME_MISSING (NEUTRAL)</span>`
         : "";
+      const blockFlagTag = ev.blocks_same_entity
+        ? `<span class="px-1.5 py-0.5 rounded bg-rose-600 text-white font-mono text-[10px] font-semibold">BLOCKS_SAME_ENTITY</span>`
+        : "";
+      const sharingTag = [
+        dirLabel,
+        nameMissingTag,
+        blockFlagTag,
+        ev.sharing
+          ? `<span class="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200 font-mono text-[10px]">Bằng chứng yếu: ${escHtml(ev.sharing)}</span>`
+          : "",
+      ].filter(Boolean).join(" ");
       const genTag =
         ev.explanation_source === "generated"
           ? `<span class="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/60 text-indigo-800 dark:text-indigo-200 text-[10px]">Diễn giải sinh tự động (tham khảo)</span>`
@@ -5029,11 +5256,25 @@
     }
 
     /* ==================== BRIDGE TO DUPLICATE_REVIEW.HTML ==================== */
-    function goToStewardReviewPage() {
-      if (isLiveApiMode || uiGlobalState !== "READY") {
-        return showToast("Steward Review Live đang chờ tích hợp KAN-53.", "warn");
+    function goToStewardReviewPage(pairId = null) {
+      const targetPair = pairId
+        ? CANDIDATE_PAIRS.find((p) => p.pairId === pairId || p.displayCode === pairId)
+        : (typeof currentModalPairId !== "undefined" && currentModalPairId
+          ? CANDIDATE_PAIRS.find((p) => p.pairId === currentModalPairId)
+          : null);
+      const url = new URL("duplicate_review.html", window.location.href);
+      url.searchParams.set("mode", isLiveApiMode ? "live" : "mock");
+      url.searchParams.set("return_to", "approver");
+      if (targetPair) {
+        url.searchParams.set("id", targetPair.pairId);
+        if (targetPair.recA?.source_key || targetPair.recA?.id) {
+          url.searchParams.set("source_a", targetPair.recA.source_key || targetPair.recA.id);
+        }
+        if (targetPair.recB?.source_key || targetPair.recB?.id) {
+          url.searchParams.set("source_b", targetPair.recB.source_key || targetPair.recB.id);
+        }
       }
-      window.location.href = "duplicate_review.html";
+      window.location.href = url.toString();
     }
 
     function syncProposalsFromReviewPage() {
@@ -5125,6 +5366,13 @@
           title: "Approver Queue (Phê duyệt W06)",
           sub: "Xem đề xuất chờ duyệt, bằng chứng & phê duyệt Maker-Checker",
           run: () => switchScreen("approver"),
+        },
+        {
+          group: "Màn hình",
+          icon: "fa-fingerprint",
+          title: "Canonical Identity & Lookup (W07)",
+          sub: "Xem Canonical ID, Source Mapping, Provenance và tra cứu thực thể",
+          run: () => switchScreen("canonical"),
         },
         {
           group: "Thao tác",
@@ -5962,6 +6210,7 @@
         fb.className = "p-3.5 rounded-xl border border-rose-300 bg-rose-50 text-rose-800 text-xs";
         fb.textContent = "Vui lòng nhập lý do từ chối (rejection_reason) khi chọn REJECT.";
         fb.classList.remove("hidden");
+        fb.scrollIntoView({ behavior: "smooth", block: "nearest" });
         return;
       }
 
@@ -5969,6 +6218,7 @@
         fb.className = "p-3.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 text-xs";
         fb.textContent = "Vui lòng nhập lý do trong adjudication_notes khi chọn DEFER.";
         fb.classList.remove("hidden");
+        fb.scrollIntoView({ behavior: "smooth", block: "nearest" });
         return;
       }
 
@@ -5976,6 +6226,7 @@
         fb.className = "p-3.5 rounded-xl border border-rose-300 bg-rose-50 text-rose-800 text-xs";
         fb.textContent = "Không thể gửi quyết định vì proposal đang mở không còn hợp lệ. Hãy mở lại proposal từ hàng đợi.";
         fb.classList.remove("hidden");
+        fb.scrollIntoView({ behavior: "smooth", block: "nearest" });
         return;
       }
 
@@ -6056,9 +6307,14 @@
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
+          const detailText = typeof data.detail === "string"
+            ? data.detail
+            : (data.detail?.message || JSON.stringify(data.detail || data));
           fb.className = "p-3.5 rounded-xl border border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/50 text-rose-800 dark:text-rose-200 text-xs font-mono";
-          fb.textContent = `HTTP ${res.status}: ${data.detail || JSON.stringify(data)}`;
+          fb.textContent = `HTTP ${res.status}: ${detailText}`;
           fb.classList.remove("hidden");
+          fb.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          showToast(`Backend từ chối (${res.status}): ${String(detailText).slice(0, 110)}`, "error");
           return;
         }
 
@@ -6076,6 +6332,8 @@
         fb.className = "p-3.5 rounded-xl border border-rose-300 bg-rose-50 text-rose-800 text-xs font-mono";
         fb.textContent = `Lỗi kết nối: ${err?.message || err}`;
         fb.classList.remove("hidden");
+        fb.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        showToast(`Lỗi kết nối Approval API: ${err?.message || err}`, "error");
       } finally {
         btn.disabled = false;
         btn.innerHTML = '<i class="fa-solid fa-gavel"></i> Xác nhận Quyết định Approver';
@@ -6099,6 +6357,528 @@
           </div>
         </div>`).join("");
     }
+
+    /* ==================== W07 CANONICAL IDENTITY & LOOKUP (KAN-80) ==================== */
+    let CANONICAL_ENTITIES = [];
+    let canonicalState = "IDLE"; // IDLE | LOADING | READY | EMPTY | ERROR | UNAUTHORIZED
+    let canonicalErrorMsg = "";
+    let canonicalCapabilities = { checked: false, hasList: true, hasDetail: false, hasLookup: false };
+    let lastCanonicalLoadedMode = null;
+
+    const MOCK_CANONICAL_W07 = [
+      {
+        id: "mock-can-001",
+        canonical_code: "CAN-ACC-W07-001",
+        entity_type: "ACCOUNT",
+        display_name: "Công ty TNHH Logistics Phương Nam [MOCK]",
+        status: "ACTIVE",
+        is_active: true,
+        review_status: "APPROVED",
+        approval_status: "APPROVED",
+        membership_count: 3,
+        created_at: "2026-12-01T00:00:00Z",
+        has_conflicts: false,
+        hold_reason: null,
+        source_records: [
+          {
+            source_system: "CRM_A",
+            source_key: "ACC-W07-001",
+            record_version: 2,
+            membership_status: "USABLE",
+            temporal_status: "CURRENT",
+            is_current: true,
+            provenance: { batch_id: "BATCH_W07_ACC_A", source_file: "accounts_w07_regression_a.csv", source_row_anchor: "accounts_w07_regression_a.csv:line_2" },
+          },
+          {
+            source_system: "CRM_A",
+            source_key: "ACC-W07-001",
+            record_version: 1,
+            membership_status: "SUPERSEDED",
+            temporal_status: "HISTORICAL",
+            is_current: false,
+            provenance: { batch_id: "BATCH_W06_EV_V1", source_file: "accounts_evidence_v1.csv", source_row_anchor: "accounts_evidence_v1.csv:line_2" },
+          },
+          {
+            source_system: "CRM_B",
+            source_key: "CUS-W07-001",
+            record_version: 1,
+            membership_status: "USABLE",
+            temporal_status: "CURRENT",
+            is_current: true,
+            provenance: { batch_id: "BATCH_W07_ACC_B", source_file: "accounts_w07_regression_b.csv", source_row_anchor: "accounts_w07_regression_b.csv:line_2" },
+          },
+        ],
+      },
+      {
+        id: "mock-can-002",
+        canonical_code: "PENDING-REV-W07-002",
+        entity_type: "ACCOUNT",
+        display_name: "Công ty TNHH Đại Phúc (Chờ duyệt) [MOCK]",
+        status: "PROPOSED",
+        is_active: false,
+        review_status: "PROPOSED",
+        approval_status: "PENDING",
+        membership_count: 2,
+        created_at: "2026-12-06T12:00:00Z",
+        has_conflicts: false,
+        hold_reason: "Chờ Approver phê duyệt và Backend kích hoạt (is_active = false).",
+        source_records: [
+          {
+            source_system: "CRM_A",
+            source_key: "ACC009",
+            record_version: 1,
+            membership_status: "PROPOSED",
+            temporal_status: "PENDING",
+            is_current: false,
+            provenance: { batch_id: "BATCH-CRM_A", source_file: "crm_a.csv", source_row_anchor: "crm_a.csv:line_10" },
+          },
+        ],
+      },
+      {
+        id: "mock-can-003",
+        canonical_code: "HOLD-PAIR-002",
+        entity_type: "ACCOUNT",
+        display_name: "Công ty TNHH Đại Phúc — Chi nhánh (Xung đột MST nhánh) [MOCK]",
+        status: "HELD",
+        is_active: false,
+        review_status: "ESCALATED",
+        approval_status: "PENDING",
+        membership_count: 2,
+        created_at: "2026-12-06T12:15:00Z",
+        has_conflicts: true,
+        hold_reason: "HOLD_CONFLICT: PARENT_BRANCH_RELATIONSHIP (same_entity_blocked=true), không đủ điều kiện kích hoạt.",
+        source_records: [],
+      },
+    ];
+
+    function normalizeCanonicalStatus(entity) {
+      const st = String(entity?.status || entity?.canonical_status || "").toUpperCase();
+      const hasConflict = Boolean(entity?.has_conflicts || entity?.same_entity_blocked || entity?.hold_reason);
+      if (st === "ACTIVE" && entity?.is_active !== false && !hasConflict) return "ACTIVE";
+      if (st === "HELD" || st === "HOLD_CONFLICT" || st === "CONFLICT" || (hasConflict && st !== "REJECTED")) return "HELD";
+      if (st === "APPROVED") return "APPROVED";
+      if (st === "REJECTED") return "REJECTED";
+      if (st === "PROPOSED" || st === "PENDING" || st === "PENDING_APPROVAL") return "PROPOSED";
+      return st || "PROPOSED";
+    }
+
+    function canonicalStatusBadgeHtml(normStatus) {
+      const map = {
+        ACTIVE: `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700"><i class="fa-solid fa-circle-check mr-1"></i>ACTIVE (Backend Confirmed)</span>`,
+        PROPOSED: `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700">PROPOSED • is_active=false</span>`,
+        APPROVED: `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-blue-100 dark:bg-blue-900/60 text-blue-800 dark:text-blue-200 border border-blue-300 dark:border-blue-700">APPROVED (Chưa kích hoạt)</span>`,
+        REJECTED: `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-rose-100 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200 border border-rose-300 dark:border-rose-700">REJECTED</span>`,
+        HELD: `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-orange-100 dark:bg-orange-900/60 text-orange-800 dark:text-orange-200 border border-orange-300 dark:border-orange-700"><i class="fa-solid fa-triangle-exclamation mr-1"></i>CONFLICT / HOLD</span>`,
+      };
+      return map[normStatus] || `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">${escHtml(normStatus)}</span>`;
+    }
+
+    async function probeCanonicalCapabilities() {
+      if (canonicalCapabilities.checked) return canonicalCapabilities;
+      try {
+        const res = await fetch("/openapi.json", { cache: "no-store" });
+        if (res.ok) {
+          const spec = await res.json();
+          const paths = Object.keys(spec.paths || {});
+          canonicalCapabilities = {
+            checked: true,
+            hasList: paths.includes("/api/canonical/entities"),
+            hasDetail: paths.some((p) => p.startsWith("/api/canonical/entities/") && p.includes("{")),
+            hasLookup: paths.some((p) => p === "/api/canonical/lookup" || p.startsWith("/api/canonical/lookup/")),
+          };
+          return canonicalCapabilities;
+        }
+      } catch (_) {}
+      canonicalCapabilities.checked = true;
+      return canonicalCapabilities;
+    }
+
+    function updateCanonicalCapabilityUI() {
+      const banner = document.getElementById("canonical-capability-banner");
+      const lookupTag = document.getElementById("canonical-lookup-status-tag");
+      const epBadge = document.getElementById("canonical-endpoint-badge");
+      if (!isLiveApiMode) {
+        if (epBadge) epBadge.textContent = "Mock Adapter (w07-canonical-identity-1.0)";
+        if (lookupTag) lookupTag.textContent = "Chế độ Minh họa (Mock Lookup)";
+        if (banner) {
+          banner.classList.remove("hidden");
+          banner.innerHTML = `<i class="fa-solid fa-flask mr-1.5"></i><strong>Chế độ Mock Adapter:</strong> Đang hiển thị dữ liệu minh họa theo Contract W07 (chỉ bật khi chọn thủ công Mock Adapter, không tự fallback từ Live API).`;
+        }
+        return;
+      }
+      if (epBadge) epBadge.textContent = "LIVE: GET /api/canonical/entities";
+      const missing = [];
+      if (!canonicalCapabilities.hasDetail) missing.push("GET /api/canonical/entities/{id} (Source Mapping & Provenance)");
+      if (!canonicalCapabilities.hasLookup) missing.push("GET /api/canonical/lookup (Canonical Lookup)");
+      if (lookupTag) {
+        lookupTag.textContent = canonicalCapabilities.hasLookup
+          ? "Live API Lookup: Sẵn sàng"
+          : "Blocker: Backend chưa mở /api/canonical/lookup";
+      }
+      if (banner) {
+        if (missing.length) {
+          banner.classList.remove("hidden");
+          banner.innerHTML = `<i class="fa-solid fa-circle-info mr-1.5"></i><strong>Ghi nhận Contract Backend (W07):</strong> Live API hiện có <code class="font-mono">GET /api/canonical/entities</code>. Các endpoint chi tiết chưa có trên <code class="font-mono">main</code>: <code class="font-mono">${escHtml(missing.join(" • "))}</code>. Giao diện đã dựng sẵn theo Contract và <strong>không tự sinh Canonical ID hay giả lập Provenance</strong>.`;
+        } else {
+          banner.classList.add("hidden");
+        }
+      }
+    }
+
+    function updateCanonicalStats() {
+      const counts = { ACTIVE: 0, PROPOSED: 0, APPROVED: 0, REJECTED: 0, HELD: 0 };
+      CANONICAL_ENTITIES.forEach((e) => {
+        const st = normalizeCanonicalStatus(e);
+        if (counts[st] !== undefined) counts[st] += 1;
+      });
+      const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v); };
+      setTxt("can-stat-active", counts.ACTIVE);
+      setTxt("can-stat-proposed", counts.PROPOSED);
+      setTxt("can-stat-approved", counts.APPROVED);
+      setTxt("can-stat-rejected", counts.REJECTED);
+      setTxt("can-stat-hold", counts.HELD);
+      setTxt("nav-count-canonical", CANONICAL_ENTITIES.length);
+      setTxt("canonical-total-badge", `${CANONICAL_ENTITIES.length} thực thể`);
+    }
+
+    async function loadCanonicalEntities(force = false) {
+      const stateBox = document.getElementById("canonical-state-box");
+      const listBox = document.getElementById("canonical-list-container");
+      if (!stateBox || !listBox) return;
+      lastCanonicalLoadedMode = isLiveApiMode;
+      const lookupResBox = document.getElementById("canonical-lookup-result");
+      if (lookupResBox) { lookupResBox.classList.add("hidden"); lookupResBox.innerHTML = ""; }
+
+      if (!isLiveApiMode) {
+        CANONICAL_ENTITIES = MOCK_CANONICAL_W07.map((e) => ({ ...e }));
+        canonicalState = "READY";
+        updateCanonicalCapabilityUI();
+        updateCanonicalStats();
+        stateBox.classList.add("hidden");
+        renderCanonicalEntitiesList();
+        return;
+      }
+
+      canonicalState = "LOADING";
+      listBox.innerHTML = "";
+      stateBox.classList.remove("hidden");
+      stateBox.innerHTML = `<div class="py-10 text-center text-xs text-slate-500"><i class="fa-solid fa-spinner fa-spin text-cyan-600 text-lg mb-2 block"></i>Đang tải Canonical Identity từ Live FastAPI (<code class="font-mono">GET /api/canonical/entities</code>)...</div>`;
+
+      await probeCanonicalCapabilities();
+      updateCanonicalCapabilityUI();
+
+      try {
+        const headers = { Accept: "application/json" };
+        const token = typeof getApprovalBearerToken === "function" ? getApprovalBearerToken() : "";
+        if (token) headers["Authorization"] = `Bearer ${token}`;
+
+        const res = await fetch("/api/canonical/entities?status=&limit=200", { headers, cache: "no-store" });
+        if (res.status === 401 || res.status === 403) {
+          canonicalState = "UNAUTHORIZED";
+          canonicalErrorMsg = `HTTP ${res.status}: Không đủ quyền truy cập Canonical API.`;
+          CANONICAL_ENTITIES = [];
+          updateCanonicalStats();
+          stateBox.innerHTML = `<div class="py-8 text-center space-y-2"><i class="fa-solid fa-lock text-amber-500 text-2xl"></i><div class="text-sm font-bold text-slate-800 dark:text-white">${escHtml(canonicalErrorMsg)}</div><p class="text-xs text-slate-500">Không tự fallback sang Mock. Vui lòng gắn Bearer JWT hợp lệ ở tab Approver Queue rồi thử lại.</p></div>`;
+          return;
+        }
+        if (!res.ok) {
+          const errText = await res.text().catch(() => "");
+          throw new Error(`HTTP ${res.status}${errText ? ": " + errText.slice(0, 180) : ""}`);
+        }
+        const data = await res.json();
+        CANONICAL_ENTITIES = Array.isArray(data?.entities) ? data.entities : (Array.isArray(data) ? data : []);
+        updateCanonicalStats();
+
+        if (!CANONICAL_ENTITIES.length) {
+          canonicalState = "EMPTY";
+          stateBox.innerHTML = `
+            <div class="py-10 text-center space-y-2.5 max-w-xl mx-auto">
+              <div class="w-11 h-11 rounded-full bg-cyan-50 dark:bg-cyan-950/60 text-cyan-600 flex items-center justify-center mx-auto">
+                <i class="fa-solid fa-fingerprint text-lg"></i>
+              </div>
+              <div class="text-sm font-bold text-slate-800 dark:text-white">Chưa có Canonical Entity nào được kích hoạt trên Live API (200 OK • total: 0)</div>
+              <p class="text-xs text-slate-500 dark:text-slate-400">
+                Backend trả về <code class="font-mono">entities: []</code>. Theo nguyên tắc W07, Frontend <strong>không tự sinh Canonical ID</strong> và không hiển thị các đề xuất chưa duyệt (<code class="font-mono">is_active = false</code>) như Canonical Identity hiệu lực.
+              </p>
+              <div class="pt-1 flex justify-center gap-2">
+                <button onclick="loadCanonicalEntities(true)" class="btn-outline px-3 py-1.5 rounded-lg text-xs font-medium">Kiểm tra lại API</button>
+                <button onclick="switchScreen('approver')" class="btn-primary px-3 py-1.5 rounded-lg text-xs font-semibold">Mở Approver Queue</button>
+              </div>
+            </div>`;
+          return;
+        }
+
+        canonicalState = "READY";
+        stateBox.classList.add("hidden");
+        renderCanonicalEntitiesList();
+      } catch (err) {
+        canonicalState = "ERROR";
+        canonicalErrorMsg = err?.message || "Lỗi kết nối Canonical API";
+        CANONICAL_ENTITIES = [];
+        updateCanonicalStats();
+        stateBox.innerHTML = `<div class="py-8 text-center space-y-2"><i class="fa-solid fa-triangle-exclamation text-rose-500 text-2xl"></i><div class="text-sm font-bold text-rose-700 dark:text-rose-300">Lỗi tải Canonical Identity từ Live API</div><p class="text-xs font-mono text-slate-600 dark:text-slate-300">${escHtml(canonicalErrorMsg)}</p><p class="text-xs text-slate-500">Frontend không tự động chuyển sang Mock (tuân thủ BUG-W05-03).</p><button onclick="loadCanonicalEntities(true)" class="btn-outline px-3 py-1.5 rounded-lg text-xs font-medium mt-2">Thử lại</button></div>`;
+      }
+    }
+
+    function renderCanonicalEntitiesList() {
+      const listBox = document.getElementById("canonical-list-container");
+      const stateBox = document.getElementById("canonical-state-box");
+      if (!listBox || canonicalState !== "READY") return;
+
+      const kw = String(document.getElementById("canonical-search")?.value || "").trim().toLowerCase();
+      const poolF = document.getElementById("canonical-pool-filter")?.value || "ALL";
+      const stF = document.getElementById("canonical-status-filter")?.value || "ALL";
+
+      const filtered = CANONICAL_ENTITIES.filter((e) => {
+        const normSt = normalizeCanonicalStatus(e);
+        if (stF !== "ALL" && normSt !== stF) return false;
+        const et = String(e.entity_type || "").toUpperCase();
+        if (poolF === "ACCOUNT" && !["ACCOUNT", "COMPANY", "ORGANIZATION"].includes(et)) return false;
+        if (poolF === "CONTACT" && !["CONTACT", "PERSON"].includes(et)) return false;
+        if (kw) {
+          const hay = [
+            e.canonical_code,
+            e.id,
+            e.display_name,
+            e.entity_type,
+            normSt,
+            ...(Array.isArray(e.source_records) ? e.source_records.flatMap((r) => [r.source_system, r.source_key]) : []),
+          ].filter(Boolean).join(" ").toLowerCase();
+          if (!hay.includes(kw)) return false;
+        }
+        return true;
+      });
+
+      if (!filtered.length) {
+        stateBox?.classList.remove("hidden");
+        if (stateBox) {
+          stateBox.innerHTML = `<div class="py-8 text-center text-xs text-slate-500">Không có Canonical Entity nào khớp bộ lọc hiện tại.</div>`;
+        }
+        listBox.innerHTML = "";
+        return;
+      }
+
+      stateBox?.classList.add("hidden");
+      listBox.innerHTML = filtered.map((e) => {
+        const normSt = normalizeCanonicalStatus(e);
+        const members = Array.isArray(e.source_records) ? e.source_records : (Array.isArray(e.members) ? e.members : []);
+        const memCount = e.membership_count ?? members.length;
+        const hasHold = normSt === "HELD" || Boolean(e.has_conflicts || e.hold_reason);
+        return `
+          <div class="corp-card p-4 space-y-3">
+            <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="font-mono text-sm font-bold text-slate-900 dark:text-white">${escHtml(e.canonical_code || e.id)}</span>
+                  <span class="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-mono text-[10px]">${escHtml(e.entity_type || "UNKNOWN")}</span>
+                  ${canonicalStatusBadgeHtml(normSt)}
+                  ${!isLiveApiMode ? `<span class="px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-900/50 text-purple-700 dark:text-purple-200 font-mono text-[10px]">MOCK</span>` : ""}
+                </div>
+                <div class="text-xs text-slate-600 dark:text-slate-300">
+                  ${e.display_name ? `<strong class="text-slate-900 dark:text-white">${escHtml(e.display_name)}</strong> • ` : ""}
+                  <span class="font-mono text-[11px] text-slate-500">UUID: ${escHtml(e.id || "—")}</span>
+                </div>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <span class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-mono text-slate-700 dark:text-slate-200">${escHtml(String(memCount))} source record(s)</span>
+                <button onclick="openCanonicalDetailModal('${escHtml(e.id)}')" class="btn-primary px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5">
+                  <i class="fa-solid fa-diagram-project"></i>Xem Source Mapping &amp; Provenance
+                </button>
+              </div>
+            </div>
+            ${hasHold ? `
+              <div class="rounded-lg border border-orange-200 dark:border-orange-800/70 bg-orange-50/70 dark:bg-orange-950/30 px-3 py-2 text-xs text-orange-900 dark:text-orange-200">
+                <i class="fa-solid fa-triangle-exclamation mr-1.5"></i><strong>Cảnh báo Conflict / Hold:</strong> ${escHtml(e.hold_reason || "Liên kết chưa đủ điều kiện kích hoạt Canonical Identity.")}
+              </div>` : ""}
+            <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-100 dark:border-slate-800">
+              <span>Tạo lúc: <strong class="font-mono">${escHtml(e.created_at || "—")}</strong></span>
+              <span>Nguồn liên kết: ${members.length ? members.map((m) => `<code class="font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 mr-1">${escHtml(m.source_system)}:${escHtml(m.source_key)} (v${escHtml(String(m.record_version ?? "?"))})</code>`).join("") : `<em>Mở chi tiết để kiểm tra Source Mapping từ API</em>`}</span>
+            </div>
+          </div>`;
+      }).join("");
+    }
+
+    function renderCanonicalMembersTable(members) {
+      if (!Array.isArray(members) || !members.length) {
+        return `<div class="rounded-lg border border-slate-200 dark:border-slate-800 p-4 text-center text-slate-500">Chưa có danh sách source records liên kết trả về cho thực thể này.</div>`;
+      }
+      return `
+        <div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead class="bg-slate-100 dark:bg-slate-800/80 text-[11px] uppercase text-slate-600 dark:text-slate-300">
+              <tr>
+                <th class="px-3 py-2">Source System</th>
+                <th class="px-3 py-2">Source Key</th>
+                <th class="px-3 py-2">Record Version</th>
+                <th class="px-3 py-2">Trạng thái liên kết</th>
+                <th class="px-3 py-2">Provenance (Batch / File / Row Anchor)</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-200 dark:divide-slate-800">
+              ${members.map((m) => {
+                const prov = m.provenance || {};
+                const provStr = [
+                  prov.batch_id ? `batch=${prov.batch_id}` : null,
+                  prov.source_file ? `file=${prov.source_file}` : null,
+                  prov.source_row_anchor ? `anchor=${prov.source_row_anchor}` : null,
+                ].filter(Boolean).join(" • ") || (typeof m.provenance === "string" ? m.provenance : "—");
+                return `
+                  <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    <td class="px-3 py-2 font-mono font-semibold">${escHtml(m.source_system || m.source_system_code || "—")}</td>
+                    <td class="px-3 py-2 font-mono">${escHtml(m.source_key || "—")}</td>
+                    <td class="px-3 py-2 font-mono">v${escHtml(String(m.record_version ?? m.version ?? "—"))}</td>
+                    <td class="px-3 py-2 font-mono text-[11px]">${escHtml(m.membership_status || m.status || "—")} ${m.temporal_status ? `• ${escHtml(m.temporal_status)}` : ""}</td>
+                    <td class="px-3 py-2 font-mono text-[11px] text-slate-600 dark:text-slate-300">${escHtml(provStr)}</td>
+                  </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>`;
+    }
+
+    async function openCanonicalDetailModal(entityId) {
+      const modal = document.getElementById("canonical-detail-modal");
+      const body = document.getElementById("canonical-modal-body");
+      const title = document.getElementById("canonical-modal-title");
+      const sub = document.getElementById("canonical-modal-sub");
+      if (!modal || !body) return;
+
+      const baseEntity = CANONICAL_ENTITIES.find((e) => String(e.id) === String(entityId));
+      modal.classList.remove("hidden");
+      modal.classList.add("flex");
+      if (title) title.textContent = `Canonical Entity: ${baseEntity?.canonical_code || entityId}`;
+      if (sub) sub.textContent = `UUID: ${entityId} • Nguồn: ${isLiveApiMode ? "Live FastAPI" : "Mock Adapter"}`;
+
+      let detail = baseEntity || { id: entityId };
+      let detailBlocker = "";
+
+      if (isLiveApiMode) {
+        body.innerHTML = `<div class="py-10 text-center text-slate-500"><i class="fa-solid fa-spinner fa-spin text-cyan-600 mr-1.5"></i>Đang kiểm tra chi tiết Canonical Entity &amp; Provenance từ Live API...</div>`;
+        await probeCanonicalCapabilities();
+        if (canonicalCapabilities.hasDetail) {
+          try {
+            const headers = { Accept: "application/json" };
+            const token = typeof getApprovalBearerToken === "function" ? getApprovalBearerToken() : "";
+            if (token) headers["Authorization"] = `Bearer ${token}`;
+            const res = await fetch(`/api/canonical/entities/${encodeURIComponent(entityId)}`, { headers, cache: "no-store" });
+            if (res.ok) {
+              detail = { ...detail, ...(await res.json()) };
+            } else {
+              detailBlocker = `GET /api/canonical/entities/${entityId} trả về HTTP ${res.status}.`;
+            }
+          } catch (err) {
+            detailBlocker = err?.message || "Lỗi kết nối endpoint chi tiết Canonical Entity.";
+          }
+        } else {
+          detailBlocker = "Backend baseline main hiện mới có GET /api/canonical/entities (tóm tắt) và chưa mở endpoint GET /api/canonical/entities/{id} trả về source_records + record_version + provenance (Blocker chờ tích hợp Backend W07).";
+        }
+      }
+
+      const normSt = normalizeCanonicalStatus(detail);
+      const members = Array.isArray(detail.source_records) ? detail.source_records : (Array.isArray(detail.members) ? detail.members : []);
+      body.innerHTML = `
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div class="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-1.5">
+            <div class="text-[11px] uppercase font-semibold text-slate-500">Định danh Canonical</div>
+            <div class="font-mono text-sm font-bold text-slate-900 dark:text-white">${escHtml(detail.canonical_code || detail.id || "—")}</div>
+            <div class="font-mono text-[11px] text-slate-500">UUID: ${escHtml(detail.id || "—")}</div>
+            <div class="pt-1">${canonicalStatusBadgeHtml(normSt)}</div>
+          </div>
+          <div class="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-1.5">
+            <div class="text-[11px] uppercase font-semibold text-slate-500">Thông tin quản trị (Governance)</div>
+            <div>Nhóm thực thể: <strong class="font-mono">${escHtml(detail.entity_type || "—")}</strong></div>
+            <div>Số bản ghi nguồn liên kết: <strong class="font-mono">${escHtml(String(detail.membership_count ?? members.length))}</strong></div>
+            <div>Thời điểm tạo: <strong class="font-mono">${escHtml(detail.created_at || "—")}</strong></div>
+          </div>
+        </div>
+        ${detail.hold_reason || detail.has_conflicts ? `
+          <div class="rounded-xl border border-orange-200 dark:border-orange-800 bg-orange-50 dark:bg-orange-950/30 p-3.5 text-orange-900 dark:text-orange-200">
+            <div class="font-semibold mb-1"><i class="fa-solid fa-triangle-exclamation mr-1.5"></i>Conflict / Hold Flag</div>
+            <div>${escHtml(detail.hold_reason || "Liên kết đang có xung đột, chưa đủ điều kiện kích hoạt.")}</div>
+          </div>` : ""}
+        ${detailBlocker ? `
+          <div class="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-3.5 text-amber-900 dark:text-amber-200">
+            <div class="font-semibold mb-1"><i class="fa-solid fa-circle-info mr-1.5"></i>Backend API Blocker (Source Mapping &amp; Provenance)</div>
+            <div>${escHtml(detailBlocker)}</div>
+          </div>` : ""}
+        <div class="space-y-2">
+          <div class="text-xs font-bold text-slate-800 dark:text-slate-100">Danh sách Source Records liên kết &amp; Provenance</div>
+          ${renderCanonicalMembersTable(members)}
+        </div>`;
+    }
+
+    function closeCanonicalDetailModal() {
+      const modal = document.getElementById("canonical-detail-modal");
+      if (!modal) return;
+      modal.classList.add("hidden");
+      modal.classList.remove("flex");
+    }
+
+    async function runCanonicalLookup() {
+      const idQ = String(document.getElementById("canonical-lookup-id")?.value || "").trim();
+      const sysQ = String(document.getElementById("canonical-lookup-system")?.value || "").trim();
+      const keyQ = String(document.getElementById("canonical-lookup-key")?.value || "").trim();
+      const box = document.getElementById("canonical-lookup-result");
+      if (!box) return;
+
+      if (!idQ && !keyQ) {
+        box.classList.remove("hidden");
+        box.innerHTML = `<div class="rounded-lg border border-amber-200 bg-amber-50 dark:bg-amber-950/30 p-2.5 text-amber-800 dark:text-amber-200">Nhập Canonical ID/Code hoặc Source Key để thực hiện tra cứu.</div>`;
+        return;
+      }
+
+      box.classList.remove("hidden");
+      if (!isLiveApiMode) {
+        const hit = MOCK_CANONICAL_W07.find((e) => {
+          if (idQ && (String(e.canonical_code).toLowerCase().includes(idQ.toLowerCase()) || String(e.id).toLowerCase() === idQ.toLowerCase())) return true;
+          if (keyQ && Array.isArray(e.source_records)) {
+            return e.source_records.some((r) => (!sysQ || r.source_system === sysQ) && String(r.source_key).toLowerCase() === keyQ.toLowerCase());
+          }
+          return false;
+        });
+        box.innerHTML = hit
+          ? `<div class="rounded-lg border border-emerald-200 bg-emerald-50/70 dark:bg-emerald-950/30 p-3 flex items-center justify-between gap-2"><div><span class="font-mono font-bold">[MOCK] ${escHtml(hit.canonical_code)}</span> • ${canonicalStatusBadgeHtml(normalizeCanonicalStatus(hit))} • ${escHtml(hit.display_name || "")}</div><button onclick="openCanonicalDetailModal('${escHtml(hit.id)}')" class="btn-outline px-2.5 py-1 rounded text-[11px]">Xem Provenance</button></div>`
+          : `<div class="rounded-lg border border-slate-200 dark:border-slate-700 p-2.5 text-slate-600 dark:text-slate-300">[MOCK] Không tìm thấy Canonical Entity khớp tiêu chí tra cứu.</div>`;
+        return;
+      }
+
+      await probeCanonicalCapabilities();
+      if (canonicalCapabilities.hasLookup) {
+        box.innerHTML = `<div class="p-2 text-slate-500"><i class="fa-solid fa-spinner fa-spin mr-1"></i>Đang gọi GET /api/canonical/lookup...</div>`;
+        try {
+          const qs = new URLSearchParams();
+          if (idQ) qs.set("canonical_id", idQ);
+          if (sysQ) qs.set("source_system", sysQ);
+          if (keyQ) qs.set("source_key", keyQ);
+          const headers = { Accept: "application/json" };
+          const token = typeof getApprovalBearerToken === "function" ? getApprovalBearerToken() : "";
+          if (token) headers["Authorization"] = `Bearer ${token}`;
+          const res = await fetch(`/api/canonical/lookup?${qs.toString()}`, { headers, cache: "no-store" });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          box.innerHTML = `<pre class="rounded-lg bg-slate-900 text-emerald-300 p-3 overflow-x-auto font-mono text-[11px]">${escHtml(JSON.stringify(data, null, 2))}</pre>`;
+        } catch (err) {
+          box.innerHTML = `<div class="rounded-lg border border-rose-200 bg-rose-50 dark:bg-rose-950/30 p-2.5 text-rose-800 dark:text-rose-200">Canonical Lookup API trả lỗi: ${escHtml(err?.message || "Unknown error")} (không fallback sang Mock).</div>`;
+        }
+        return;
+      }
+
+      // Live API lookup endpoint not yet merged on main: be transparent + filter loaded Live entities by Canonical ID/Code
+      const localHits = CANONICAL_ENTITIES.filter((e) =>
+        idQ && (String(e.canonical_code || "").toLowerCase().includes(idQ.toLowerCase()) || String(e.id || "").toLowerCase().includes(idQ.toLowerCase()))
+      );
+      box.innerHTML = `
+        <div class="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 p-3 space-y-1.5 text-amber-900 dark:text-amber-200">
+          <div><i class="fa-solid fa-circle-info mr-1"></i><strong>Blocker W07:</strong> Endpoint <code class="font-mono">GET /api/canonical/lookup</code> chưa được mở trên Backend <code class="font-mono">main</code>.</div>
+          <div>Kết quả đối chiếu tạm trên danh sách Live <code class="font-mono">GET /api/canonical/entities</code> hiện có (${CANONICAL_ENTITIES.length} thực thể): <strong>${localHits.length} kết quả khớp</strong>${keyQ ? " (tra cứu theo Source Key yêu cầu API Lookup phía Backend)" : ""}.</div>
+        </div>`;
+    }
+
+    window.addEventListener("focus", () => {
+      if (isLiveApiMode && currentScreen === "approver" && typeof loadApproverQueue === "function") {
+        loadApproverQueue(false);
+      }
+    });
 
     window.addEventListener("DOMContentLoaded", () => {
       applySavedTheme();
