@@ -67,6 +67,24 @@ class ClusterValidationResult(BaseModel):
     reasons: List[str] = Field(default_factory=list)
 
 
+class ClusterSafetyComponent(BaseModel):
+    """Safety decision for one connected component of candidate pairs."""
+
+    member_source_record_ids: List[str] = Field(default_factory=list)
+    candidate_pair_ids: List[str] = Field(default_factory=list)
+    status: str
+    reasons: List[str] = Field(default_factory=list)
+
+
+class ClusterSafetyReport(BaseModel):
+    """Read-only diagnostic report for candidate cluster formation."""
+
+    matching_run_id: str
+    entity_pool: str
+    min_score_threshold: float
+    components: List[ClusterSafetyComponent] = Field(default_factory=list)
+
+
 class ClusterDetailView(BaseModel):
     """Comprehensive diagnostic and UI presentation view for a Candidate Cluster."""
 
@@ -209,6 +227,86 @@ class ClusterService:
             reasons.append("An active distinctness constraint exists between cluster members.")
         return reasons
 
+    def evaluate_cluster_safety(
+        self,
+        session: Session,
+        matching_run_id: Union[str, UUID],
+        entity_pool: str,
+        min_score_threshold: float = 60.0,
+    ) -> ClusterSafetyReport:
+        """Return member IDs and explicit reasons for eligible or blocked components."""
+        run_uuid = UUID(str(matching_run_id))
+        pool = entity_pool.upper()
+        if pool not in ("ACCOUNT", "CONTACT"):
+            raise ValueError(f"Invalid entity pool '{entity_pool}'. Must be ACCOUNT or CONTACT.")
+
+        pairs = session.execute(
+            select(CandidatePair).where(
+                and_(
+                    CandidatePair.matching_run_id == run_uuid,
+                    CandidatePair.entity_type == pool,
+                )
+            )
+        ).scalars().all()
+        dsu = DisjointSetUnion()
+        record_nodes: Set[str] = set()
+        for pair in pairs:
+            left_id = str(pair.left_source_record_id)
+            right_id = str(pair.right_source_record_id)
+            if left_id == right_id or pair.total_score is None or pair.total_score < min_score_threshold:
+                continue
+            record_nodes.update((left_id, right_id))
+            dsu.union(left_id, right_id)
+
+        components: Dict[str, List[str]] = {}
+        for record_id in sorted(record_nodes):
+            components.setdefault(dsu.find(record_id), []).append(record_id)
+
+        active_member_ids = {
+            str(record_id)
+            for record_id in session.execute(
+                select(CandidateClusterMember.source_record_id).where(
+                    CandidateClusterMember.status == "ACTIVE"
+                )
+            ).scalars().all()
+        }
+
+        safety_components = []
+        for member_ids in components.values():
+            member_set = set(member_ids)
+            component_pairs = [
+                pair for pair in pairs
+                if str(pair.left_source_record_id) in member_set
+                and str(pair.right_source_record_id) in member_set
+            ]
+            reasons = self._component_safety_reasons(
+                session,
+                run_uuid,
+                pool,
+                member_ids,
+                min_score_threshold,
+            )
+            clashing_members = sorted(member_set & active_member_ids)
+            if clashing_members:
+                reasons.append(
+                    f"Members already belong to active clusters: {', '.join(clashing_members)}."
+                )
+            safety_components.append(
+                ClusterSafetyComponent(
+                    member_source_record_ids=member_ids,
+                    candidate_pair_ids=sorted(str(pair.id) for pair in component_pairs),
+                    status="BLOCKED" if reasons else "ELIGIBLE",
+                    reasons=reasons,
+                )
+            )
+
+        return ClusterSafetyReport(
+            matching_run_id=str(run_uuid),
+            entity_pool=pool,
+            min_score_threshold=min_score_threshold,
+            components=safety_components,
+        )
+
     def create_clusters_from_pairs(
         self,
         session: Session,
@@ -241,6 +339,17 @@ class ClusterService:
 
         if not pairs:
             return []
+
+        safety_report = self.evaluate_cluster_safety(
+            session,
+            run_uuid,
+            pool,
+            min_score_threshold,
+        )
+        safety_by_members = {
+            tuple(component.member_source_record_ids): component
+            for component in safety_report.components
+        }
 
         # 2. Build graph and compute Connected Components via DSU
         dsu = DisjointSetUnion()
@@ -285,18 +394,12 @@ class ClusterService:
             if len(member_ids) < 2:
                 continue
 
-            safety_reasons = self._component_safety_reasons(
-                session,
-                run_uuid,
-                pool,
-                member_ids,
-                min_score_threshold,
-            )
-            if safety_reasons:
+            safety = safety_by_members[tuple(member_ids)]
+            if safety.status == "BLOCKED":
                 logger.warning(
                     "Skipping unsafe candidate cluster %s: %s",
                     root,
-                    "; ".join(safety_reasons),
+                    "; ".join(safety.reasons),
                 )
                 continue
 

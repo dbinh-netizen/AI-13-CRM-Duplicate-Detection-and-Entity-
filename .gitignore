@@ -41,7 +41,9 @@ data/*.db
 data/*.sqlite*
 
 # Testing & Benchmark Files (Do not upload to Git)
-tests/
+!tests/
+tests/*
+!tests/test_w07_pair002_original_fixture.py
 scripts/
 pytest.ini
 .pytest_cache/

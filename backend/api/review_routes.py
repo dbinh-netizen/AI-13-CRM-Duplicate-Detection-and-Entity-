@@ -23,6 +23,7 @@ from backend.review.approval_service import (
 )
 from backend.review.cluster_service import (
     ClusterDetailView,
+    ClusterSafetyReport,
     ClusterService,
     ClusterValidationResult,
 )
@@ -350,6 +351,34 @@ def get_review_task_decision(
 # ---------------------------------------------------------------------------
 # 4. Cluster Management, Split, Unlink & Conflict Endpoints (P2.4.2 & P2.4.6)
 # ---------------------------------------------------------------------------
+
+@router.get("/cluster-safety", response_model=ClusterSafetyReport)
+def get_cluster_safety_report(
+    matching_run_id: str = Query(...),
+    entity_pool: str = Query(...),
+    min_score_threshold: float = Query(60.0, ge=0.0, le=100.0),
+    user: UserContext = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Explain candidate cluster membership and any hold/block reasons."""
+    try:
+        verify_active_db_user(
+            session=db,
+            user_id=user.user_id,
+            required_roles={"DATA_STEWARD", "APPROVER", "AUDITOR", "ADMINISTRATOR"},
+            required_permissions={"TASK_REVIEW", "RECORD_VIEW", "AUDIT_VIEW", "ADMIN_ALL"},
+        )
+        return cluster_service.evaluate_cluster_safety(
+            db,
+            matching_run_id,
+            entity_pool,
+            min_score_threshold,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
 
 @router.get("/clusters/{cluster_id}", response_model=ClusterDetailView)
 def get_cluster_details(

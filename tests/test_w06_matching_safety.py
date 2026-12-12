@@ -9,6 +9,8 @@ from backend.models.intake import MatchingRun, SourceRecord
 from backend.models.matching import CandidatePair, CandidatePairEvidence
 from backend.review.cluster_service import ClusterService
 from backend.models.review import CandidateClusterMember
+from backend.models.access_control import Role, User, UserRole
+from backend.review.security import create_access_token, get_password_hash
 from test_candidate_api import candidate_data
 
 
@@ -322,11 +324,68 @@ def test_cluster_creation_requires_safe_complete_pairwise_evidence(
         )
     db_session.commit()
 
-    clusters = ClusterService().create_clusters_from_pairs(
+    cluster_service = ClusterService()
+    report = cluster_service.evaluate_cluster_safety(
+        db_session, run.id, "ACCOUNT", min_score_threshold=60.0
+    )
+    assert len(report.components) == 1
+    assert report.components[0].status == "BLOCKED"
+    assert set(report.components[0].member_source_record_ids) == {a, b, c}
+    if case == "transitive_only":
+        assert any("Missing direct candidate evidence" in reason for reason in report.components[0].reasons)
+    elif case == "identifier_conflict":
+        assert any("Unresolved identity conflict" in reason for reason in report.components[0].reasons)
+    else:
+        assert any(
+            "lacks direct name or authoritative identifier support" in reason
+            for reason in report.components[0].reasons
+        )
+
+    clusters = cluster_service.create_clusters_from_pairs(
         db_session, run.id, "ACCOUNT", min_score_threshold=60.0
     )
 
     assert clusters == []
+
+
+def test_cluster_safety_endpoint_reports_blocked_members_and_reason(
+    client, db_session, cluster_triangle
+):
+    run, members = cluster_triangle
+    a, b, c = members
+    _add_candidate(db_session, run, a, b)
+    _add_candidate(db_session, run, b, c)
+    _add_candidate(db_session, run, a, c, conflict=True)
+
+    role = Role(role_code="AUDITOR", role_name="Auditor")
+    db_session.add(role)
+    db_session.flush()
+    user = User(
+        username="cluster_safety_auditor",
+        email="cluster_safety_auditor@example.com",
+        full_name="Cluster Safety Auditor",
+        password_hash=get_password_hash("pw"),
+        status="ACTIVE",
+        is_active=True,
+    )
+    db_session.add(user)
+    db_session.flush()
+    db_session.add(UserRole(user_id=user.id, role_id=role.id))
+    db_session.commit()
+
+    token = create_access_token(user_id=user.id, username=user.username, roles=["AUDITOR"])
+    response = client.get(
+        "/api/review/cluster-safety",
+        params={"matching_run_id": str(run.id), "entity_pool": "ACCOUNT"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200, response.text
+    component = response.json()["components"][0]
+    assert component["status"] == "BLOCKED"
+    assert set(component["member_source_record_ids"]) == {a, b, c}
+    assert len(component["candidate_pair_ids"]) == 3
+    assert any("Unresolved identity conflict" in reason for reason in component["reasons"])
 
 
 def test_cluster_creation_allows_complete_conflict_free_direct_evidence(
