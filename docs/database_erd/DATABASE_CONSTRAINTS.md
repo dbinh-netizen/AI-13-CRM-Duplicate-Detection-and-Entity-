@@ -159,7 +159,7 @@ The system standardizes on **half-open temporal intervals**: `[valid_from, valid
 - **Strictly Positive Lifespan**: Intervals must satisfy `CHECK (valid_to IS NULL OR valid_to > valid_from)`. Degenerate empty intervals `[t, t)` where `valid_to == valid_from` contain zero points and are strictly prohibited across all temporal tables (`canonical_memberships`, `canonical_fields`, `entity_relationships`).
 - **Adjacent intervals do NOT overlap**: An interval ending at `'2026-06-01T00:00:00.000000Z'` and a new interval starting at `'2026-06-01T00:00:00.000000Z'` touch at an instantaneous boundary without intersection. In half-open semantics `[start, end)`, point `'2026-06-01T00:00:00.000000Z'` belongs exclusively to the second interval.
 - **Open intervals**: When `valid_to IS NULL`, the interval is treated as extending to infinity: `[valid_from, infinity)`.
-- **SQLite Exactly-One ISO-8601 UTC Timestamp Representation**: Because SQLite evaluates `<`, `>`, `<=`, `>=` on `TEXT` columns using ASCII lexicographical sorting, all timestamps stored in SQLite MUST adhere strictly to exactly one string representation: `YYYY-MM-DDTHH:MM:SS.ffffffZ` (literal `T` separator, 6-digit microsecond precision, literal trailing `Z` UTC zone indicator). The alternative space separator format is strictly prohibited. The application data access layer enforces this via SQLAlchemy `TypeDecorator` (`ISOUtcDateTime`). The open-interval upper sentinel in SQLite triggers is standardized as `'9999-12-31T23:59:59.999999Z'`, which chronologically and lexicographically exceeds any operational CRM timestamp.
+- **SQLite timestamp representation**: `ISOUtcDateTime` normalizes application timestamps to UTC. SQLAlchemy's SQLite `DateTime` storage uses the fixed-width `YYYY-MM-DD HH:MM:SS.ffffff` representation (space separator, no stored zone suffix); the database triggers compare this representation lexicographically and use the upper sentinel `'9999-12-31 23:59:59.999999'`.
 
 ### 4.2. PostgreSQL Implementation: `EXCLUDE USING GIST`
 PostgreSQL enforces non-overlapping temporal intervals via the `btree_gist` extension and range types (`tstzrange`):
@@ -177,7 +177,7 @@ WHERE (status = 'USABLE');
 *Effect*: The PostgreSQL storage engine physically blocks any transaction attempting to insert or update a `USABLE` membership whose `[valid_from, valid_to)` interval overlaps with an existing `USABLE` membership for the same `source_record_id`.
 
 ### 4.3. SQLite Implementation: Database Triggers & Transaction Guard
-Since SQLite lacks native GiST range indexes, temporal non-overlap is guaranteed via dual database triggers operating on standardized `YYYY-MM-DDTHH:MM:SS.ffffffZ` UTC timestamps:
+Since SQLite lacks native GiST range indexes, temporal non-overlap is guaranteed via dual database triggers operating on SQLAlchemy's fixed-width UTC `DateTime` representation:
 ```sql
 CREATE TRIGGER trg_prevent_membership_temporal_overlap_insert
 BEFORE INSERT ON canonical_memberships
@@ -188,8 +188,8 @@ BEGIN
     SELECT 1 FROM canonical_memberships
     WHERE source_record_id = NEW.source_record_id
       AND status = 'USABLE'
-      AND (NEW.valid_from < COALESCE(valid_to, '9999-12-31T23:59:59.999999Z')
-           AND COALESCE(NEW.valid_to, '9999-12-31T23:59:59.999999Z') > valid_from)
+      AND (NEW.valid_from < COALESCE(valid_to, '9999-12-31 23:59:59.999999')
+           AND COALESCE(NEW.valid_to, '9999-12-31 23:59:59.999999') > valid_from)
   );
 END;
 
@@ -203,8 +203,8 @@ BEGIN
     WHERE source_record_id = NEW.source_record_id
       AND id <> NEW.id
       AND status = 'USABLE'
-      AND (NEW.valid_from < COALESCE(valid_to, '9999-12-31T23:59:59.999999Z')
-           AND COALESCE(NEW.valid_to, '9999-12-31T23:59:59.999999Z') > valid_from)
+      AND (NEW.valid_from < COALESCE(valid_to, '9999-12-31 23:59:59.999999')
+           AND COALESCE(NEW.valid_to, '9999-12-31 23:59:59.999999') > valid_from)
   );
 END;
 ```

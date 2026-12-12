@@ -1,8 +1,7 @@
 """W07 Canonical Entity Registry, Temporal Entity Link & DB/API Reconciliation Test Suite.
 
 Milestone: [W07][DB] Xác minh nền tảng Database & phát triển Canonical Entity Registry
-Covers:
-1. Fresh migration <base> -> 0014 (head), 37 tables, 6 immutability triggers,
+1. Fresh migration <base> -> 0014 (head), 37 tables, 8 total triggers,
    uq_active_canonical_membership partial unique index, chk_canonical_no_self_redirect,
    and 0014 -> 0013 -> 0014 reversibility.
 2. Canonical ID stability (independent of mutable attributes) + Entity Link temporal history,
@@ -269,7 +268,7 @@ def _propose_and_approve(session, steward, approver, pair, decision_type=Proposa
 
 
 def test_w07_01_fresh_migration_0014_and_reversibility(tmp_path, sqlite_migrate):
-    """Verify <base> -> 0014 (head), 37 tables, 6 triggers, uq_active_canonical_membership & downgrade/upgrade."""
+    """Verify <base> -> 0014 (head), 37 tables, 8 triggers, constraints & downgrade/upgrade."""
     db_path = tmp_path / "w07_mig.db"
     sqlite_migrate(db_path, "head", foreign_keys=True)
     eng = _build_sqlite_engine(db_path)
@@ -295,7 +294,10 @@ def test_w07_01_fresh_migration_0014_and_reversibility(tmp_path, sqlite_migrate)
                 "trg_review_decisions_no_delete",
                 "trg_audit_events_no_update",
                 "trg_audit_events_no_delete",
+            "trg_prevent_membership_temporal_overlap_insert",
+            "trg_prevent_membership_temporal_overlap_update",
             }.issubset(triggers)
+        assert len(triggers) == 8
     finally:
         eng.dispose()
 
@@ -306,6 +308,11 @@ def test_w07_01_fresh_migration_0014_and_reversibility(tmp_path, sqlite_migrate)
         assert "uq_active_canonical_membership" not in {
             idx["name"] for idx in inspect(eng2).get_indexes("canonical_memberships")
         }
+        with eng2.connect() as conn:
+            assert not {
+                "trg_prevent_membership_temporal_overlap_insert",
+                "trg_prevent_membership_temporal_overlap_update",
+            } & {row[0] for row in conn.execute(text("SELECT name FROM sqlite_master WHERE type='trigger'"))}
     finally:
         eng2.dispose()
 
@@ -441,6 +448,240 @@ def test_w07_03_distinctness_and_conflicting_identifiers_block_activation(w07_db
     with pytest.raises(ValueError, match="same_entity_blocked"):
         CanonicalActivationService().activate_from_decision(session, adj_b.decision_id)
     assert session.query(CanonicalEntity).count() == 0
+
+    # Case C: Blocking evidence also prevents activation even when the pair-level flag is unset.
+    _, _, _, _, _, pair_c = _seed_account_pair_with_versions(session, suffix="03C")
+    _, adj_c = _propose_and_approve(session, steward, approver, pair_c)
+    blocking_evidence = session.query(CandidatePairEvidence).filter_by(candidate_pair_id=pair_c.id).first()
+    blocking_evidence.blocks_same_entity = True
+    session.commit()
+
+    with pytest.raises(ValueError, match="blocks_same_entity"):
+        CanonicalActivationService().activate_from_decision(session, adj_c.decision_id)
+    assert session.query(CanonicalEntity).count() == 0
+
+
+def test_w07_07_migration_0013_preserves_historical_memberships(tmp_path, sqlite_migrate):
+    """Verify 0013 -> 0014 -> 0013 -> 0014 preserves adjacent historical/current membership rows."""
+    db_path = tmp_path / "w07_mig_existing_data.db"
+    sqlite_migrate(db_path, "0013", foreign_keys=True)
+    eng = _build_sqlite_engine(db_path)
+    Session = sessionmaker(autocommit=False, autoflush=False, bind=eng)
+    session = Session()
+    try:
+        _, source_record, _, source_version, _, _ = _seed_account_pair_with_versions(session, suffix="07M")
+        canonical = CanonicalEntity(
+            canonical_code="CAN-ACC-W07-MIG",
+            entity_type="ACCOUNT",
+            status="ACTIVE",
+        )
+        session.add(canonical)
+        session.flush()
+        first = CanonicalMembership(
+            canonical_entity_id=canonical.id,
+            source_record_id=source_record.id,
+            source_record_version_id=source_version.id,
+            entity_type="ACCOUNT",
+            valid_from=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            valid_to=datetime(2026, 6, 1, tzinfo=timezone.utc),
+            status="USABLE",
+        )
+        current = CanonicalMembership(
+            canonical_entity_id=canonical.id,
+            source_record_id=source_record.id,
+            source_record_version_id=source_version.id,
+            entity_type="ACCOUNT",
+            valid_from=datetime(2026, 6, 1, tzinfo=timezone.utc),
+            valid_to=None,
+            status="USABLE",
+        )
+        session.add_all([first, current])
+        session.commit()
+        membership_ids = {str(first.id), str(current.id)}
+    finally:
+        session.close()
+        eng.dispose()
+
+    for target, downgrade in (("head", False), ("0013", True), ("head", False)):
+        sqlite_migrate(db_path, target, downgrade=downgrade, foreign_keys=True)
+        check_engine = _build_sqlite_engine(db_path)
+        try:
+            with check_engine.connect() as conn:
+                expected_revision = "0013" if downgrade else "0014"
+                assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == expected_revision
+                preserved_ids = {
+                    row[0] for row in conn.execute(text("SELECT id FROM canonical_memberships")).fetchall()
+                }
+                assert preserved_ids == membership_ids
+                assert conn.execute(
+                    text("SELECT COUNT(*) FROM canonical_memberships WHERE status = 'USABLE'")
+                ).scalar_one() == 2
+        finally:
+            check_engine.dispose()
+
+
+def test_w07_08_migration_refuses_existing_overlapping_memberships(tmp_path, sqlite_migrate):
+    """A conflicting legacy state stops migration without changing the DB or its business rows."""
+    db_path = tmp_path / "w07_mig_overlap.db"
+    sqlite_migrate(db_path, "0013", foreign_keys=True)
+    eng = _build_sqlite_engine(db_path)
+    Session = sessionmaker(autocommit=False, autoflush=False, bind=eng)
+    session = Session()
+    try:
+        _, source_record, _, source_version, _, _ = _seed_account_pair_with_versions(session, suffix="08M")
+        canonical_a = CanonicalEntity(canonical_code="CAN-ACC-W07-08A", entity_type="ACCOUNT", status="ACTIVE")
+        canonical_b = CanonicalEntity(canonical_code="CAN-ACC-W07-08B", entity_type="ACCOUNT", status="ACTIVE")
+        session.add_all([canonical_a, canonical_b])
+        session.flush()
+        session.add_all([
+            CanonicalMembership(
+                canonical_entity_id=canonical_a.id,
+                source_record_id=source_record.id,
+                source_record_version_id=source_version.id,
+                entity_type="ACCOUNT",
+                valid_from=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                valid_to=datetime(2026, 6, 1, tzinfo=timezone.utc),
+                status="USABLE",
+            ),
+            CanonicalMembership(
+                canonical_entity_id=canonical_b.id,
+                source_record_id=source_record.id,
+                source_record_version_id=source_version.id,
+                entity_type="ACCOUNT",
+                valid_from=datetime(2026, 5, 1, tzinfo=timezone.utc),
+                valid_to=datetime(2026, 8, 1, tzinfo=timezone.utc),
+                status="USABLE",
+            ),
+        ])
+        session.commit()
+    finally:
+        session.close()
+        eng.dispose()
+
+    with pytest.raises(RuntimeError, match="existing rows .* overlap"):
+        sqlite_migrate(db_path, "head", foreign_keys=True)
+
+    verify = _build_sqlite_engine(db_path)
+    try:
+        with verify.connect() as conn:
+            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0013"
+            assert conn.execute(text("SELECT COUNT(*) FROM canonical_memberships")).scalar_one() == 2
+            assert "uq_active_canonical_membership" not in {
+                idx["name"] for idx in inspect(verify).get_indexes("canonical_memberships")
+            }
+    finally:
+        verify.dispose()
+
+
+def test_w07_09_migration_refuses_existing_self_redirect(tmp_path, sqlite_migrate):
+    """The new self-redirect check fails before DDL and leaves existing rows untouched."""
+    db_path = tmp_path / "w07_mig_self_redirect.db"
+    sqlite_migrate(db_path, "0013", foreign_keys=True)
+    eng = _build_sqlite_engine(db_path)
+    Session = sessionmaker(autocommit=False, autoflush=False, bind=eng)
+    session = Session()
+    try:
+        entity_id = uuid.uuid4()
+        entity = CanonicalEntity(
+            id=entity_id,
+            canonical_code="CAN-ACC-W07-SELF",
+            entity_type="ACCOUNT",
+            status="ACTIVE",
+            redirect_to_canonical_id=entity_id,
+        )
+        session.add(entity)
+        session.commit()
+    finally:
+        session.close()
+        eng.dispose()
+
+    with pytest.raises(RuntimeError, match="cannot enforce chk_canonical_no_self_redirect"):
+        sqlite_migrate(db_path, "head", foreign_keys=True)
+
+    verify = _build_sqlite_engine(db_path)
+    try:
+        with verify.connect() as conn:
+            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0013"
+            assert conn.execute(
+                text("SELECT redirect_to_canonical_id = id FROM canonical_entities")
+            ).scalar_one() == 1
+            assert "chk_canonical_no_self_redirect" not in {
+                ck["name"] for ck in inspect(verify).get_check_constraints("canonical_entities")
+            }
+    finally:
+        verify.dispose()
+
+
+def test_w07_10_sqlite_enforces_half_open_membership_temporal_non_overlap(w07_db):
+    """SQLite rejects overlapping USABLE intervals while permitting adjacent half-open intervals."""
+    _, _, session = w07_db
+    _, source_record, _, source_version, _, _ = _seed_account_pair_with_versions(session, suffix="09")
+    canonical_a = CanonicalEntity(canonical_code="CAN-ACC-W07-09A", entity_type="ACCOUNT", status="ACTIVE")
+    canonical_b = CanonicalEntity(canonical_code="CAN-ACC-W07-09B", entity_type="ACCOUNT", status="ACTIVE")
+    canonical_c = CanonicalEntity(canonical_code="CAN-ACC-W07-09C", entity_type="ACCOUNT", status="ACTIVE")
+    session.add_all([canonical_a, canonical_b, canonical_c])
+    session.flush()
+
+    first = CanonicalMembership(
+        canonical_entity_id=canonical_a.id,
+        source_record_id=source_record.id,
+        source_record_version_id=source_version.id,
+        entity_type="ACCOUNT",
+        valid_from=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        valid_to=datetime(2026, 6, 1, tzinfo=timezone.utc),
+        status="USABLE",
+    )
+    session.add(first)
+    session.commit()
+
+    adjacent = CanonicalMembership(
+        canonical_entity_id=canonical_b.id,
+        source_record_id=source_record.id,
+        source_record_version_id=source_version.id,
+        entity_type="ACCOUNT",
+        valid_from=datetime(2026, 6, 1, tzinfo=timezone.utc),
+        valid_to=None,
+        status="USABLE",
+    )
+    session.add(adjacent)
+    session.commit()
+
+    held_overlap = CanonicalMembership(
+        canonical_entity_id=canonical_c.id,
+        source_record_id=source_record.id,
+        source_record_version_id=source_version.id,
+        entity_type="ACCOUNT",
+        valid_from=datetime(2026, 2, 1, tzinfo=timezone.utc),
+        valid_to=datetime(2026, 3, 1, tzinfo=timezone.utc),
+        status="HELD",
+    )
+    session.add(held_overlap)
+    session.commit()
+
+    # A status change into USABLE must be checked, including intervals that are not open-ended.
+    held_overlap.status = "USABLE"
+    with pytest.raises(IntegrityError, match="Overlapping USABLE canonical membership interval"):
+        session.flush()
+    session.rollback()
+
+    # Closed intervals can overlap too; this is the gap the open-ended partial index cannot cover.
+    session.add(CanonicalMembership(
+        canonical_entity_id=canonical_c.id,
+        source_record_id=source_record.id,
+        source_record_version_id=source_version.id,
+        entity_type="ACCOUNT",
+        valid_from=datetime(2026, 2, 1, tzinfo=timezone.utc),
+        valid_to=datetime(2026, 3, 1, tzinfo=timezone.utc),
+        status="USABLE",
+    ))
+    with pytest.raises(IntegrityError, match="Overlapping USABLE canonical membership interval"):
+        session.flush()
+    session.rollback()
+
+    memberships = session.query(CanonicalMembership).filter_by(source_record_id=source_record.id).all()
+    assert len(memberships) == 3
+    assert sum(m.status == "USABLE" for m in memberships) == 2
+    assert sum(m.status == "HELD" for m in memberships) == 1
 
 
 def test_w07_04_unauthorized_activation_and_stale_evidence_blocked(w07_db):

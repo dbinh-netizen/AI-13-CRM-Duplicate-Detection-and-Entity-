@@ -4,6 +4,7 @@ from sqlalchemy import (
     Column, String, Boolean, Text, JSON, ForeignKey, Index, text,
     CheckConstraint, UniqueConstraint, ForeignKeyConstraint
 )
+from sqlalchemy.dialects.postgresql import ExcludeConstraint
 from backend.models.base import Base, GUIDType, ISOUtcDateTime
 
 class CanonicalEntity(Base):
@@ -52,6 +53,13 @@ class CanonicalMembership(Base):
             sqlite_where=text("status = 'USABLE' AND valid_to IS NULL"),
             postgresql_where=text("status = 'USABLE' AND valid_to IS NULL"),
         ),
+        ExcludeConstraint(
+            ("source_record_id", "="),
+            (text("tstzrange(valid_from, COALESCE(valid_to, 'infinity'::timestamptz), '[)')"), "&&"),
+            where=text("status = 'USABLE'"),
+            using="gist",
+            name="excl_canonical_membership_no_overlap",
+        ).ddl_if(dialect="postgresql"),
     )
 
     id = Column(GUIDType, primary_key=True, default=uuid.uuid4)

@@ -1,9 +1,9 @@
 # W07 ENTITY REGISTRY ERD & SCHEMA MAPPING
 ## SongNhat CRM Duplicate Detection & Entity Resolution System
 
-**Milestone:** `[W07][DB]` Canonical Entity Registry & Temporal Entity Link  
-**Phiên bản Schema chính thức:** Alembic Revision **`0014 (head)`**  
-**Ngày cập nhật:** 10/12/2026  
+**Milestone:** `[W07][DB]` Canonical Entity Registry & Temporal Entity Link
+**Phiên bản Schema chính thức:** Alembic Revision **`0014 (head)`**
+**Ngày cập nhật:** 10/12/2026
 
 ---
 
@@ -13,6 +13,7 @@ Toàn bộ Canonical Entity Registry sử dụng cấu trúc **5 bảng nghiệp
 - **Canonical ID bất biến & ổn định:** Sử dụng khóa chính `UUID` (`canonical_entities.id`) và mã định danh đục (`canonical_code` dạng `CAN-ACC-XXXXXXXX` / `CAN-CON-XXXXXXXX`), **không phụ thuộc vào bất kỳ thuộc tính có thể thay đổi nào** (`legal_name`, `phone`, `email`, `address`).
 - **Tách pool tuyệt đối (`ACCOUNT` vs `CONTACT`):** Khóa ngoại ghép (`Composite FK`) trên `(id, entity_type)` giữa `canonical_entities`, `source_records`, và `canonical_memberships`.
 - **Single-Active Entity Link ở tầng DB (`0014`):** Partial Unique Index `uq_active_canonical_membership` trên `canonical_memberships(source_record_id)` với điều kiện `WHERE status = 'USABLE' AND valid_to IS NULL` bảo đảm mỗi `source_record` tại một thời điểm chỉ có tối đa 1 liên kết Canonical hiệu lực.
+- **Temporal membership integrity (`0014`):** `USABLE` intervals for a source record may not overlap; adjacent half-open intervals are allowed. PostgreSQL uses `excl_canonical_membership_no_overlap`; SQLite uses insert/update triggers.
 - **Lịch sử thời gian (SCD Type 2) & Truy vết quyết định:** Mọi liên kết lưu đầy đủ `source_record_id`, `source_record_version_id`, `review_decision_id`, `valid_from`, `valid_to`, `status` (`USABLE` | `HELD` | `SUPERSEDED` | `RETRACTED`).
 
 ---

@@ -1,22 +1,23 @@
 # W07 DATABASE INTEGRATION NOTES
 ## SongNhat CRM – Canonical Entity Registry & Baseline Verification
 
-**Phiên bản Schema chính thức:** Alembic Revision **`0014 (head)`**  
-**Nhánh phát triển:** `feat/w07-db-canonical-entity-registry`  
-**Ngày cập nhật:** 10/12/2026  
+**Phiên bản Schema chính thức:** Alembic Revision **`0014 (head)`**
+**Nhánh phát triển:** `feat/w07-db-canonical-entity-registry`
+**Ngày cập nhật:** 10/12/2026
 
 ---
 
 ## 1. Thống nhất phiên bản Migration & Môi trường (`BLK-PM-02`)
 
-Chuỗi migration chuẩn từ đầu đến hiện tại gồm **14 revisions** (`<base>` $\rightarrow$ `0014 (head)`), giữ nguyên **37 bảng** (33 bảng nghiệp vụ + 3 bảng `legacy_*` + `alembic_version`) và **6 SQL Immutability Triggers**:
+Chuỗi migration chuẩn từ đầu đến hiện tại gồm **14 revisions** (`<base>` $\rightarrow$ `0014 (head)`), giữ nguyên **37 bảng** (33 bảng nghiệp vụ + 3 bảng `legacy_*` + `alembic_version`), **6 SQL Immutability Triggers**, và **2 temporal membership triggers** trên SQLite:
 - `0001` $\rightarrow$ `0010`: Kiến trúc 33 bảng nền tảng, dữ liệu seed RBAC/Policy, Contract alignment & 5 SQL triggers.
 - `0011`: Mở rộng provenance trên `candidate_pair_evidence`.
 - `0012`: Hoàn thiện các cột/trạng thái RFP & Walkthrough W06 (`DEFERRED`, `HELD`/`SUPERSEDED`, `source_record_version_id`, `competing_values`, `export_jobs` supersession).
 - `0013`: Trigger bất biến `trg_source_record_versions_immutable_raw` bảo vệ `source_record_versions.raw_payload`.
-- **`0014` (Mới ở W07 – Có thể downgrade sạch về `0013`):**
+- **`0014` (Mới ở W07 – Constraints downgrade to `0013`; shared `btree_gist` extension is retained):**
   1. Bổ sung Partial Unique Index **`uq_active_canonical_membership`** trên `canonical_memberships(source_record_id)` `WHERE status = 'USABLE' AND valid_to IS NULL` (hỗ trợ cả SQLite 3.8+ và PostgreSQL 15+).
   2. Bổ sung Check Constraint **`chk_canonical_no_self_redirect`** trên `canonical_entities` (`redirect_to_canonical_id IS NULL OR redirect_to_canonical_id <> id`).
+  3. Enforces non-overlapping half-open `USABLE` intervals through two SQLite triggers or PostgreSQL exclusion constraint `excl_canonical_membership_no_overlap`; preflight refuses existing self-redirects or overlapping intervals without repairing rows. PostgreSQL verification after the Part 1 remediation remains a Part 2 gate.
 
 **Lệnh đồng bộ DB cho DevOps / Backend / AI / QA:**
 ```bash

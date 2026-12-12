@@ -1,9 +1,9 @@
 # W07 DATABASE & API SNAPSHOT RECONCILIATION REPORT
 ## SongNhat CRM Duplicate Detection & Entity Resolution System
 
-**Milestone:** `[W07][DB]` Đối soát Database/API trên cùng Snapshot & Conservation of Records  
-**Phiên bản Schema:** Alembic Revision **`0014 (head)`**  
-**Ngày đối soát:** 10/12/2026  
+**Milestone:** `[W07][DB]` Đối soát Database/API trên cùng Snapshot & Conservation of Records
+**Phiên bản Schema:** Alembic Revision **`0014 (head)`**
+**Ngày đối soát:** 10/12/2026
 
 ---
 
