@@ -189,3 +189,24 @@ Danh sách việc **thay đổi mỗi tuần** nên nằm trên Jira, không ghi
 - `data/sample_csv/ground_truth_pairs.csv` ghi đáp án các cặp đã gán nhãn để đo precision và recall. Cột: `pair_id,record_a,record_b,label,note`.
 - `label` nhận một trong bốn giá trị: `duplicate` (cùng thực thể), `related` (liên quan nhưng khác nhau), `distinct` (khác nhau), `insufficient` (chưa đủ bằng chứng).
 - Phân quyền và quy tắc không tự duyệt: `backend/security.py`.
+
+## W06 Integration Quick Start
+
+1. Copy `.env.example` to `.env`.
+2. Start PostgreSQL 15 with `docker compose up -d postgres`.
+3. For the host-run API, set `DATABASE_URL` in `.env` to:
+   ```ini
+   DATABASE_URL=postgresql+psycopg2://crm_user:crm_password_change_me@localhost:5432/songnhat_crm_db
+   ```
+   Keep its password aligned with `POSTGRES_PASSWORD`.
+4. Install dependencies with `pip install -r requirements.txt`.
+5. Apply migrations and seed synthetic source data:
+   ```bash
+   python -m alembic upgrade head
+   python -m scripts.seed_synthetic_data
+   ```
+6. Start the API and run the regression suite:
+   ```bash
+   uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+   pytest -v
+   ```
