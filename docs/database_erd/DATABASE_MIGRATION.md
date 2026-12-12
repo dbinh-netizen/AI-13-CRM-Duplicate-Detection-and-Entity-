@@ -89,7 +89,7 @@ In data migration script `0008_migrate_legacy_data.py`:
    - `CRM_A`: `source_code = 'CRM_A'`, `source_name = 'Legacy CRM System A (Enterprise Accounts)'`, `entity_type = 'ACCOUNT'`.
    - `CRM_B`: `source_code = 'CRM_B'`, `source_name = 'Legacy CRM System B (Regional Branches)'`, `entity_type = 'ACCOUNT'`.
    - `CRM_C`: `source_code = 'CRM_C'`, `source_name = 'Legacy CRM System C (Contact Directory)'`, `entity_type = 'CONTACT'`.
-   - All source systems enforce `UNIQUE (id, entity_type)` and all timestamps adhere strictly to `YYYY-MM-DDTHH:MM:SS.ffffffZ`.
+   - All source systems enforce `UNIQUE (id, entity_type)`. Application timestamps are normalized to UTC; SQLite storage uses SQLAlchemy's fixed-width `YYYY-MM-DD HH:MM:SS.ffffff` representation.
 
 2. **Source-Specific Import Batches & Lineage Correlation Manifest**:
    - The target schema enforces composite foreign key `(source_system_id, entity_type)` and batch-source parity. Historical records cannot be collapsed into an ambiguous single batch without violating pool integrity or losing source identity.
@@ -701,9 +701,9 @@ Alembic revisions are strictly classified by their rollback capability:
 |---|---|---|---|
 | **UUID Primary Keys** | Native `UUID` (`gen_random_uuid()`) | `CHAR(36)` string format | `TypeDecorator` (`GUIDType`) storing UUID objects as native UUID or hex string. |
 | **Payload Storage** | Native `JSONB` with indexing support | Native `JSON` (stored as text with syntax validation) | `sqlalchemy.types.JSON` (automatically selects JSONB on Postgres). |
-| **Timezone Timestamps** | `TIMESTAMP WITH TIME ZONE` | ISO-8601 UTC string (`TEXT`) | `DateTime(timezone=True)` with explicit UTC conversion on ingestion. |
+| **Timezone Timestamps** | `TIMESTAMP WITH TIME ZONE` | SQLAlchemy `DATETIME` affinity, stored as fixed-width UTC text (`YYYY-MM-DD HH:MM:SS.ffffff`) | `DateTime(timezone=True)` plus `ISOUtcDateTime` UTC conversion on ingestion. |
 | **Foreign Keys** | Always enforced by server engine | Disabled by default; requires PRAGMA | Event listener on connect: `PRAGMA foreign_keys = ON;`. |
-| **Temporal Non-Overlap**| `EXCLUDE USING GIST` on `tstzrange` | Triggers (`trg_prevent_membership_temporal_overlap`) | Native DDL on Postgres; SQLite migration script installs triggers. |
+| **Temporal Non-Overlap**| `EXCLUDE USING GIST` on `tstzrange` | Insert/update triggers (`trg_prevent_membership_temporal_overlap_insert` / `_update`) | Native DDL on Postgres; SQLite migration script installs triggers. |
 | **Partial Unique Indexes**| `CREATE UNIQUE INDEX ... WHERE ...` | Supported in SQLite 3.8+ (`WHERE ...`) | Handled natively by SQLAlchemy `Index(..., postgresql_where=..., sqlite_where=...)`. |
 | **Table Alters (DDL)** | Fully transactional `ALTER TABLE` | Limited ALTER TABLE support | Alembic `with op.batch_alter_table(...) as batch_op:`. |
 | **Hierarchical Lock** | `pg_advisory_xact_lock` | Database-level write lock | Advisory lock function called in Postgres service layer; SQLite serializes naturally. |
@@ -725,14 +725,16 @@ backend/alembic/versions/
 ├── 0009_seed_initial_governance_data.py    (Seeds 3 roles, permissions, default VN normalization policy)
 ├── 0010_w05_contract_alignment_and_immutability.py (Contract v0.2 & RFP alignment + SQL immutability triggers)
 ├── 0011_expand_evidence_provenance.py      (PR #13: Candidate Evidence provenance TEXT)
-└── 0012_rfp_walkthrough_completeness.py    (W06 Review Persistence)
+├── 0012_rfp_walkthrough_completeness.py    (W06 Review Persistence)
+├── 0013_source_version_immutability.py     (W06: trg_source_record_versions_immutable_raw trigger)
+└── 0014_canonical_entity_registry_integrity.py (W07: active-link index, self-redirect check & membership temporal exclusion)
 ```
 
 ---
 
-## 6. W05 Evidence Provenance and W06 Review Persistence
+## 6. W05 Evidence Provenance, W06 Review Persistence & W07 Canonical Entity Registry
 
-- **Head Revision:** `0012` (`0009 → 0010 → 0011 → 0012`). Table count stays at **33 core business tables + 3 legacy staging tables + `alembic_version` (37 total)**.
+- **Head Revision:** `0014 (head)` (`0009 → 0010 → 0011 → 0012 → 0013 → 0014`). Table count stays at **33 core business tables + 3 legacy staging tables + `alembic_version` (37 total)**.
 - **Changes introduced in `0010`:**
   1. `source_records`: Added `entity_level`, `access_label`, `eligibility_status` + `chk_source_rec_eligibility`.
   2. `source_identifiers`: Added `verification_status`, `valid_from`, `valid_to` + `chk_ident_temporal_validity`.
@@ -756,3 +758,9 @@ SQLite batch rebuilds keep existing data and trigger definitions. If foreign key
 Downgrade to `0011` requires an online connection. The guard rejects W06-only statuses and any populated W06 metadata before removing schema objects. `unresolved_count=0` is the only non-null reproducible default among the new fields.
 
 The former feature-only migration also used revision ID `0011`. A database with that history needs a separate transition plan based on its actual schema and backup. The `0012` upgrade expects PR #13's `TEXT` provenance and the absence of W06 columns. The revision number alone cannot identify the correct starting schema.
+
+- **Source Version Immutability `0013`:** Adds `trg_source_record_versions_immutable_raw` (`BEFORE UPDATE OF raw_payload ON source_record_versions`) on SQLite & PostgreSQL. Safely reversible.
+- **Canonical Entity Registry Integrity `0014` (W07 – Safely Reversible):**
+  1. Adds partial unique index `uq_active_canonical_membership` on `canonical_memberships(source_record_id)` `WHERE status = 'USABLE' AND valid_to IS NULL` (SQLite 3.8+ & PostgreSQL 15+).
+  2. Adds check constraint `chk_canonical_no_self_redirect` on `canonical_entities` (`redirect_to_canonical_id IS NULL OR redirect_to_canonical_id <> id`), safely suspending/restoring `PRAGMA foreign_keys` during SQLite batch rebuild.
+  3. Enforces non-overlapping half-open `USABLE` membership intervals using SQLite insert/update triggers and PostgreSQL `excl_canonical_membership_no_overlap` (`btree_gist`). Existing self-redirects or overlapping intervals stop the migration without being modified. The extension is retained on downgrade because it may be shared by other schema objects.
