@@ -1,3 +1,4 @@
+import logging
 import sqlite3
 import unittest
 import sqlalchemy as sa
@@ -47,6 +48,10 @@ class TestIntakeIntegration(unittest.TestCase):
         )
 
         adapter = StorageAdapter(db=self.db)
+        storage_logger = logging.getLogger("backend.services.storage_adapter")
+        storage_logger.disabled = False
+        storage_logger.propagate = True
+
         with self.assertLogs("backend.services.storage_adapter", level="WARNING") as log_cm:
             handoff = adapter.save_pipeline_result(pipeline_res)
 

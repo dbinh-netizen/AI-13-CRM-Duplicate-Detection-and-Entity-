@@ -1,0 +1,174 @@
+{
+  "schema_version": "w06-source-evidence-1.0",
+  "candidate_pair_evidences": [
+    {
+      "candidate_pair_id": "PAIR-W06-EV-001",
+      "scenario": "ADDRESS_CHANGE_VERSIONING",
+      "entity_pool": "ACCOUNT",
+      "left_record": {
+        "source_system": "CRM_A",
+        "source_key": "ACC-EV-01",
+        "batch_id": "BATCH_W06_EV_V2",
+        "source_row_anchor": "accounts_evidence_v2.csv:line_2",
+        "record_version": 2,
+        "temporal_status": "CURRENT",
+        "is_current": true,
+        "effective_from": "2026-11-15T00:00:00Z",
+        "effective_to": null,
+        "raw_values": {
+          "legal_name": "Logistics Phuong Nam",
+          "tax_code": "0315001122",
+          "phone": "02838112233",
+          "email": "info@pn.vn",
+          "address": "88 Vo Van Kiet, Q1, HCM"
+        },
+        "normalized_values": {
+          "norm_name_exact": "logistics phuong nam",
+          "norm_tax_code": "0315001122",
+          "norm_phone": "02838112233",
+          "norm_email": "info@pn.vn",
+          "norm_address_no_accent": "88 vo van kiet q1 hcm"
+        }
+      },
+      "historical_versions": [
+        {
+          "record_version": 1,
+          "temporal_status": "HISTORICAL",
+          "is_current": false,
+          "batch_id": "BATCH_W06_EV_V1",
+          "source_row_anchor": "accounts_evidence_v1.csv:line_2",
+          "effective_from": "2025-01-10T00:00:00Z",
+          "effective_to": "2026-11-15T00:00:00Z",
+          "raw_values": {
+            "address": "15 Nguyen Van Linh, Q7, HCM"
+          },
+          "normalized_values": {
+            "norm_address_no_accent": "15 nguyen van linh q7 hcm"
+          }
+        }
+      ],
+      "right_record": {
+        "source_system": "CRM_B",
+        "source_key": "ACC-EV-UNKNOWN",
+        "batch_id": "BATCH_W06_EV_V1",
+        "source_row_anchor": "accounts_evidence_v1.csv:line_4",
+        "record_version": 1,
+        "temporal_status": "UNKNOWN_TIMESTAMP",
+        "is_current": true,
+        "effective_from": null,
+        "effective_to": null,
+        "raw_values": {
+          "legal_name": "Thuong mai Dong A",
+          "tax_code": "0309112233",
+          "phone": "0903112233",
+          "email": "info@da.vn",
+          "address": "220 Dien Bien Phu, HCM"
+        },
+        "normalized_values": {
+          "norm_name_exact": "thuong mai dong a",
+          "norm_tax_code": "0309112233",
+          "norm_phone": "0903112233",
+          "norm_email": "info@da.vn",
+          "norm_address_no_accent": "220 dien bien phu hcm"
+        }
+      }
+    },
+    {
+      "candidate_pair_id": "PAIR-W06-EV-002",
+      "scenario": "CONTACT_CHANGE_VERSIONING",
+      "entity_pool": "ACCOUNT",
+      "left_record": {
+        "source_system": "CRM_A",
+        "source_key": "ACC-EV-02",
+        "batch_id": "BATCH_W06_EV_V2",
+        "source_row_anchor": "accounts_evidence_v2.csv:line_3",
+        "record_version": 2,
+        "temporal_status": "CURRENT",
+        "is_current": true,
+        "effective_from": "2026-11-20T00:00:00Z",
+        "effective_to": null,
+        "raw_values": {
+          "legal_name": "Cong nghe VietCloud",
+          "tax_code": "0108009988",
+          "phone": "02439990000",
+          "email": "cs@vc.vn",
+          "address": "Tang 8 CMC, Cau Giay, Ha Noi"
+        },
+        "normalized_values": {
+          "norm_name_exact": "cong nghe vietcloud",
+          "norm_tax_code": "0108009988",
+          "norm_phone": "02439990000",
+          "norm_email": "cs@vc.vn"
+        }
+      },
+      "historical_versions": [
+        {
+          "record_version": 1,
+          "temporal_status": "HISTORICAL",
+          "is_current": false,
+          "batch_id": "BATCH_W06_EV_V1",
+          "source_row_anchor": "accounts_evidence_v1.csv:line_3",
+          "effective_from": "2024-05-01T00:00:00Z",
+          "effective_to": "2026-11-20T00:00:00Z",
+          "raw_values": {
+            "phone": "02437778899",
+            "email": "old@vc.vn"
+          },
+          "normalized_values": {
+            "norm_phone": "02437778899",
+            "norm_email": "old@vc.vn"
+          }
+        }
+      ]
+    },
+    {
+      "candidate_pair_id": "PAIR-W06-EV-003",
+      "scenario": "SHARED_CONTACT",
+      "entity_pool": "CONTACT",
+      "left_record": {
+        "source_system": "WEB_LEAD",
+        "source_key": "PER-EV-01",
+        "batch_id": "BATCH_W06_EV_CON",
+        "source_row_anchor": "contacts_shared_evidence.csv:line_2",
+        "record_version": 1,
+        "temporal_status": "CURRENT",
+        "is_current": true,
+        "effective_from": "2024-01-01T00:00:00Z",
+        "effective_to": null,
+        "raw_values": {
+          "full_name": "Tran Quoc Tuan",
+          "phone": "0909555666",
+          "email": "tuan@vc.vn",
+          "company_name": "Cong nghe VietCloud"
+        },
+        "normalized_values": {
+          "norm_name_exact": "tran quoc tuan",
+          "norm_phone": "0909555666",
+          "norm_email": "tuan@vc.vn"
+        }
+      },
+      "right_record": {
+        "source_system": "ZALO_LEAD",
+        "source_key": "PER-EV-02",
+        "batch_id": "BATCH_W06_EV_CON",
+        "source_row_anchor": "contacts_shared_evidence.csv:line_3",
+        "record_version": 1,
+        "temporal_status": "CURRENT",
+        "is_current": true,
+        "effective_from": "2025-06-01T00:00:00Z",
+        "effective_to": null,
+        "raw_values": {
+          "full_name": "Tran Quoc Tuan",
+          "phone": "+84909555666",
+          "email": "tuan@vc.vn",
+          "company_name": "VietCloud South Branch"
+        },
+        "normalized_values": {
+          "norm_name_exact": "tran quoc tuan",
+          "norm_phone": "0909555666",
+          "norm_email": "tuan@vc.vn"
+        }
+      }
+    }
+  ]
+}

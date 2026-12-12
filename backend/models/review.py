@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 from sqlalchemy import (
-    Column, String, Boolean, Text, Float, ForeignKey,
+    Column, String, Boolean, Text, Float, JSON, ForeignKey,
     CheckConstraint, UniqueConstraint, Index
 )
 from backend.models.base import Base, GUIDType, ISOUtcDateTime
@@ -54,7 +54,7 @@ class ReviewTask(Base):
             "(candidate_pair_id IS NULL AND candidate_cluster_id IS NOT NULL)",
             name="chk_task_target_exclusivity"
         ),
-        CheckConstraint("status IN ('OPEN', 'IN_PROGRESS', 'RESOLVED', 'ESCALATED', 'CANCELLED')", name="chk_task_status"),
+        CheckConstraint("status IN ('OPEN', 'IN_PROGRESS', 'RESOLVED', 'DEFERRED', 'ESCALATED', 'CANCELLED')", name="chk_task_status"),
     )
 
     id = Column(GUIDType, primary_key=True, default=uuid.uuid4)
@@ -72,20 +72,25 @@ class ReviewDecision(Base):
     __tablename__ = "review_decisions"
     __table_args__ = (
         UniqueConstraint("review_task_id", name="uq_review_task_decision"),
-        CheckConstraint("proposed_by <> approved_by", name="chk_no_self_approval"),
-        CheckConstraint("status IN ('PENDING', 'APPROVED', 'REJECTED', 'SUPERSEDED')", name="chk_decision_status"),
+        CheckConstraint("approved_by IS NULL OR proposed_by <> approved_by", name="chk_no_self_approval"),
+        CheckConstraint("status IN ('PENDING', 'PROPOSED', 'APPROVED', 'REJECTED', 'DEFERRED', 'SUPERSEDED')", name="chk_decision_status"),
+        CheckConstraint("status <> 'APPROVED' OR (approved_by IS NOT NULL AND approved_at IS NOT NULL)", name="chk_approved_requires_approver"),
     )
 
     id = Column(GUIDType, primary_key=True, default=uuid.uuid4)
     review_task_id = Column(GUIDType, ForeignKey("review_tasks.id", ondelete="RESTRICT"), nullable=False, index=True)
+    subject = Column(String(50), nullable=False, default="entity_identity")
     decision_type = Column(String(50), nullable=False)
     proposed_by = Column(GUIDType, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
-    approved_by = Column(GUIDType, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    approved_by = Column(GUIDType, ForeignKey("users.id", ondelete="RESTRICT"), nullable=True, index=True)
     proposed_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
-    approved_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
-    status = Column(String(50), nullable=False, default="APPROVED")
+    approved_at = Column(ISOUtcDateTime, nullable=True)
+    status = Column(String(50), nullable=False, default="PROPOSED")
+    is_active = Column(Boolean, nullable=False, default=False)
+    is_latest = Column(Boolean, nullable=False, default=True)
     decision_rationale = Column(Text, nullable=False)
     adjudication_notes = Column(Text, nullable=True)
+    evidence_snapshot = Column(JSON, nullable=True)
     created_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
 
 class PairDecisionConstraint(Base):

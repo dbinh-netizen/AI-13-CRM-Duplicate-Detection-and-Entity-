@@ -19,7 +19,8 @@
 ```bash
 cp .env.example .env
 ```
-*(Nếu chạy FastAPI trực tiếp trên máy host thay vì trong container, sửa `POSTGRES_HOST=localhost` và `DATABASE_URL=postgresql://crm_user:crm_password_change_me@localhost:5432/songnhat_crm_db` trong file `.env`).*
+*(Nếu chạy FastAPI trực tiếp trên máy host thay vì trong container, sửa `POSTGRES_HOST=localhost` và `DATABASE_URL=postgresql+psycopg2://crm_user:crm_password_change_me@localhost:5432/songnhat_crm_db` trong file `.env`).*
+
 
 ### Bước 2: Khởi động PostgreSQL
 ```bash
@@ -33,9 +34,9 @@ Kiểm tra container `songnhat_crm_postgres` đạt trạng thái `Up (healthy)`
 python -m venv .venv
 source .venv/bin/activate   # Trên Windows PowerShell: .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+python -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 ```
-*(Lưu ý: Kiểm tra đúng module entrypoint của FastAPI trong repo như `app.main:app` hoặc `src.main:app`).*
+*(Lưu ý: Chạy lệnh tại thư mục gốc của repository, nơi chứa file main.py. Đảm bảo môi trường Python ảo đã được kích hoạt.)*
 
 ## 4. Hướng dẫn QA chạy lại kiểm thử
 1. Đảm bảo PostgreSQL đang chạy (`docker compose ps` -> `healthy`).
@@ -55,11 +56,16 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 - **Backend báo lỗi không kết nối được Database (`Connection refused`):**
   - Nguyên nhân: Container Postgres chưa khởi tạo xong hoặc sai `POSTGRES_HOST` (`localhost` vs `postgres`).
   - Khắc phục: Kiểm tra `docker exec -it songnhat_crm_postgres pg_isready -U crm_user -d songnhat_crm_db` trả về `accepting connections` và đối chiếu lại `DATABASE_URL` trong `.env`.
+
 - **Lỗi dữ liệu cũ / schema lệch giữa các lần test:**
-  - Khắc phục: Khôi phục môi trường sạch bằng lệnh:
+  - **Cảnh báo:** Lệnh `docker compose down -v` sẽ xóa Docker Volume chứa dữ liệu PostgreSQL. Chỉ sử dụng trên môi trường kiểm thử riêng biệt khi đã xác nhận không có dữ liệu cần giữ lại. Không sử dụng trên Database chính.
+  - Khắc phục: Khôi phục môi trường kiểm thử sạch bằng lệnh:
     ```bash
     docker compose down -v
     docker compose up -d
     ```
+  **Cảnh báo:** Lệnh này xóa Docker Volume chứa dữ liệu PostgreSQL.
+- hỉ sử dụng trên môi trường kiểm thử riêng biệt khi đã xác nhận
+- không có dữ liệu cần giữ lại. Không sử dụng trên Database chính.
 - **Lỗi thiếu biến môi trường hoặc sai kiểu dữ liệu:**
   - Khắc phục: Đối chiếu lại từng khóa giữa `.env` và `.env.example`, đảm bảo không để trống `SECRET_KEY` và `DATABASE_URL`.

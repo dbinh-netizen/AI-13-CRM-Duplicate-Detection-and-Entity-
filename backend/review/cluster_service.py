@@ -127,6 +127,88 @@ class DisjointSetUnion:
 class ClusterService:
     """Service orchestrating candidate clustering, graph validation, and membership lifecycle."""
 
+    @staticmethod
+    def _component_safety_reasons(
+        session: Session,
+        matching_run_id: UUID,
+        entity_pool: str,
+        member_ids: List[str],
+        min_score_threshold: float,
+    ) -> List[str]:
+        """Require direct, conflict-free evidence for every pair before proposing a cluster."""
+        member_uuids = [UUID(member_id) for member_id in member_ids]
+        pairs = session.execute(
+            select(CandidatePair).where(
+                and_(
+                    CandidatePair.matching_run_id == matching_run_id,
+                    CandidatePair.left_source_record_id.in_(member_uuids),
+                    CandidatePair.right_source_record_id.in_(member_uuids),
+                )
+            )
+        ).scalars().all()
+        pairs_by_key = {
+            tuple(sorted((str(pair.left_source_record_id), str(pair.right_source_record_id)))): pair
+            for pair in pairs
+        }
+
+        pair_keys = [
+            tuple(sorted((member_ids[i], member_ids[j])))
+            for i in range(len(member_ids))
+            for j in range(i + 1, len(member_ids))
+        ]
+        reasons: List[str] = []
+        for pair_key in pair_keys:
+            pair = pairs_by_key.get(pair_key)
+            if pair is None:
+                reasons.append(f"Missing direct candidate evidence for {pair_key[0]} / {pair_key[1]}.")
+            elif pair.total_score is None or pair.total_score < min_score_threshold:
+                reasons.append(f"Direct pair {pair_key[0]} / {pair_key[1]} is below the review threshold.")
+
+        pair_ids = [pairs_by_key[key].id for key in pair_keys if key in pairs_by_key]
+        evidence_by_pair: Dict[UUID, List[CandidatePairEvidence]] = {}
+        if pair_ids:
+            evidence_rows = session.execute(
+                select(CandidatePairEvidence).where(
+                    CandidatePairEvidence.candidate_pair_id.in_(pair_ids)
+                )
+            ).scalars().all()
+            for item in evidence_rows:
+                evidence_by_pair.setdefault(item.candidate_pair_id, []).append(item)
+
+        identity_fields = (
+            {"tax_id", "company_name"}
+            if entity_pool == "ACCOUNT"
+            else {"contact_name"}
+        )
+        for pair_key in pair_keys:
+            pair = pairs_by_key.get(pair_key)
+            if pair is None:
+                continue
+            evidence = evidence_by_pair.get(pair.id, [])
+            if pair.same_entity_blocked or any(item.blocks_same_entity for item in evidence):
+                reasons.append(f"Unresolved identity conflict for {pair_key[0]} / {pair_key[1]}.")
+            if not any(
+                item.evidence_direction == "POSITIVE"
+                and item.field_name in identity_fields
+                for item in evidence
+            ):
+                reasons.append(
+                    f"Pair {pair_key[0]} / {pair_key[1]} lacks direct name or authoritative identifier support."
+                )
+
+        constraints = session.execute(
+            select(PairDecisionConstraint).where(
+                and_(
+                    PairDecisionConstraint.is_active == True,
+                    PairDecisionConstraint.source_record_a_id.in_(member_uuids),
+                    PairDecisionConstraint.source_record_b_id.in_(member_uuids),
+                )
+            )
+        ).scalars().all()
+        if constraints:
+            reasons.append("An active distinctness constraint exists between cluster members.")
+        return reasons
+
     def create_clusters_from_pairs(
         self,
         session: Session,
@@ -201,6 +283,21 @@ class ClusterService:
         for root, member_ids in components.items():
             # A cluster must contain at least 2 records
             if len(member_ids) < 2:
+                continue
+
+            safety_reasons = self._component_safety_reasons(
+                session,
+                run_uuid,
+                pool,
+                member_ids,
+                min_score_threshold,
+            )
+            if safety_reasons:
+                logger.warning(
+                    "Skipping unsafe candidate cluster %s: %s",
+                    root,
+                    "; ".join(safety_reasons),
+                )
                 continue
 
             # Check if any member already belongs to an active cluster

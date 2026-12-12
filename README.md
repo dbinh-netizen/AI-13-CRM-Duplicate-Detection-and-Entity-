@@ -192,28 +192,21 @@ Danh sách việc **thay đổi mỗi tuần** nên nằm trên Jira, không ghi
 
 ## W06 Integration Quick Start
 
-1. **Khởi tạo biến môi trường:**
-   ```bash
-   cp .env.example .env
+1. Copy `.env.example` to `.env`.
+2. Start PostgreSQL 15 with `docker compose up -d postgres`.
+3. For the host-run API, set `DATABASE_URL` in `.env` to:
+   ```ini
+   DATABASE_URL=postgresql+psycopg2://crm_user:crm_password_change_me@localhost:5432/songnhat_crm_db
    ```
-2. **Khởi động PostgreSQL 15 bằng Docker:**
-   ```bash
-   docker compose up -d postgres
-   ```
-3. **Cài đặt dependencies (Python 3.11+):**
-   ```bash
-   pip install -r requirements.txt
-   ```
-4. **Chạy Migration & Seed dữ liệu QA:**
+   Keep its password aligned with `POSTGRES_PASSWORD`.
+4. Install dependencies with `pip install -r requirements.txt`.
+5. Apply migrations and seed synthetic source data:
    ```bash
    python -m alembic upgrade head
    python -m scripts.seed_synthetic_data
    ```
-5. **Khởi động Backend API:**
+6. Start the API and run the regression suite:
    ```bash
    uvicorn main:app --host 0.0.0.0 --port 8000 --reload
-   ```
-6. **Chạy kiểm thử (bao gồm Access Control W06):**
-   ```bash
    pytest -v
    ```

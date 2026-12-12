@@ -35,9 +35,9 @@ from sqlalchemy import select, and_, or_, desc
 from sqlalchemy.orm import Session
 
 from backend.matching.blocking_engine import BlockingCandidatePair, EntityPool
-from backend.matching.evidence_builder import EvidencePackage, EvidenceItemRecord
+from backend.matching.evidence_builder import EvidencePackage
 from backend.models.governance import AuditEvent
-from backend.models.intake import MatchingRun
+from backend.models.intake import MatchingRun, SourceRecordVersion
 from backend.models.matching import CandidatePair, CandidateBlockingPath, CandidatePairEvidence
 
 logger = logging.getLogger(__name__)
@@ -407,11 +407,18 @@ class MatchingRunService:
                     CandidatePair.id,
                     CandidatePair.left_source_record_id,
                     CandidatePair.right_source_record_id,
+                    CandidatePair.left_source_record_version_id,
+                    CandidatePair.right_source_record_version_id,
                 ).where(CandidatePair.matching_run_id == run_uuid)
             ).all()
 
             pair_id_map: Dict[Tuple[str, str], UUID] = {
                 (str(p.left_source_record_id), str(p.right_source_record_id)): p.id
+                for p in existing_pairs
+            }
+            persisted_snapshots = {
+                (str(p.left_source_record_id), str(p.right_source_record_id)):
+                (p.left_source_record_version_id, p.right_source_record_version_id)
                 for p in existing_pairs
             }
             if existing_pairs:
@@ -449,30 +456,81 @@ class MatchingRunService:
                     for eq in ev_q:
                         existing_evidence_set.add((eq.candidate_pair_id, eq.rule_name, eq.field_name))
 
-            # 5. Prepare CandidatePair mappings
+            # Validate only the versions that were actually scored. Intake may
+            # have advanced a record without changing the historical evidence.
+            ordered_packages = [package.canonical_order() for package in evidence_packages]
+            snapshots = {}
+            version_ids = set()
+            for package in ordered_packages:
+                key = (package.left_source_record_id, package.right_source_record_id)
+                snapshot = (package.left_source_record_version_id, package.right_source_record_version_id)
+                if key in snapshots and snapshots[key] != snapshot:
+                    raise ValueError("Evidence packages disagree on the scored snapshot")
+                snapshots[key] = snapshot
+                version_ids.update(version for version in snapshot if version is not None)
+            owners = {}
+            ids = list(version_ids)
+            for offset in range(0, len(ids), 500):
+                owners.update(dict(session.execute(
+                    select(SourceRecordVersion.id, SourceRecordVersion.source_record_id)
+                    .where(SourceRecordVersion.id.in_(ids[offset:offset + 500]))
+                ).all()))
+            for key, snapshot in snapshots.items():
+                for record, version in zip(key, snapshot):
+                    if version is not None and owners.get(version) != UUID(record):
+                        raise ValueError("Scored source version does not exist or belongs to another record")
+                if key in persisted_snapshots and persisted_snapshots[key] != snapshot:
+                    raise ValueError("Candidate already has a different snapshot; use a new matching run")
+
             # Map candidate tuple to score from evidence packages if available
             score_by_pair: Dict[Tuple[str, str], float] = {
                 (pkg.left_source_record_id, pkg.right_source_record_id): pkg.total_score
-                for pkg in evidence_packages
+                for pkg in ordered_packages
+            }
+            blocked_by_pair: Dict[Tuple[str, str], bool] = {
+                (pkg.left_source_record_id, pkg.right_source_record_id): any(
+                    item.blocks_same_entity for item in pkg.evidence_items
+                )
+                for pkg in ordered_packages
             }
 
             pairs_to_insert = []
             paths_to_insert = []
 
+            missing_lineage = set()
             for cand in candidates:
-                left_uuid = UUID(str(cand.left_source_record_id))
-                right_uuid = UUID(str(cand.right_source_record_id))
+                left_uuid, right_uuid = sorted((UUID(cand.left_source_record_id), UUID(cand.right_source_record_id)))
                 tuple_key = (str(left_uuid), str(right_uuid))
+                snapshot = snapshots.get(tuple_key, (None, None))
+                if None in snapshot:
+                    missing_lineage.add(tuple_key)
 
                 if tuple_key in pair_id_map:
+                    if tuple_key in persisted_snapshots and persisted_snapshots[tuple_key] != snapshot:
+                        raise ValueError("Candidate already has a different snapshot; use a new matching run")
                     cand_id = pair_id_map[tuple_key]
                 else:
                     cand_id = uuid.uuid4()
                     pair_id_map[tuple_key] = cand_id
 
                     total_score = score_by_pair.get(tuple_key, 0.0)
-                    tier = "HIGH_CONFIDENCE" if total_score >= 85.0 else ("SUSPECTED" if total_score >= 60.0 else "LOW_CONFIDENCE")
-                    cat = "MERGE_CANDIDATE" if total_score >= 85.0 else "REVIEW"
+                    same_entity_blocked = blocked_by_pair.get(tuple_key, False)
+                    tier = (
+                        "REVIEW_REQUIRED"
+                        if same_entity_blocked
+                        else "HIGH_CONFIDENCE"
+                        if total_score >= 85.0
+                        else "SUSPECTED"
+                        if total_score >= 60.0
+                        else "LOW_CONFIDENCE"
+                    )
+                    cat = (
+                        "HOLD_CONFLICT"
+                        if same_entity_blocked
+                        else "MERGE_CANDIDATE"
+                        if total_score >= 85.0
+                        else "REVIEW"
+                    )
 
                     pairs_to_insert.append(
                         {
@@ -480,10 +538,13 @@ class MatchingRunService:
                             "matching_run_id": run_uuid,
                             "left_source_record_id": left_uuid,
                             "right_source_record_id": right_uuid,
+                            "left_source_record_version_id": snapshot[0],
+                            "right_source_record_version_id": snapshot[1],
                             "entity_type": match_run.entity_pool,
                             "total_score": total_score,
                             "decision_tier": tier,
                             "proposed_category": cat,
+                            "same_entity_blocked": same_entity_blocked,
                             "is_migrated_legacy": False,
                         }
                     )
@@ -518,13 +579,9 @@ class MatchingRunService:
 
             # 8. Prepare and Bulk Insert Candidate Pair Evidence
             evidence_to_insert = []
-            for pkg in evidence_packages:
+            for pkg in ordered_packages:
                 tuple_key = (pkg.left_source_record_id, pkg.right_source_record_id)
                 cand_id = pair_id_map.get(tuple_key)
-                if not cand_id:
-                    # Look up using UUID string
-                    cand_id = pair_id_map.get((str(UUID(pkg.left_source_record_id)), str(UUID(pkg.right_source_record_id))))
-
                 if not cand_id:
                     logger.warning(f"Skipping evidence package for unpersisted pair: {tuple_key}")
                     continue
@@ -545,8 +602,14 @@ class MatchingRunService:
                                 "similarity_score": item.similarity_score,
                                 "evidence_direction": item.evidence_direction,
                                 "evidence_weight": item.evidence_weight,
+                                "method": item.method,
+                                "sharing": item.sharing,
+                                "blocks_same_entity": item.blocks_same_entity,
+                                "sufficient_alone": item.sufficient_alone,
+                                "explanation": item.explanation,
+                                "explanation_source": item.explanation_source,
                                 "is_legacy_evidence": False,
-                                "provenance": (item.provenance or "PIPELINE_CALCULATED")[:100],
+                                "provenance": item.provenance or "PIPELINE_CALCULATED",
                                 "policy_version": item.policy_version,
                             }
                         )
@@ -572,6 +635,7 @@ class MatchingRunService:
                     "blocking_paths_persisted": summary.blocking_paths_persisted,
                     "evidence_items_persisted": summary.evidence_items_persisted,
                     "total_unique_pairs": match_run.total_candidates,
+                    "candidates_missing_snapshot_lineage": len(missing_lineage),
                 },
                 actor_username=actor_username or self.default_actor,
             )

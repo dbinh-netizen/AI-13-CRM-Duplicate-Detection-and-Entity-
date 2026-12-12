@@ -66,13 +66,17 @@ class ExportJob(Base):
     __tablename__ = "export_jobs"
     __table_args__ = (
         UniqueConstraint("job_code", name="uq_export_jobs_code"),
-        CheckConstraint("status IN ('PENDING', 'PROCESSING', 'COMPLETED', 'FAILED')", name="chk_export_status"),
+        CheckConstraint("status IN ('PENDING', 'PROCESSING', 'COMPLETED', 'FAILED', 'SUPERSEDED')", name="chk_export_status"),
     )
 
     id = Column(GUIDType, primary_key=True, default=uuid.uuid4)
     job_code = Column(String(100), unique=True, nullable=False, index=True)
     export_type = Column(String(50), nullable=False)
     status = Column(String(50), nullable=False, default="PENDING")
+    permitted_audience = Column(String(100), nullable=True)
+    extraction_at = Column(ISOUtcDateTime, nullable=True)
+    unresolved_count = Column(Integer, nullable=False, default=0)
+    superseded_by_job_id = Column(GUIDType, ForeignKey("export_jobs.id", ondelete="SET NULL"), nullable=True, index=True)
     filter_criteria = Column(JSON, nullable=True)
     total_items_exported = Column(Integer, nullable=False, default=0)
     file_path = Column(String(255), nullable=True)

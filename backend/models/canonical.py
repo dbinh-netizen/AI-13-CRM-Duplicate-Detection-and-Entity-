@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 from sqlalchemy import (
-    Column, String, Boolean, Text, ForeignKey,
+    Column, String, Boolean, Text, JSON, ForeignKey,
     CheckConstraint, UniqueConstraint, ForeignKeyConstraint
 )
 from backend.models.base import Base, GUIDType, ISOUtcDateTime
@@ -12,13 +12,16 @@ class CanonicalEntity(Base):
         UniqueConstraint("canonical_code", name="uq_canonical_code"),
         UniqueConstraint("id", "entity_type", name="uq_canonical_id_pool"),
         CheckConstraint("entity_pool IN ('ACCOUNT', 'CONTACT')" if False else "entity_type IN ('ACCOUNT', 'CONTACT')", name="chk_canonical_pool"),
-        CheckConstraint("status IN ('ACTIVE', 'MERGED', 'SPLIT', 'ARCHIVED')", name="chk_canonical_status"),
+        CheckConstraint("status IN ('ACTIVE', 'MERGED', 'SPLIT', 'ARCHIVED', 'RETIRED')", name="chk_canonical_status"),
     )
 
     id = Column(GUIDType, primary_key=True, default=uuid.uuid4)
     canonical_code = Column(String(100), unique=True, nullable=False, index=True)
     entity_type = Column(String(50), nullable=False, index=True)
     status = Column(String(50), nullable=False, default="ACTIVE")
+    redirect_to_canonical_id = Column(GUIDType, ForeignKey("canonical_entities.id", ondelete="SET NULL"), nullable=True, index=True)
+    retired_at = Column(ISOUtcDateTime, nullable=True)
+    retirement_reason = Column(Text, nullable=True)
     created_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
     created_by = Column(GUIDType, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
@@ -46,6 +49,7 @@ class CanonicalMembership(Base):
     id = Column(GUIDType, primary_key=True, default=uuid.uuid4)
     canonical_entity_id = Column(GUIDType, nullable=False, index=True)
     source_record_id = Column(GUIDType, nullable=False, index=True)
+    source_record_version_id = Column(GUIDType, ForeignKey("source_record_versions.id", ondelete="RESTRICT"), nullable=True, index=True)
     entity_type = Column(String(50), nullable=False, index=True)
     valid_from = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     valid_to = Column(ISOUtcDateTime, nullable=True)
@@ -63,6 +67,9 @@ class CanonicalField(Base):
     canonical_entity_id = Column(GUIDType, ForeignKey("canonical_entities.id", ondelete="CASCADE"), nullable=False, index=True)
     field_name = Column(String(100), nullable=False, index=True)
     field_value = Column(Text, nullable=True)
+    precedence_rule = Column(String(100), nullable=True)
+    review_decision_id = Column(GUIDType, ForeignKey("review_decisions.id", ondelete="SET NULL"), nullable=True, index=True)
+    competing_values = Column(JSON, nullable=True)
     valid_from = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     valid_to = Column(ISOUtcDateTime, nullable=True)
     is_current = Column(Boolean, nullable=False, default=True, index=True)
@@ -89,14 +96,18 @@ class EntityRelationship(Base):
     __tablename__ = "entity_relationships"
     __table_args__ = (
         UniqueConstraint("from_canonical_id", "to_canonical_id", "relationship_type", "valid_from", name="uq_entity_relationship_edge"),
-        CheckConstraint("from_canonical_id <> to_canonical_id", name="chk_no_self_relationship"),
+        CheckConstraint("from_canonical_id IS NULL OR to_canonical_id IS NULL OR from_canonical_id <> to_canonical_id", name="chk_no_self_relationship"),
+        CheckConstraint("from_source_record_id IS NULL OR to_source_record_id IS NULL OR from_source_record_id <> to_source_record_id", name="chk_no_self_source_relationship"),
         CheckConstraint("valid_to IS NULL OR valid_to > valid_from", name="chk_rel_temporal_validity"),
-        CheckConstraint("status IN ('ACTIVE', 'TERMINATED', 'DISPUTED')", name="chk_rel_status"),
+        CheckConstraint("status IN ('ACTIVE', 'HELD', 'SUPERSEDED', 'TERMINATED', 'DISPUTED')", name="chk_rel_status"),
     )
 
     id = Column(GUIDType, primary_key=True, default=uuid.uuid4)
-    from_canonical_id = Column(GUIDType, ForeignKey("canonical_entities.id", ondelete="CASCADE"), nullable=False, index=True)
-    to_canonical_id = Column(GUIDType, ForeignKey("canonical_entities.id", ondelete="CASCADE"), nullable=False, index=True)
+    from_canonical_id = Column(GUIDType, ForeignKey("canonical_entities.id", ondelete="CASCADE"), nullable=True, index=True)
+    to_canonical_id = Column(GUIDType, ForeignKey("canonical_entities.id", ondelete="CASCADE"), nullable=True, index=True)
+    from_source_record_id = Column(GUIDType, ForeignKey("source_records.id", ondelete="CASCADE"), nullable=True, index=True)
+    to_source_record_id = Column(GUIDType, ForeignKey("source_records.id", ondelete="CASCADE"), nullable=True, index=True)
+    affiliation_id = Column(String(100), nullable=True)
     relationship_type = Column(String(50), nullable=False, index=True)
     valid_from = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     valid_to = Column(ISOUtcDateTime, nullable=True)

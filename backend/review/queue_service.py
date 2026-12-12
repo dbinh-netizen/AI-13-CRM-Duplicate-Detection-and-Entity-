@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple, Union
 from uuid import UUID
 
@@ -31,6 +31,8 @@ from backend.models.access_control import User, Role, UserRole
 from backend.models.governance import AuditEvent
 from backend.models.matching import CandidatePair
 from backend.models.review import CandidateCluster, ReviewTask
+from backend.review.evidence_snapshot import verify_active_db_user
+from backend.review.task_transactions import lock_review_task
 
 logger = logging.getLogger(__name__)
 
@@ -266,22 +268,41 @@ class ReviewQueueService:
         task_id: Union[str, UUID],
         user_id: Union[str, UUID],
         actor_username: str,
+        actor_user_id: Optional[Union[str, UUID]] = None,
         expected_updated_at: Optional[datetime] = None,
     ) -> ReviewTask:
         """
-        Assign or reassign a review task to a Data Steward with Optimistic Locking.
-        Raises ValueError if user lacks DATA_STEWARD role or task not found.
-        Raises RuntimeError on concurrent modification conflict.
+        Assign or reassign a review task to a Data Steward with DB RBAC and Optimistic Locking.
+        Raises PermissionError if caller or assignee is inactive or lacks DATA_STEWARD/ADMINISTRATOR.
+        Raises ValueError if task not found.
+        Raises RuntimeError on concurrent modification or closed task conflict.
         """
         t_uuid = UUID(str(task_id))
         u_uuid = UUID(str(user_id))
 
-        task = session.execute(
-            select(ReviewTask).where(ReviewTask.id == t_uuid)
-        ).scalar_one_or_none()
+        caller_id = actor_user_id or u_uuid
+        caller_user, _, _ = verify_active_db_user(
+            session=session,
+            user_id=caller_id,
+            required_roles={"DATA_STEWARD", "ADMINISTRATOR"},
+        )
+        assignee_user, _, _ = verify_active_db_user(
+            session=session,
+            user_id=u_uuid,
+            required_roles={"DATA_STEWARD", "ADMINISTRATOR"},
+        )
+
+        task = lock_review_task(session, t_uuid)
 
         if not task:
             raise ValueError(f"ReviewTask '{task_id}' not found.")
+        if task.status == "DEFERRED":
+            raise RuntimeError("Resume a deferred review by submitting an updated proposal.")
+
+        if task.status in ("RESOLVED", "CANCELLED"):
+            raise RuntimeError(
+                f"Cannot assign task '{task.task_code}': task is already {task.status}."
+            )
 
         # Optimistic locking check
         if expected_updated_at and task.updated_at != expected_updated_at:
@@ -290,24 +311,10 @@ class ReviewQueueService:
                 f"Expected {expected_updated_at}, found {task.updated_at}."
             )
 
-        # Verify assignee role: user must have DATA_STEWARD role or TASK_REVIEW permission
-        user_roles = session.execute(
-            select(Role.role_code)
-            .join(UserRole, Role.id == UserRole.role_id)
-            .where(UserRole.user_id == u_uuid)
-        ).scalars().all()
-
-        allowed_roles = {"DATA_STEWARD", "ADMINISTRATOR"}
-        if not any(r in allowed_roles for r in user_roles):
-            raise ValueError(
-                f"Permission denied: User '{user_id}' does not possess role DATA_STEWARD. "
-                f"Current roles: {user_roles}."
-            )
-
         prev_assigned = str(task.assigned_to) if task.assigned_to else None
         now_dt = datetime.now(timezone.utc)
 
-        task.assigned_to = u_uuid
+        task.assigned_to = assignee_user.id
         task.status = "IN_PROGRESS"
         task.updated_at = now_dt
 
@@ -317,11 +324,12 @@ class ReviewQueueService:
             action="UPDATE",
             event_type=event_type,
             target_id=str(t_uuid),
-            actor=actor_username,
+            actor=caller_user.username,
+            actor_id=caller_user.id,
             details={
                 "task_code": task.task_code,
                 "previous_assigned_to": prev_assigned,
-                "new_assigned_to": str(u_uuid),
+                "new_assigned_to": str(assignee_user.id),
             },
         )
 
@@ -333,16 +341,40 @@ class ReviewQueueService:
         session: Session,
         task_id: Union[str, UUID],
         actor_username: str,
+        actor_user_id: Optional[Union[str, UUID]] = None,
         expected_updated_at: Optional[datetime] = None,
     ) -> ReviewTask:
-        """Release claimed task back to OPEN queue."""
+        """Release claimed task back to OPEN queue with caller DB RBAC verification."""
+        if not actor_user_id:
+            raise PermissionError("Caller user_id is required to release a task.")
+
+        caller_user, caller_roles, _ = verify_active_db_user(
+            session=session,
+            user_id=actor_user_id,
+            required_roles={"DATA_STEWARD", "ADMINISTRATOR"},
+        )
+
         t_uuid = UUID(str(task_id))
-        task = session.execute(
-            select(ReviewTask).where(ReviewTask.id == t_uuid)
-        ).scalar_one_or_none()
+        task = lock_review_task(session, t_uuid)
 
         if not task:
             raise ValueError(f"ReviewTask '{task_id}' not found.")
+        if task.status == "DEFERRED":
+            raise RuntimeError("Resume a deferred review by submitting an updated proposal.")
+
+        if task.status in ("RESOLVED", "CANCELLED"):
+            raise RuntimeError(
+                f"Cannot release task '{task.task_code}': task is already {task.status}."
+            )
+
+        if (
+            task.assigned_to is not None
+            and task.assigned_to != caller_user.id
+            and "ADMINISTRATOR" not in caller_roles
+        ):
+            raise PermissionError(
+                "Permission denied: Only the assigned Data Steward or ADMINISTRATOR can release this task."
+            )
 
         if expected_updated_at and task.updated_at != expected_updated_at:
             raise RuntimeError("Concurrent modification conflict: Task was modified by another process.")
@@ -359,7 +391,8 @@ class ReviewQueueService:
             action="UPDATE",
             event_type="TASK_RELEASED",
             target_id=str(t_uuid),
-            actor=actor_username,
+            actor=caller_user.username,
+            actor_id=caller_user.id,
             details={"task_code": task.task_code, "released_by": prev_user},
         )
 
@@ -374,20 +407,26 @@ class ReviewQueueService:
         target_id: str,
         actor: str,
         details: Dict[str, Any],
+        actor_id: Optional[Union[str, UUID]] = None,
     ) -> AuditEvent:
         """Append an auditable event with cryptographic hash chaining."""
         from backend.matching.matching_run_service import generate_event_hash
 
         now_dt = datetime.now(timezone.utc)
-        last_event = session.execute(
-            select(AuditEvent.event_hash)
+        last_row = session.execute(
+            select(AuditEvent.event_hash, AuditEvent.created_at)
             .where(
                 AuditEvent.target_entity_type == "review_tasks",
                 AuditEvent.target_entity_id == target_id,
             )
-            .order_by(desc(AuditEvent.created_at))
+            .order_by(desc(AuditEvent.created_at), desc(AuditEvent.id))
             .limit(1)
-        ).scalar_one_or_none()
+        ).first()
+        last_event = last_row[0] if last_row else None
+        if last_row and last_row[1] is not None:
+            last_ts = last_row[1] if last_row[1].tzinfo else last_row[1].replace(tzinfo=timezone.utc)
+            if now_dt <= last_ts:
+                now_dt = last_ts + timedelta(microseconds=1)
 
         evt_hash = generate_event_hash(
             previous_hash=last_event,
@@ -402,7 +441,7 @@ class ReviewQueueService:
         audit_rec = AuditEvent(
             id=uuid.uuid4(),
             event_type=event_type,
-            actor_id=None,
+            actor_id=UUID(str(actor_id)) if actor_id else None,
             actor_username=actor,
             target_entity_type="review_tasks",
             target_entity_id=target_id,
