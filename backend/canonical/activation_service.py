@@ -33,8 +33,14 @@ from backend.canonical.snapshot_transactions import reserve_sqlite_writer
 from backend.models.canonical import CanonicalEntity, CanonicalMembership
 from backend.models.governance import AuditEvent
 from backend.models.intake import SourceRecord, SourceRecordVersion, SourceSystem
-from backend.models.matching import CandidatePair
-from backend.models.review import CandidateCluster, CandidateClusterMember, ReviewDecision, ReviewTask
+from backend.models.matching import CandidatePair, CandidatePairEvidence
+from backend.models.review import (
+    CandidateCluster,
+    CandidateClusterMember,
+    PairDecisionConstraint,
+    ReviewDecision,
+    ReviewTask,
+)
 from backend.review.snapshots import approved_snapshot
 
 logger = logging.getLogger(__name__)
@@ -129,6 +135,70 @@ class CanonicalActivationService:
                 raise ValueError("Source snapshot is busy; retry activation after the current write finishes.") from exc
             raise
 
+    @staticmethod
+    def _enforce_no_merge_blockers(
+        session: Session,
+        record_ids: List[UUID],
+        candidate_pair: Optional[CandidatePair] = None,
+    ) -> None:
+        """Enforce W07 distinctness (MUST_NOT_MERGE) and conflicting identifier guards before merging."""
+        unique_ids = sorted(set(record_ids))
+        if len(unique_ids) < 2:
+            return
+
+        # 1. Active MUST_NOT_MERGE constraint across any pair in the merge set
+        for idx_i in range(len(unique_ids)):
+            for idx_j in range(idx_i + 1, len(unique_ids)):
+                rec_a, rec_b = unique_ids[idx_i], unique_ids[idx_j]
+                blocker = session.execute(
+                    select(PairDecisionConstraint.id).where(
+                        and_(
+                            PairDecisionConstraint.source_record_a_id == rec_a,
+                            PairDecisionConstraint.source_record_b_id == rec_b,
+                            PairDecisionConstraint.constraint_type == "MUST_NOT_MERGE",
+                            PairDecisionConstraint.is_active.is_(True),
+                        )
+                    ).limit(1)
+                ).scalar_one_or_none()
+                if blocker is not None:
+                    raise ValueError(
+                        "Cannot activate DUPLICATE/MERGE: active MUST_NOT_MERGE distinctness constraint exists."
+                    )
+
+        # 2. Blocking conflict on CandidatePair or CandidatePairEvidence
+        pairs_to_check: List[CandidatePair] = []
+        if candidate_pair is not None:
+            pairs_to_check.append(candidate_pair)
+        else:
+            pairs_to_check = list(
+                session.execute(
+                    select(CandidatePair).where(
+                        and_(
+                            CandidatePair.left_source_record_id.in_(unique_ids),
+                            CandidatePair.right_source_record_id.in_(unique_ids),
+                        )
+                    )
+                ).scalars().all()
+            )
+
+        for cp in pairs_to_check:
+            if cp.same_entity_blocked:
+                raise ValueError(
+                    "Cannot activate DUPLICATE/MERGE: candidate pair has unresolved conflicting identifiers (same_entity_blocked=True)."
+                )
+            blocking_ev = session.execute(
+                select(CandidatePairEvidence.id).where(
+                    and_(
+                        CandidatePairEvidence.candidate_pair_id == cp.id,
+                        CandidatePairEvidence.blocks_same_entity.is_(True),
+                    )
+                ).limit(1)
+            ).scalar_one_or_none()
+            if blocking_ev is not None:
+                raise ValueError(
+                    "Cannot activate DUPLICATE/MERGE: blocking identifier conflict evidence (blocks_same_entity=True) exists."
+                )
+
     def _find_active_membership(
         self,
         session: Session,
@@ -208,6 +278,12 @@ class CanonicalActivationService:
             if snapshot.target != "pair" or snapshot.target_id != pair.id or snapshot.versions != expected:
                 raise ValueError("CandidatePair no longer matches the approved snapshot; review again.")
             self._validate_reviewed_versions(session, snapshot.versions, pair.entity_type)
+            if decision.decision_type in ("DUPLICATE", "MERGE"):
+                self._enforce_no_merge_blockers(
+                    session,
+                    [pair.left_source_record_id, pair.right_source_record_id],
+                    candidate_pair=pair,
+                )
             if session.scalar(select(CanonicalMembership.id).where(
                 CanonicalMembership.review_decision_id == decision.id,
                 CanonicalMembership.status == MembershipStatus.SUPERSEDED.value,
@@ -247,6 +323,7 @@ class CanonicalActivationService:
                     or len(record_ids) < 2 or snapshot.versions.keys() != set(record_ids)):
                 raise ValueError("Cluster members are missing approved snapshot lineage or have changed; review again.")
             self._validate_reviewed_versions(session, snapshot.versions, cluster.entity_pool)
+            self._enforce_no_merge_blockers(session, record_ids)
             results = self._activate_cluster_records(
                 session=session,
                 record_ids=record_ids,

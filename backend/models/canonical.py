@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 from sqlalchemy import (
-    Column, String, Boolean, Text, JSON, ForeignKey,
+    Column, String, Boolean, Text, JSON, ForeignKey, Index, text,
     CheckConstraint, UniqueConstraint, ForeignKeyConstraint
 )
 from backend.models.base import Base, GUIDType, ISOUtcDateTime
@@ -13,6 +13,7 @@ class CanonicalEntity(Base):
         UniqueConstraint("id", "entity_type", name="uq_canonical_id_pool"),
         CheckConstraint("entity_pool IN ('ACCOUNT', 'CONTACT')" if False else "entity_type IN ('ACCOUNT', 'CONTACT')", name="chk_canonical_pool"),
         CheckConstraint("status IN ('ACTIVE', 'MERGED', 'SPLIT', 'ARCHIVED', 'RETIRED')", name="chk_canonical_status"),
+        CheckConstraint("redirect_to_canonical_id IS NULL OR redirect_to_canonical_id <> id", name="chk_canonical_no_self_redirect"),
     )
 
     id = Column(GUIDType, primary_key=True, default=uuid.uuid4)
@@ -44,6 +45,13 @@ class CanonicalMembership(Base):
         CheckConstraint("valid_to IS NULL OR valid_to > valid_from", name="chk_temporal_validity"),
         CheckConstraint("status IN ('USABLE', 'HELD', 'SUPERSEDED', 'RETRACTED')", name="chk_membership_status"),
         CheckConstraint("entity_type IN ('ACCOUNT', 'CONTACT')", name="chk_canon_mem_pool"),
+        Index(
+            "uq_active_canonical_membership",
+            "source_record_id",
+            unique=True,
+            sqlite_where=text("status = 'USABLE' AND valid_to IS NULL"),
+            postgresql_where=text("status = 'USABLE' AND valid_to IS NULL"),
+        ),
     )
 
     id = Column(GUIDType, primary_key=True, default=uuid.uuid4)

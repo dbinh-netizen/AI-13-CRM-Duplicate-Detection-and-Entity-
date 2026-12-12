@@ -725,14 +725,16 @@ backend/alembic/versions/
 ├── 0009_seed_initial_governance_data.py    (Seeds 3 roles, permissions, default VN normalization policy)
 ├── 0010_w05_contract_alignment_and_immutability.py (Contract v0.2 & RFP alignment + SQL immutability triggers)
 ├── 0011_expand_evidence_provenance.py      (PR #13: Candidate Evidence provenance TEXT)
-└── 0012_rfp_walkthrough_completeness.py    (W06 Review Persistence)
+├── 0012_rfp_walkthrough_completeness.py    (W06 Review Persistence)
+├── 0013_source_version_immutability.py     (W06: trg_source_record_versions_immutable_raw trigger)
+└── 0014_canonical_entity_registry_integrity.py (W07: uq_active_canonical_membership & chk_canonical_no_self_redirect)
 ```
 
 ---
 
-## 6. W05 Evidence Provenance and W06 Review Persistence
+## 6. W05 Evidence Provenance, W06 Review Persistence & W07 Canonical Entity Registry
 
-- **Head Revision:** `0012` (`0009 → 0010 → 0011 → 0012`). Table count stays at **33 core business tables + 3 legacy staging tables + `alembic_version` (37 total)**.
+- **Head Revision:** `0014 (head)` (`0009 → 0010 → 0011 → 0012 → 0013 → 0014`). Table count stays at **33 core business tables + 3 legacy staging tables + `alembic_version` (37 total)**.
 - **Changes introduced in `0010`:**
   1. `source_records`: Added `entity_level`, `access_label`, `eligibility_status` + `chk_source_rec_eligibility`.
   2. `source_identifiers`: Added `verification_status`, `valid_from`, `valid_to` + `chk_ident_temporal_validity`.
@@ -756,3 +758,8 @@ SQLite batch rebuilds keep existing data and trigger definitions. If foreign key
 Downgrade to `0011` requires an online connection. The guard rejects W06-only statuses and any populated W06 metadata before removing schema objects. `unresolved_count=0` is the only non-null reproducible default among the new fields.
 
 The former feature-only migration also used revision ID `0011`. A database with that history needs a separate transition plan based on its actual schema and backup. The `0012` upgrade expects PR #13's `TEXT` provenance and the absence of W06 columns. The revision number alone cannot identify the correct starting schema.
+
+- **Source Version Immutability `0013`:** Adds `trg_source_record_versions_immutable_raw` (`BEFORE UPDATE OF raw_payload ON source_record_versions`) on SQLite & PostgreSQL. Safely reversible.
+- **Canonical Entity Registry Integrity `0014` (W07 – Safely Reversible):**
+  1. Adds partial unique index `uq_active_canonical_membership` on `canonical_memberships(source_record_id)` `WHERE status = 'USABLE' AND valid_to IS NULL` (SQLite 3.8+ & PostgreSQL 15+).
+  2. Adds check constraint `chk_canonical_no_self_redirect` on `canonical_entities` (`redirect_to_canonical_id IS NULL OR redirect_to_canonical_id <> id`), safely suspending/restoring `PRAGMA foreign_keys` during SQLite batch rebuild.
