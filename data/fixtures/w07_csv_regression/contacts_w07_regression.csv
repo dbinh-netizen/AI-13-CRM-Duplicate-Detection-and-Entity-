@@ -1,0 +1,7 @@
+source_key,source_system,entity_type,full_name,phone,email,company_name,affiliation_dates
+PER-W07-001,WEB_LEAD,CONTACT,Tran Quoc Tuan,0909555666,tuan@vc.vn,Cong ty CP Cong nghe VietCloud,2024-01..2026-12
+PER-W07-002,WEB_LEAD,CONTACT,Tran Quoc Tuan,+84909555666,tuan.tran@vc.vn,VietCloud Tech JSC,2025-06..2026-12
+PER-W07-003,WEB_LEAD,CONTACT,Le Thi Mai Anh,0918222333,maianh@pn.vn,Cong ty TNHH Logistics Phuong Nam,2023-03..2026-12
+PER-W07-004,WEB_LEAD,CONTACT,Le Thi Mai Anh,0918999000,maianh.le@pn.vn,Logistics Phuong Nam Co. Ltd,2026-01..2026-12
+PER-W07-005,WEB_LEAD,CONTACT,Pham Hoang Nam,0933444555,nam@minhphat.vn,Cong ty Co phan Minh Phat,2025-01..2026-12
+,WEB_LEAD,CONTACT,Nguoi Thieu Source Key,0900000000,missing@test.vn,Unknown Company,2026-01..2026-12

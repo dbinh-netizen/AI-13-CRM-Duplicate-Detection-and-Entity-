@@ -1,0 +1,11 @@
+{
+    "manifest_version":  "w07-snapshot-1.0",
+    "batch_code":  "BATCH_W07_ACC_B",
+    "entity_pool":  "ACCOUNT",
+    "source_system":  "CRM_B",
+    "source_file":  "accounts_w07_regression_b.csv",
+    "snapshot_timestamp":  "2026-12-11T10:00:00Z",
+    "is_complete":  true,
+    "expected_row_count":  6,
+    "file_sha256":  "bd140d1dbf61396a27894c4fb748c34a62e815c7fef76c381ae597fd0bb5eabe"
+}

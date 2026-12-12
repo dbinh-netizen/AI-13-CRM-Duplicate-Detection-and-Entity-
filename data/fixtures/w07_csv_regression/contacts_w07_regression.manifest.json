@@ -1,0 +1,11 @@
+{
+    "manifest_version":  "w07-snapshot-1.0",
+    "batch_code":  "BATCH_W07_CON",
+    "entity_pool":  "CONTACT",
+    "source_system":  "WEB_LEAD",
+    "source_file":  "contacts_w07_regression.csv",
+    "snapshot_timestamp":  "2026-12-11T10:00:00Z",
+    "is_complete":  true,
+    "expected_row_count":  6,
+    "file_sha256":  "2eee957680491908cbde8f4554cdfb29757404182704f0c63543dc44984bec88"
+}

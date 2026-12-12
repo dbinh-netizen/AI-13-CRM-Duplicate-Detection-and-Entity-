@@ -1,0 +1,474 @@
+{
+  "schema_version": "w07-canonical-identity-1.0",
+  "source_priority_rules": {
+    "CRM_A": 100,
+    "CRM_B": 80,
+    "CRM_C": 60,
+    "WEB_LEAD": 40,
+    "ZALO_LEAD": 30
+  },
+  "field_survivorship_policies": {
+    "legal_name": "SOURCE_PRIORITY",
+    "tax_code": "VERIFIED_VALUE",
+    "phone": "LATEST_VALID_VALUE",
+    "email": "LATEST_VALID_VALUE",
+    "address": "SOURCE_PRIORITY",
+    "contact_name": "SOURCE_PRIORITY"
+  },
+  "canonical_entities": [
+    {
+      "canonical_account_id": "CAN-ACC-W07-001",
+      "entity_type": "COMPANY",
+      "canonical_status": "ACTIVE",
+      "matching_scope": "A_B",
+      "matching_decision": "AUTO_MERGED",
+      "review_status": "APPROVED",
+      "approval_status": "APPROVED",
+      "scenario": "MULTI_SOURCE_MERGE_WITH_VERSION_TRANSITION",
+      "members": [
+        {
+          "canonical_membership_id": "MEM-W07-001",
+          "source_system": "CRM_A",
+          "source_key": "ACC-W07-001",
+          "record_version": 2,
+          "membership_status": "USABLE",
+          "temporal_status": "CURRENT",
+          "is_current": true,
+          "effective_from": "2026-12-01T00:00:00Z",
+          "effective_to": null,
+          "provenance": {
+            "source_system": "CRM_A",
+            "entity_type": "COMPANY",
+            "source_key": "ACC-W07-001",
+            "record_version": 2,
+            "batch_id": "BATCH_W07_ACC_A",
+            "source_file": "accounts_w07_regression_a.csv",
+            "source_row_anchor": "accounts_w07_regression_a.csv:line_2"
+          },
+          "raw_values": {
+            "legal_name": "Cong ty TNHH Logistics Phuong Nam",
+            "tax_code": "0315001122",
+            "phone": "02838112233",
+            "email": "info@pn.vn",
+            "address": "88 Vo Van Kiet, Q1, HCM"
+          },
+          "normalized_values": {
+            "norm_name_exact": "cong ty tnhh logistics phuong nam",
+            "norm_tax_code": "0315001122",
+            "norm_phone": "02838112233",
+            "norm_email": "info@pn.vn",
+            "norm_address_no_accent": "88 vo van kiet, q1, hcm"
+          }
+        },
+        {
+          "canonical_membership_id": "MEM-W07-001-HIST",
+          "source_system": "CRM_A",
+          "source_key": "ACC-W07-001",
+          "record_version": 1,
+          "membership_status": "SUPERSEDED",
+          "temporal_status": "HISTORICAL",
+          "is_current": false,
+          "effective_from": "2025-01-10T00:00:00Z",
+          "effective_to": "2026-12-01T00:00:00Z",
+          "provenance": {
+            "source_system": "CRM_A",
+            "entity_type": "COMPANY",
+            "source_key": "ACC-W07-001",
+            "record_version": 1,
+            "batch_id": "BATCH_W06_EV_V1",
+            "source_file": "accounts_evidence_v1.csv",
+            "source_row_anchor": "accounts_evidence_v1.csv:line_2"
+          },
+          "raw_values": {
+            "legal_name": "Logistics Phuong Nam",
+            "tax_code": "0315001122",
+            "phone": "02838112233",
+            "email": "info@pn.vn",
+            "address": "15 Nguyen Van Linh, Q7, HCM"
+          },
+          "normalized_values": {
+            "norm_name_exact": "logistics phuong nam",
+            "norm_tax_code": "0315001122",
+            "norm_phone": "02838112233",
+            "norm_email": "info@pn.vn",
+            "norm_address_no_accent": "15 nguyen van linh, q7, hcm"
+          }
+        },
+        {
+          "canonical_membership_id": "MEM-W07-002",
+          "source_system": "CRM_B",
+          "source_key": "CUS-W07-101",
+          "record_version": 1,
+          "membership_status": "USABLE",
+          "temporal_status": "CURRENT",
+          "is_current": true,
+          "effective_from": "2026-11-20T00:00:00Z",
+          "effective_to": null,
+          "provenance": {
+            "source_system": "CRM_B",
+            "entity_type": "COMPANY",
+            "source_key": "CUS-W07-101",
+            "record_version": 1,
+            "batch_id": "BATCH_W07_ACC_B",
+            "source_file": "accounts_w07_regression_b.csv",
+            "source_row_anchor": "accounts_w07_regression_b.csv:line_2"
+          },
+          "raw_values": {
+            "legal_name": "Logistics Phuong Nam Co. Ltd",
+            "tax_code": "0315001122",
+            "phone": "+842838112233",
+            "email": "support@pn.vn",
+            "address": "15 Nguyen Van Linh, Q7, HCM"
+          },
+          "normalized_values": {
+            "norm_name_exact": "logistics phuong nam co. ltd",
+            "norm_tax_code": "0315001122",
+            "norm_phone": "02838112233",
+            "norm_email": "support@pn.vn",
+            "norm_address_no_accent": "15 nguyen van linh, q7, hcm"
+          }
+        }
+      ],
+      "golden_record": {
+        "legal_name": {
+          "value": "Cong ty TNHH Logistics Phuong Nam",
+          "strategy": "SOURCE_PRIORITY",
+          "winning_source_system": "CRM_A",
+          "winning_source_key": "ACC-W07-001",
+          "winning_record_version": 2
+        },
+        "tax_code": {
+          "value": "0315001122",
+          "strategy": "VERIFIED_VALUE",
+          "winning_source_system": "CRM_A",
+          "winning_source_key": "ACC-W07-001",
+          "winning_record_version": 2
+        },
+        "phone": {
+          "value": "02838112233",
+          "strategy": "LATEST_VALID_VALUE",
+          "winning_source_system": "CRM_A",
+          "winning_source_key": "ACC-W07-001",
+          "winning_record_version": 2
+        },
+        "email": {
+          "value": "info@pn.vn",
+          "strategy": "LATEST_VALID_VALUE",
+          "winning_source_system": "CRM_A",
+          "winning_source_key": "ACC-W07-001",
+          "winning_record_version": 2
+        },
+        "address": {
+          "value": "88 Vo Van Kiet, Q1, HCM",
+          "strategy": "SOURCE_PRIORITY",
+          "winning_source_system": "CRM_A",
+          "winning_source_key": "ACC-W07-001",
+          "winning_record_version": 2
+        }
+      }
+    },
+    {
+      "canonical_account_id": "CAN-ACC-W07-002",
+      "entity_type": "COMPANY",
+      "canonical_status": "ACTIVE",
+      "matching_scope": "A_B",
+      "matching_decision": "AUTO_MERGED",
+      "review_status": "APPROVED",
+      "approval_status": "APPROVED",
+      "scenario": "VERIFIED_TAX_CODE_AND_LATEST_PHONE_SURVIVORSHIP",
+      "members": [
+        {
+          "canonical_membership_id": "MEM-W07-003",
+          "source_system": "CRM_A",
+          "source_key": "ACC-W07-003",
+          "record_version": 1,
+          "membership_status": "USABLE",
+          "temporal_status": "CURRENT",
+          "is_current": true,
+          "effective_from": "2026-10-01T00:00:00Z",
+          "effective_to": null,
+          "provenance": {
+            "source_system": "CRM_A",
+            "entity_type": "COMPANY",
+            "source_key": "ACC-W07-003",
+            "record_version": 1,
+            "batch_id": "BATCH_W07_ACC_A",
+            "source_file": "accounts_w07_regression_a.csv",
+            "source_row_anchor": "accounts_w07_regression_a.csv:line_4"
+          },
+          "raw_values": {
+            "legal_name": "Cong ty TNHH Thuong mai Dong A",
+            "tax_code": "0309112233",
+            "phone": "0903112233",
+            "email": "contact@donga.vn",
+            "address": "220 Dien Bien Phu, Q3, HCM"
+          },
+          "normalized_values": {
+            "norm_name_exact": "cong ty tnhh thuong mai dong a",
+            "norm_tax_code": "0309112233",
+            "norm_phone": "0903112233",
+            "norm_email": "contact@donga.vn",
+            "norm_address_no_accent": "220 dien bien phu, q3, hcm"
+          }
+        },
+        {
+          "canonical_membership_id": "MEM-W07-004",
+          "source_system": "CRM_B",
+          "source_key": "CUS-W07-103",
+          "record_version": 1,
+          "membership_status": "USABLE",
+          "temporal_status": "CURRENT",
+          "is_current": true,
+          "effective_from": "2026-12-05T00:00:00Z",
+          "effective_to": null,
+          "provenance": {
+            "source_system": "CRM_B",
+            "entity_type": "COMPANY",
+            "source_key": "CUS-W07-103",
+            "record_version": 1,
+            "batch_id": "BATCH_W07_ACC_B",
+            "source_file": "accounts_w07_regression_b.csv",
+            "source_row_anchor": "accounts_w07_regression_b.csv:line_4"
+          },
+          "raw_values": {
+            "legal_name": "Thuong mai Dong A",
+            "tax_code": "INVALID_TAX",
+            "phone": "0903999888",
+            "email": "info@da.vn",
+            "address": "220 Dien Bien Phu, Q3, HCM"
+          },
+          "normalized_values": {
+            "norm_name_exact": "thuong mai dong a",
+            "norm_tax_code": "INVALID_TAX",
+            "norm_phone": "0903999888",
+            "norm_email": "info@da.vn",
+            "norm_address_no_accent": "220 dien bien phu, q3, hcm"
+          }
+        }
+      ],
+      "golden_record": {
+        "legal_name": {
+          "value": "Cong ty TNHH Thuong mai Dong A",
+          "strategy": "SOURCE_PRIORITY",
+          "winning_source_system": "CRM_A",
+          "winning_source_key": "ACC-W07-003",
+          "winning_record_version": 1
+        },
+        "tax_code": {
+          "value": "0309112233",
+          "strategy": "VERIFIED_VALUE",
+          "winning_source_system": "CRM_A",
+          "winning_source_key": "ACC-W07-003",
+          "winning_record_version": 1
+        },
+        "phone": {
+          "value": "0903999888",
+          "strategy": "LATEST_VALID_VALUE",
+          "winning_source_system": "CRM_B",
+          "winning_source_key": "CUS-W07-103",
+          "winning_record_version": 1
+        },
+        "email": {
+          "value": "info@da.vn",
+          "strategy": "LATEST_VALID_VALUE",
+          "winning_source_system": "CRM_B",
+          "winning_source_key": "CUS-W07-103",
+          "winning_record_version": 1
+        },
+        "address": {
+          "value": "220 Dien Bien Phu, Q3, HCM",
+          "strategy": "SOURCE_PRIORITY",
+          "winning_source_system": "CRM_A",
+          "winning_source_key": "ACC-W07-003",
+          "winning_record_version": 1
+        }
+      }
+    },
+    {
+      "canonical_account_id": "CAN-ACC-W07-003",
+      "entity_type": "COMPANY",
+      "canonical_status": "ACTIVE",
+      "matching_scope": "SINGLETON",
+      "matching_decision": "SINGLETON_PROMOTED",
+      "review_status": "NOT_REQUIRED",
+      "approval_status": "AUTO_APPROVED",
+      "scenario": "SINGLETON_UNMATCHED_ENTITY",
+      "members": [
+        {
+          "canonical_membership_id": "MEM-W07-005",
+          "source_system": "CRM_B",
+          "source_key": "CUS-W07-104",
+          "record_version": 1,
+          "membership_status": "USABLE",
+          "temporal_status": "CURRENT",
+          "is_current": true,
+          "effective_from": "2026-12-11T10:00:00Z",
+          "effective_to": null,
+          "provenance": {
+            "source_system": "CRM_B",
+            "entity_type": "COMPANY",
+            "source_key": "CUS-W07-104",
+            "record_version": 1,
+            "batch_id": "BATCH_W07_ACC_B",
+            "source_file": "accounts_w07_regression_b.csv",
+            "source_row_anchor": "accounts_w07_regression_b.csv:line_5"
+          },
+          "raw_values": {
+            "legal_name": "Cong ty Co phan Minh Phat",
+            "tax_code": "0316665544",
+            "phone": "0988777666",
+            "email": "mp@minhphat.vn",
+            "address": "99 Pasteur, Q1, HCM"
+          },
+          "normalized_values": {
+            "norm_name_exact": "cong ty co phan minh phat",
+            "norm_tax_code": "0316665544",
+            "norm_phone": "0988777666",
+            "norm_email": "mp@minhphat.vn",
+            "norm_address_no_accent": "99 pasteur, q1, hcm"
+          }
+        }
+      ],
+      "golden_record": {
+        "legal_name": {
+          "value": "Cong ty Co phan Minh Phat",
+          "strategy": "SOURCE_PRIORITY",
+          "winning_source_system": "CRM_B",
+          "winning_source_key": "CUS-W07-104",
+          "winning_record_version": 1
+        },
+        "tax_code": {
+          "value": "0316665544",
+          "strategy": "VERIFIED_VALUE",
+          "winning_source_system": "CRM_B",
+          "winning_source_key": "CUS-W07-104",
+          "winning_record_version": 1
+        }
+      }
+    },
+    {
+      "canonical_entity_code": "CAN-ACC-W07-004",
+      "entity_type": "ACCOUNT",
+      "resolution_case": "SIMILAR_NAME_DISTINCT_ENTITY_NO_MERGE",
+      "non_merge_against": "CAN-ACC-W07-003",
+      "non_merge_reason": "Ten tuong dong ('Minh Phat') nhung khac MST (0108887766 vs 0316665544), khac dia chi va tinh/thanh pho -> giu tach biet 2 thuc the.",
+      "members": [
+        {
+          "provenance": {
+            "source_system": "CRM_A",
+            "entity_type": "ACCOUNT",
+            "source_key": "ACC-W07-004",
+            "record_version": 1,
+            "batch_id": "BATCH_W07_ACC_A",
+            "source_file": "accounts_w07_regression_a.csv",
+            "source_row_anchor": "accounts_w07_regression_a.csv:line_5"
+          },
+          "raw_values": {},
+          "normalized_values": {}
+        }
+      ],
+      "golden_record": {
+        "legal_name": {
+          "value": "Cong ty TNHH Minh Phat Ha Noi",
+          "winning_source_system": "CRM_A",
+          "strategy": "SINGLE_SOURCE"
+        },
+        "tax_code": {
+          "value": "0108887766",
+          "winning_source_system": "CRM_A",
+          "strategy": "VERIFIED_VALUE"
+        }
+      }
+    }
+  ],
+  "canonical_contacts": [
+    {
+      "canonical_contact_id": "CAN-CON-W07-001",
+      "canonical_account_id": "CAN-ACC-W07-001",
+      "relationship_type": "PERSON_WORKS_FOR_COMPANY",
+      "relationship_resolution_status": "RESOLVED",
+      "approval_status": "APPROVED",
+      "members": [
+        {
+          "source_system": "WEB_LEAD",
+          "source_key": "PER-W07-003",
+          "record_version": 1,
+          "membership_status": "USABLE",
+          "effective_from": "2023-03-01T00:00:00Z",
+          "effective_to": null,
+          "provenance": {
+            "source_system": "WEB_LEAD",
+            "entity_type": "CONTACT",
+            "source_key": "PER-W07-003",
+            "record_version": 1,
+            "batch_id": "BATCH_W07_CON",
+            "source_file": "contacts_w07_regression.csv",
+            "source_row_anchor": "contacts_w07_regression.csv:line_4"
+          },
+          "raw_values": {
+            "full_name": "Le Thi Mai Anh",
+            "phone": "0918222333",
+            "email": "maianh@pn.vn",
+            "company_name": "Cong ty TNHH Logistics Phuong Nam"
+          },
+          "normalized_values": {
+            "norm_name_exact": "le thi mai anh",
+            "norm_phone": "0918222333",
+            "norm_email": "maianh@pn.vn"
+          }
+        },
+        {
+          "source_system": "WEB_LEAD",
+          "source_key": "PER-W07-004",
+          "record_version": 1,
+          "membership_status": "USABLE",
+          "effective_from": "2026-01-01T00:00:00Z",
+          "effective_to": null,
+          "provenance": {
+            "source_system": "WEB_LEAD",
+            "entity_type": "CONTACT",
+            "source_key": "PER-W07-004",
+            "record_version": 1,
+            "batch_id": "BATCH_W07_CON",
+            "source_file": "contacts_w07_regression.csv",
+            "source_row_anchor": "contacts_w07_regression.csv:line_5"
+          },
+          "raw_values": {
+            "full_name": "Le Thi Mai Anh",
+            "phone": "0918999000",
+            "email": "maianh.le@pn.vn",
+            "company_name": "Logistics Phuong Nam Co. Ltd"
+          },
+          "normalized_values": {
+            "norm_name_exact": "le thi mai anh",
+            "norm_phone": "0918999000",
+            "norm_email": "maianh.le@pn.vn"
+          }
+        }
+      ],
+      "golden_record": {
+        "contact_name": {
+          "value": "Le Thi Mai Anh",
+          "strategy": "SOURCE_PRIORITY",
+          "winning_source_system": "WEB_LEAD",
+          "winning_source_key": "PER-W07-003",
+          "winning_record_version": 1
+        },
+        "phone": {
+          "value": "0918999000",
+          "strategy": "LATEST_VALID_VALUE",
+          "winning_source_system": "WEB_LEAD",
+          "winning_source_key": "PER-W07-004",
+          "winning_record_version": 1
+        },
+        "email": {
+          "value": "maianh.le@pn.vn",
+          "strategy": "LATEST_VALID_VALUE",
+          "winning_source_system": "WEB_LEAD",
+          "winning_source_key": "PER-W07-004",
+          "winning_record_version": 1
+        }
+      }
+    }
+  ]
+}
