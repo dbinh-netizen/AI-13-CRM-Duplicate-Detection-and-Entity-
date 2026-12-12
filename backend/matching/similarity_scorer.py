@@ -53,6 +53,59 @@ from backend.matching.blocking_engine import (
 )
 
 
+def _normalize_authoritative_identifier_value(identifier_type: str, value: str) -> str:
+    """Use the established tax-ID normalization when comparing scoped identifiers."""
+    normalized_type = identifier_type.strip().upper()
+    if normalized_type == "TAX_ID":
+        return clean_tax_id(value)
+    return value.strip().upper()
+
+
+def _find_authoritative_identifier_conflict_pairs(
+    left: SourceRecordInput, right: SourceRecordInput
+) -> Dict[str, Tuple[IdentifierItem, IdentifierItem]]:
+    """Return one deterministic, correctly scoped conflicting identifier pair per type."""
+    authoritative_types = {"TAX_ID", "NATIONAL_ID", "PASSPORT"}
+    Scope = Tuple[str, str, str, bool, str]
+
+    def collect(record: SourceRecordInput) -> Dict[Scope, Dict[str, IdentifierItem]]:
+        identifiers: Dict[Scope, Dict[str, IdentifierItem]] = {}
+        for item in record.identifiers:
+            identifier_type = item.identifier_type.strip().upper()
+            if identifier_type not in authoritative_types:
+                continue
+            normalized_value = _normalize_authoritative_identifier_value(
+                identifier_type, item.identifier_value
+            )
+            if not normalized_value:
+                continue
+            scope = (
+                identifier_type,
+                (item.issuer or "").strip().upper(),
+                (item.jurisdiction or "").strip().upper(),
+                item.is_primary,
+                (item.entity_level or "").strip().upper(),
+            )
+            scoped_values = identifiers.setdefault(scope, {})
+            existing = scoped_values.get(normalized_value)
+            if existing is None or item.identifier_value < existing.identifier_value:
+                scoped_values[normalized_value] = item
+        return identifiers
+
+    left_by_scope = collect(left)
+    right_by_scope = collect(right)
+    conflict_pairs: Dict[str, Tuple[IdentifierItem, IdentifierItem]] = {}
+    for scope in sorted(left_by_scope.keys() & right_by_scope.keys()):
+        left_values = left_by_scope[scope]
+        right_values = right_by_scope[scope]
+        if left_values.keys().isdisjoint(right_values.keys()):
+            conflict_pairs.setdefault(
+                scope[0],
+                (left_values[sorted(left_values)[0]], right_values[sorted(right_values)[0]]),
+            )
+    return conflict_pairs
+
+
 class AttributeStatus(str, Enum):
     MATCH = "MATCH"
     PARTIAL_MATCH = "PARTIAL_MATCH"
@@ -169,6 +222,35 @@ class PairScoringResult(BaseModel):
 
 class SimilarityScorer:
     """Core Similarity Scoring Engine."""
+
+    @staticmethod
+    def _authoritative_identifier_conflicts(
+        left: SourceRecordInput, right: SourceRecordInput
+    ) -> List[str]:
+        conflict_pairs = _find_authoritative_identifier_conflict_pairs(left, right)
+        conflicts = [
+            f"AUTHORITATIVE_IDENTIFIER_CONFLICT_{identifier_type}"
+            for identifier_type in conflict_pairs
+        ]
+
+        left_tax = clean_tax_id(left.tax_code or left.tax_code_root or "")
+        right_tax = clean_tax_id(right.tax_code or right.tax_code_root or "")
+        left_root = extract_tax_root(left_tax)
+        right_root = extract_tax_root(right_tax)
+        left_level = (left.entity_subtype or left.entity_level or "").strip().upper()
+        right_level = (right.entity_subtype or right.entity_level or "").strip().upper()
+        hierarchy_levels = {"COMPANY", "HEADQUARTER", "HEADQUARTERS", "BRANCH"}
+        if (
+            left_root
+            and left_root == right_root
+            and left_tax != right_tax
+            and left_level in hierarchy_levels
+            and right_level in hierarchy_levels
+            and left_level != right_level
+        ):
+            conflicts.append("PARENT_BRANCH_RELATIONSHIP")
+
+        return sorted(set(conflicts))
 
     def __init__(
         self,
@@ -854,6 +936,9 @@ class SimilarityScorer:
                 and name_det and name_det.status == AttributeStatus.MISMATCH
             ):
                 conflicts_detected.append("SAME_COMPANY_DIFFERENT_CONTACT")
+
+        conflicts_detected.extend(self._authoritative_identifier_conflicts(left, right))
+        conflicts_detected = sorted(set(conflicts_detected))
 
         # 5. Determine Similarity Tier
         thresholds = self.policy.thresholds

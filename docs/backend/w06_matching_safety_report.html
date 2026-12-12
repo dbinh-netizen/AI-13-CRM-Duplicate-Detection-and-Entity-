@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>W06 Matching Safety | PAIR-002 Report</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: "Segoe UI", Arial, sans-serif;
+      color: #172033;
+      background: #f2f5fa;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 38px; }
+    main { max-width: 1180px; margin: auto; }
+    header {
+      padding: 32px 38px;
+      border-radius: 20px;
+      color: #fff;
+      background: linear-gradient(120deg, #102f52, #176b87);
+      box-shadow: 0 16px 38px #12334a24;
+    }
+    .eyebrow { color: #9de7dc; font-size: 13px; font-weight: 700; letter-spacing: .12em; }
+    h1 { margin: 10px 0; font-size: 34px; }
+    header p { margin: 0; color: #d7e9f1; font-size: 16px; }
+    .badge {
+      display: inline-block; margin-top: 20px; padding: 8px 13px;
+      border: 1px solid #65dbc2; border-radius: 999px;
+      color: #c9fff1; font-weight: 700; font-size: 13px;
+    }
+    section { margin-top: 22px; }
+    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+    .card {
+      padding: 22px; border: 1px solid #e1e8f0; border-radius: 15px;
+      background: #fff; box-shadow: 0 5px 16px #132f4d0b;
+    }
+    h2 { margin: 0 0 12px; color: #133a59; font-size: 19px; }
+    h3 { margin: 0 0 8px; color: #174b66; font-size: 16px; }
+    p { line-height: 1.55; margin: 7px 0; }
+    .score { color: #9b4d00; font-size: 30px; font-weight: 800; }
+    .status { color: #087354; font-weight: 800; }
+    .critical { border-left: 5px solid #d65353; }
+    .safe { border-left: 5px solid #15a27d; }
+    .wide { grid-column: 1 / -1; }
+    .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 28px; }
+    .facts div { padding: 9px 0; border-bottom: 1px solid #edf1f5; }
+    .label { display: block; color: #66778a; font-size: 12px; text-transform: uppercase; }
+    code { color: #183b5b; background: #edf4fa; padding: 2px 6px; border-radius: 5px; }
+    ul { margin: 8px 0 0; padding-left: 20px; }
+    li { margin: 6px 0; line-height: 1.4; }
+    .notice { padding: 14px 16px; background: #fff8e9; border-radius: 10px; color: #74500b; }
+    footer { padding: 20px 4px; color: #66778a; font-size: 12px; }
+    @media (max-width: 800px) {
+      body { padding: 16px; }
+      .grid { grid-template-columns: 1fr; }
+      .wide { grid-column: auto; }
+      .facts { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="eyebrow">AI-13 CRM · W06 · MATCHING ENGINE</div>
+    <h1>PAIR-002 &amp; Cluster Safety</h1>
+    <p>Root-cause reconciliation, evidence contract, regression verification</p>
+    <span class="badge">HOLD ON IDENTITY CONFLICT · HUMAN REVIEW REQUIRED</span>
+  </header>
+
+  <section class="grid">
+    <article class="card critical">
+      <h2>PAIR-002 tái hiện trên fixture W05</h2>
+      <p><code>CRM_A / ACC-2010 / COMPANY</code></p>
+      <p><code>CRM_B / ACC-2015 / BRANCH</code></p>
+      <p class="score">85.9 điểm</p>
+      <p>Tax root giống nhau nhưng full identifier khác nhau. Candidate hiện được lưu <code>HOLD_CONFLICT</code>, <code>same_entity_blocked=true</code>.</p>
+    </article>
+    <article class="card safe">
+      <h2>Cluster Safety</h2>
+      <p class="status">A-B / B-C không tự suy diễn A-C</p>
+      <ul>
+        <li>Thiếu direct evidence: không đề xuất cluster.</li>
+        <li>Identifier conflict hoặc active distinctness: Hold.</li>
+        <li>Shared phone/email/address đơn lẻ: không đủ identity evidence.</li>
+      </ul>
+    </article>
+    <article class="card">
+      <h2>Matching Evidence Output</h2>
+      <ul>
+        <li>Raw + normalized values, component score/weight.</li>
+        <li>Supporting và conflicting evidence tách riêng.</li>
+        <li>Conflict flags, rule version, blocking reasons, limitations.</li>
+        <li>Không phê duyệt hoặc kích hoạt identity link.</li>
+      </ul>
+    </article>
+
+    <article class="card wide">
+      <h2>Root cause đã khoanh vùng</h2>
+      <div class="facts">
+        <div><span class="label">Matching Engine</span>Shared tax root trước đây bị xem như identity match.</div>
+        <div><span class="label">Persistence</span>Category chỉ xét score threshold, bỏ qua unresolved conflict.</div>
+        <div><span class="label">API mapping</span>Source system/key/subtype/evidence được giữ nguyên và kiểm tra qua API.</div>
+        <div><span class="label">BUG-02</span>Tên thiếu là MISSING/NEUTRAL; explanation dùng score detail thực tế.</div>
+      </div>
+    </article>
+    <article class="card wide">
+      <h2>Kết quả kiểm thử</h2>
+      <p class="status">Full suite: 318 passed · Final focused run: 34 passed</p>
+      <p>Lệnh: <code>python -m pytest -q</code></p>
+      <p>Full suite có 237 deprecation warnings. Final focused run xác nhận PAIR-002, BUG-02, shared identifier, cluster safety và candidate APIs.</p>
+      <p>Lệnh focused: <code>python -m pytest -q tests/test_pair002_reconciliation.py tests/test_matching_validation.py tests/test_w06_matching_safety.py</code></p>
+    </article>
+    <article class="card wide notice">
+      <strong>Giới hạn QA:</strong> Workspace không có source extract/build QA ghi nhận 99% hoặc xác nhận
+      `ACC001`; vì vậy không tuyên bố đã tái hiện chính xác 99% trên bản tích hợp chung. Cần QA kiểm tra lại
+      source-system, source-key, version và candidate ID trên cùng build.
+    </article>
+  </section>
+  <footer>
+    Full suite preceded the final focused follow-up; see PAIR002_Root_Cause_Report.md for command chronology and limitations.
+    Local SQLite evidence; chưa phải sign-off của QA/BA hoặc PostgreSQL staging.
+  </footer>
+</main>
+</body>
+</html>
