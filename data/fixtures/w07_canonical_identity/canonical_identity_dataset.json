@@ -18,19 +18,19 @@
   "canonical_entities": [
     {
       "canonical_account_id": "CAN-ACC-W07-001",
-      "entity_type": "COMPANY",
+      "entity_type": "ACCOUNT",
       "canonical_status": "ACTIVE",
       "matching_scope": "A_B",
       "matching_decision": "AUTO_MERGED",
       "review_status": "APPROVED",
       "approval_status": "APPROVED",
-      "scenario": "MULTI_SOURCE_MERGE_WITH_VERSION_TRANSITION",
+      "scenario": "MULTI_SOURCE_MERGE",
       "members": [
         {
           "canonical_membership_id": "MEM-W07-001",
           "source_system": "CRM_A",
           "source_key": "ACC-W07-001",
-          "record_version": 2,
+          "record_version": 1,
           "membership_status": "USABLE",
           "temporal_status": "CURRENT",
           "is_current": true,
@@ -40,7 +40,7 @@
             "source_system": "CRM_A",
             "entity_type": "COMPANY",
             "source_key": "ACC-W07-001",
-            "record_version": 2,
+            "record_version": 1,
             "batch_id": "BATCH_W07_ACC_A",
             "source_file": "accounts_w07_regression_a.csv",
             "source_row_anchor": "accounts_w07_regression_a.csv:line_2"
@@ -58,40 +58,6 @@
             "norm_phone": "02838112233",
             "norm_email": "info@pn.vn",
             "norm_address_no_accent": "88 vo van kiet, q1, hcm"
-          }
-        },
-        {
-          "canonical_membership_id": "MEM-W07-001-HIST",
-          "source_system": "CRM_A",
-          "source_key": "ACC-W07-001",
-          "record_version": 1,
-          "membership_status": "SUPERSEDED",
-          "temporal_status": "HISTORICAL",
-          "is_current": false,
-          "effective_from": "2025-01-10T00:00:00Z",
-          "effective_to": "2026-12-01T00:00:00Z",
-          "provenance": {
-            "source_system": "CRM_A",
-            "entity_type": "COMPANY",
-            "source_key": "ACC-W07-001",
-            "record_version": 1,
-            "batch_id": "BATCH_W06_EV_V1",
-            "source_file": "accounts_evidence_v1.csv",
-            "source_row_anchor": "accounts_evidence_v1.csv:line_2"
-          },
-          "raw_values": {
-            "legal_name": "Logistics Phuong Nam",
-            "tax_code": "0315001122",
-            "phone": "02838112233",
-            "email": "info@pn.vn",
-            "address": "15 Nguyen Van Linh, Q7, HCM"
-          },
-          "normalized_values": {
-            "norm_name_exact": "logistics phuong nam",
-            "norm_tax_code": "0315001122",
-            "norm_phone": "02838112233",
-            "norm_email": "info@pn.vn",
-            "norm_address_no_accent": "15 nguyen van linh, q7, hcm"
           }
         },
         {
@@ -135,41 +101,41 @@
           "strategy": "SOURCE_PRIORITY",
           "winning_source_system": "CRM_A",
           "winning_source_key": "ACC-W07-001",
-          "winning_record_version": 2
+          "winning_record_version": 1
         },
         "tax_code": {
           "value": "0315001122",
           "strategy": "VERIFIED_VALUE",
           "winning_source_system": "CRM_A",
           "winning_source_key": "ACC-W07-001",
-          "winning_record_version": 2
+          "winning_record_version": 1
         },
         "phone": {
           "value": "02838112233",
           "strategy": "LATEST_VALID_VALUE",
           "winning_source_system": "CRM_A",
           "winning_source_key": "ACC-W07-001",
-          "winning_record_version": 2
+          "winning_record_version": 1
         },
         "email": {
           "value": "info@pn.vn",
           "strategy": "LATEST_VALID_VALUE",
           "winning_source_system": "CRM_A",
           "winning_source_key": "ACC-W07-001",
-          "winning_record_version": 2
+          "winning_record_version": 1
         },
         "address": {
           "value": "88 Vo Van Kiet, Q1, HCM",
           "strategy": "SOURCE_PRIORITY",
           "winning_source_system": "CRM_A",
           "winning_source_key": "ACC-W07-001",
-          "winning_record_version": 2
+          "winning_record_version": 1
         }
       }
     },
     {
       "canonical_account_id": "CAN-ACC-W07-002",
-      "entity_type": "COMPANY",
+      "entity_type": "ACCOUNT",
       "canonical_status": "ACTIVE",
       "matching_scope": "A_B",
       "matching_decision": "AUTO_MERGED",
@@ -286,7 +252,7 @@
     },
     {
       "canonical_account_id": "CAN-ACC-W07-003",
-      "entity_type": "COMPANY",
+      "entity_type": "ACCOUNT",
       "canonical_status": "ACTIVE",
       "matching_scope": "SINGLETON",
       "matching_decision": "SINGLETON_PROMOTED",
@@ -351,32 +317,35 @@
       "entity_type": "ACCOUNT",
       "resolution_case": "SIMILAR_NAME_DISTINCT_ENTITY_NO_MERGE",
       "non_merge_against": "CAN-ACC-W07-003",
-      "non_merge_reason": "Ten tuong dong ('Minh Phat') nhung khac MST (0108887766 vs 0316665544), khac dia chi va tinh/thanh pho -> giu tach biet 2 thuc the.",
+      "non_merge_reason": "The declared similar-name no-merge case is not fully evidenced: the referenced source row has an empty legal_name. The observed tax_code is 0317778899, which differs from CAN-ACC-W07-003 tax_code 0316665544; the prior expected name and tax_code 0108887766 are unsupported.",
       "members": [
         {
           "provenance": {
             "source_system": "CRM_A",
-            "entity_type": "ACCOUNT",
+            "entity_type": "COMPANY",
             "source_key": "ACC-W07-004",
             "record_version": 1,
             "batch_id": "BATCH_W07_ACC_A",
             "source_file": "accounts_w07_regression_a.csv",
             "source_row_anchor": "accounts_w07_regression_a.csv:line_5"
           },
-          "raw_values": {},
+          "raw_values": {
+            "legal_name": "",
+            "tax_code": "0317778899",
+            "phone": "0912345678",
+            "email": "sales@noname.vn",
+            "address": "12 Le Loi, Q1, HCM"
+          },
           "normalized_values": {}
         }
       ],
       "golden_record": {
-        "legal_name": {
-          "value": "Cong ty TNHH Minh Phat Ha Noi",
-          "winning_source_system": "CRM_A",
-          "strategy": "SINGLE_SOURCE"
-        },
         "tax_code": {
-          "value": "0108887766",
+          "value": "0317778899",
+          "strategy": "VERIFIED_VALUE",
           "winning_source_system": "CRM_A",
-          "strategy": "VERIFIED_VALUE"
+          "winning_source_key": "ACC-W07-004",
+          "winning_record_version": 1
         }
       }
     }
@@ -384,10 +353,11 @@
   "canonical_contacts": [
     {
       "canonical_contact_id": "CAN-CON-W07-001",
+      "entity_type": "CONTACT",
       "canonical_account_id": "CAN-ACC-W07-001",
       "relationship_type": "PERSON_WORKS_FOR_COMPANY",
-      "relationship_resolution_status": "RESOLVED",
-      "approval_status": "APPROVED",
+      "relationship_resolution_status": "PENDING_REVIEW",
+      "approval_status": "PENDING",
       "members": [
         {
           "source_system": "WEB_LEAD",

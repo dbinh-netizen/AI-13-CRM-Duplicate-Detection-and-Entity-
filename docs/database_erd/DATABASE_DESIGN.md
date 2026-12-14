@@ -27,7 +27,7 @@ In strict compliance with the **SongNhat Request for Proposal (RFP)**, the archi
 
 ### 2.2. Engineering Standards
 - **Identifiers**: Primary keys across all business tables are standard 128-bit UUIDs (`uuid.uuid4`) represented natively in PostgreSQL (`UUID`) and as `CHAR(36)` in SQLite via a custom SQLAlchemy `GUIDType`.
-- **Temporal Handling**: All timestamps are UTC with timezone awareness (`DateTime(timezone=True)`). SQLite strictly standardizes on exactly one timestamp representation: `YYYY-MM-DDTHH:MM:SS.ffffffZ` (RFC 3339 / ISO-8601 with literal `T` separator, 6-digit microsecond precision, and trailing literal `Z` UTC designator). The alternative space separator format is strictly prohibited. The sentinel value replacing infinity for open intervals is standardized as `9999-12-31T23:59:59.999999Z` across all SQLite schemas and triggers. Python/SQLAlchemy enforces this via a custom `TypeDecorator` (`ISOUtcDateTime`). Intervals follow the half-open standard `[valid_from, valid_to)` (inclusive start, exclusive end).
+- **Temporal Handling**: `ISOUtcDateTime` normalizes application values to UTC. PostgreSQL stores timezone-aware timestamps; SQLAlchemy's SQLite `DateTime` stores fixed-width `YYYY-MM-DD HH:MM:SS.ffffff` text without a zone suffix. SQLite temporal triggers use the matching upper sentinel `9999-12-31 23:59:59.999999`. Intervals follow the half-open standard `[valid_from, valid_to)` (inclusive start, exclusive end).
 - **Audit Trails**: Append-only storage pattern; updates to critical domain entities require new records or state transition ledgers.
 
 ---
@@ -85,7 +85,7 @@ The relational architecture is decomposed into 7 decoupled functional domains, e
 
 ### 4.3. Temporal Non-Overlapping Membership Integrity
 - **PostgreSQL**: Enforced via `EXCLUDE USING GIST` on `(source_record_id WITH =, tstzrange(valid_from, COALESCE(valid_to, 'infinity'::timestamptz), '[)') WITH &&) WHERE (status = 'USABLE')`.
-- **SQLite**: Enforced via trigger `trg_prevent_membership_temporal_overlap` and transactional validation using standardized ISO-8601 UTC strings (`YYYY-MM-DDTHH:MM:SS.ffffffZ`) with upper sentinel `'9999-12-31T23:59:59.999999Z'`.
+- **SQLite**: Migration `0014` enforces this through insert/update triggers using SQLAlchemy's fixed-width UTC `DateTime` storage (`YYYY-MM-DD HH:MM:SS.ffffff`) and upper sentinel `'9999-12-31 23:59:59.999999'`.
 - **Interval Semantics**: Half-open `[valid_from, valid_to)` convention: adjacent intervals `[t1, t2)` and `[t2, t3)` do not conflict.
 - **Strictly Positive Lifespan**: `CHECK (valid_to IS NULL OR valid_to > valid_from)` strictly prohibits degenerate zero-duration intervals `[t, t)`. Empty intervals are rejected at the database engine tier.
 - **Temporal Scope Evaluation for Non-Membership Tables**:

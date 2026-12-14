@@ -1,7 +1,7 @@
 {
   "dataset_version": "w07_source_evidence_v1",
   "inherited_from": "data/fixtures/w06_source_evidence/source_evidence_dataset.json",
-  "w06_evidence_records_count": 0,
+  "w06_evidence_records_count": 7,
   "w07_regression_evidence": [
     {
       "source_system": "CRM_A",
@@ -10,27 +10,13 @@
       "versions": [
         {
           "record_version": 1,
-          "temporal_state": "HISTORICAL",
-          "membership_status": "SUPERSEDED",
-          "provenance": {
-            "source_system": "CRM_A",
-            "entity_type": "ACCOUNT",
-            "source_key": "ACC-W07-001",
-            "record_version": 1,
-            "batch_id": "BATCH_W07_ACC_A_V1",
-            "source_file": "accounts_w07_regression_a_v1.csv",
-            "source_row_anchor": "accounts_w07_regression_a_v1.csv:line_2"
-          }
-        },
-        {
-          "record_version": 2,
           "temporal_state": "CURRENT",
           "membership_status": "USABLE",
           "provenance": {
             "source_system": "CRM_A",
-            "entity_type": "ACCOUNT",
+            "entity_type": "COMPANY",
             "source_key": "ACC-W07-001",
-            "record_version": 2,
+            "record_version": 1,
             "batch_id": "BATCH_W07_ACC_A",
             "source_file": "accounts_w07_regression_a.csv",
             "source_row_anchor": "accounts_w07_regression_a.csv:line_2"

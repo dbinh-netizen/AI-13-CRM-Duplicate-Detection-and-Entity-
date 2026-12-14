@@ -25,7 +25,7 @@ def sqlite_migrate(tmp_path, monkeypatch):
         url = sa.URL.create("sqlite", database=path.as_posix())
         config = Config(str(root / "alembic.ini"))
         config.set_main_option("script_location", str(root / "backend/alembic"))
-        config.set_main_option("sqlalchemy.url", url.render_as_string(hide_password=False))
+        config.set_main_option("sqlalchemy.url", url.render_as_string(hide_password=False).replace("%", "%%"))
         engine = create_engine(url, poolclass=sa.pool.NullPool)
 
         @event.listens_for(engine, "connect")

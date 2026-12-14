@@ -2,15 +2,16 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from queue import Queue
-from threading import Event
+from threading import Barrier, Event
 from time import monotonic, sleep
+from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 import pytest
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import Text, event, inspect, text
-from sqlalchemy.exc import DBAPIError, OperationalError
+from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.canonical.activation_service import CanonicalActivationService
@@ -18,7 +19,7 @@ from backend.canonical.contact_account_resolver import ContactAccountResolver
 from backend.canonical.golden_record_service import FieldConsolidationPolicy, GoldenRecordService
 from backend.models.canonical import CanonicalEntity, CanonicalField, CanonicalMembership, EntityRelationship
 from backend.models.governance import AuditEvent
-from backend.models.intake import SourceRecordVersion
+from backend.models.intake import ImportBatch, SourceRecord, SourceRecordVersion, SourceSystem
 from backend.models.review import ReviewDecision, ReviewTask
 from backend.review.approval_service import AdjudicationAction
 from scripts.verify_postgresql_intake_concurrency import seed_historical_evidence, sqlstate
@@ -507,3 +508,262 @@ def test_concurrent_held_proposals_do_not_duplicate(snapshot_db):
         original = session.get(EntityRelationship, active)
         assert original.status == "ACTIVE" and original.valid_to is None
         assert session.query(AuditEvent).filter_by(event_type="RELATIONSHIP_HELD").count() == 1
+
+
+def _seed_w07_membership_fixture(engine, *, entity_count=3):
+    suffix = uuid4().hex
+    with Session(engine) as session:
+        source_system = session.query(SourceSystem).filter_by(source_code="CRM_A").one()
+        batch = ImportBatch(
+            source_system_id=source_system.id,
+            batch_code=f"PG-W07-{suffix}",
+            batch_type="FULL",
+            file_name=f"pg_w07_{suffix}.csv",
+            file_checksum=f"pg-w07-{suffix}",
+            file_size_bytes=1,
+            status="COMPLETED",
+        )
+        session.add(batch)
+        session.flush()
+        source = SourceRecord(
+            source_system_id=source_system.id,
+            entity_type="ACCOUNT",
+            source_key=f"PG-W07-{suffix}",
+            import_batch_id=batch.id,
+            status="ACTIVE",
+        )
+        session.add(source)
+        entities = [
+            CanonicalEntity(
+                canonical_code=f"CAN-ACC-PG-W07-{suffix}-{index}",
+                entity_type="ACCOUNT",
+                status="ACTIVE",
+            )
+            for index in range(entity_count)
+        ]
+        session.add_all(entities)
+        session.commit()
+        return source.id, [entity.id for entity in entities]
+
+
+def _w07_membership(source_record_id, canonical_entity_id, valid_from, valid_to, *, status="USABLE"):
+    return CanonicalMembership(
+        canonical_entity_id=canonical_entity_id,
+        source_record_id=source_record_id,
+        entity_type="ACCOUNT",
+        valid_from=valid_from,
+        valid_to=valid_to,
+        status=status,
+    )
+
+
+def _w07_pg_constraint_exists(engine, name):
+    with engine.connect() as connection:
+        return connection.execute(text("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conname = :name
+                  AND conrelid = 'canonical_memberships'::regclass
+            )
+        """), {"name": name}).scalar_one()
+
+
+def _w07_membership_snapshot(engine, source_record_id):
+    with Session(engine) as session:
+        rows = session.query(CanonicalMembership).filter_by(
+            source_record_id=source_record_id,
+        ).order_by(CanonicalMembership.valid_from, CanonicalMembership.id).all()
+        return {
+            str(row.id): (row.status, row.valid_from, row.valid_to)
+            for row in rows
+        }
+
+
+def test_w07_postgresql_migration_roundtrip_and_history(postgres):
+    """Verify 0013 -> 0014 -> 0013 -> 0014, btree_gist, and historical-row preservation."""
+    start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    boundary = datetime(2024, 6, 1, tzinfo=timezone.utc)
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0013")
+        source_id, entity_ids = _seed_w07_membership_fixture(engine, entity_count=2)
+        with Session(engine) as session:
+            historical = _w07_membership(source_id, entity_ids[0], start, boundary)
+            current = _w07_membership(source_id, entity_ids[1], boundary, None)
+            session.add_all([historical, current])
+            session.commit()
+            expected_ids = {str(historical.id), str(current.id)}
+        before = _w07_membership_snapshot(engine, source_id)
+
+        postgres.migrate(engine, "0014")
+        assert _revision(engine) == "0014"
+        with engine.connect() as connection:
+            assert connection.execute(text(
+                "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'btree_gist')"
+            )).scalar_one()
+        assert _w07_pg_constraint_exists(engine, "excl_canonical_membership_no_overlap")
+        assert _w07_membership_snapshot(engine, source_id) == before
+        assert set(before) == expected_ids
+
+        postgres.migrate(engine, "0013", downgrade=True)
+        assert _revision(engine) == "0013"
+        assert not _w07_pg_constraint_exists(engine, "excl_canonical_membership_no_overlap")
+        assert "uq_active_canonical_membership" not in {
+            item["name"] for item in inspect(engine).get_indexes("canonical_memberships")
+        }
+        assert _w07_membership_snapshot(engine, source_id) == before
+
+        postgres.migrate(engine, "0014")
+        assert _revision(engine) == "0014"
+        assert _w07_pg_constraint_exists(engine, "excl_canonical_membership_no_overlap")
+        assert _w07_membership_snapshot(engine, source_id) == before
+
+
+def test_w07_postgresql_half_open_interval_integrity(postgres):
+    """Reject overlapping closed intervals and status updates while accepting adjacency."""
+    start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    boundary = datetime(2024, 6, 1, tzinfo=timezone.utc)
+    adjacent_end = datetime(2024, 8, 1, tzinfo=timezone.utc)
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0014")
+        source_id, entity_ids = _seed_w07_membership_fixture(engine)
+        with Session(engine) as session:
+            first = _w07_membership(source_id, entity_ids[0], start, boundary)
+            session.add(first)
+            session.commit()
+
+            adjacent = _w07_membership(source_id, entity_ids[1], boundary, adjacent_end)
+            session.add(adjacent)
+            session.commit()
+
+            overlapping = _w07_membership(
+                source_id,
+                entity_ids[2],
+                datetime(2024, 5, 1, tzinfo=timezone.utc),
+                datetime(2024, 7, 1, tzinfo=timezone.utc),
+            )
+            session.add(overlapping)
+            with pytest.raises(IntegrityError) as violation:
+                session.flush()
+            assert sqlstate(violation.value) == "23P01"
+            session.rollback()
+
+            held = _w07_membership(
+                source_id,
+                entity_ids[2],
+                datetime(2024, 2, 1, tzinfo=timezone.utc),
+                datetime(2024, 3, 1, tzinfo=timezone.utc),
+                status="HELD",
+            )
+            session.add(held)
+            session.commit()
+            held.status = "USABLE"
+            with pytest.raises(IntegrityError) as update_violation:
+                session.flush()
+            assert sqlstate(update_violation.value) == "23P01"
+            session.rollback()
+
+        snapshot = _w07_membership_snapshot(engine, source_id)
+        assert len(snapshot) == 3
+        assert sum(value[0] == "USABLE" for value in snapshot.values()) == 2
+        assert sum(value[0] == "HELD" for value in snapshot.values()) == 1
+
+
+def test_w07_postgresql_concurrent_overlapping_inserts(postgres):
+    """Concurrent overlapping closed intervals commit at most once under the exclusion constraint."""
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0014")
+        source_id, entity_ids = _seed_w07_membership_fixture(engine, entity_count=2)
+        barrier = Barrier(2)
+        first_start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        first_end = datetime(2024, 12, 1, tzinfo=timezone.utc)
+        second_start = datetime(2024, 6, 1, tzinfo=timezone.utc)
+        second_end = datetime(2025, 6, 1, tzinfo=timezone.utc)
+
+        def insert_overlapping(entity_id, valid_from, valid_to):
+            with Session(engine) as session:
+                session.begin()
+                session.connection()
+                session.add(_w07_membership(source_id, entity_id, valid_from, valid_to))
+                barrier.wait(timeout=10)
+                try:
+                    session.flush()
+                    session.commit()
+                    return "committed"
+                except IntegrityError as error:
+                    session.rollback()
+                    return sqlstate(error)
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            results = [
+                workers.submit(insert_overlapping, entity_ids[0], first_start, first_end),
+                workers.submit(insert_overlapping, entity_ids[1], second_start, second_end),
+            ]
+            outcomes = [future.result(timeout=30) for future in results]
+
+        assert outcomes.count("committed") == 1
+        assert outcomes.count("23P01") == 1
+        assert len(_w07_membership_snapshot(engine, source_id)) == 1
+
+
+@pytest.mark.parametrize("invalid_case", ["overlap", "self_redirect"])
+def test_w07_postgresql_existing_data_preflight(postgres, invalid_case):
+    """Fail before DDL for invalid 0013 data and preserve its rows and revision."""
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0013")
+        source_id, entity_ids = _seed_w07_membership_fixture(engine, entity_count=2)
+        if invalid_case == "overlap":
+            with Session(engine) as session:
+                session.add_all([
+                    _w07_membership(
+                        source_id,
+                        entity_ids[0],
+                        datetime(2024, 1, 1, tzinfo=timezone.utc),
+                        datetime(2024, 6, 1, tzinfo=timezone.utc),
+                    ),
+                    _w07_membership(
+                        source_id,
+                        entity_ids[1],
+                        datetime(2024, 5, 1, tzinfo=timezone.utc),
+                        datetime(2024, 8, 1, tzinfo=timezone.utc),
+                    ),
+                ])
+                session.commit()
+            before = _w07_membership_snapshot(engine, source_id)
+            expected_error = "overlap"
+        else:
+            entity_id = uuid4()
+            with Session(engine) as session:
+                session.add(CanonicalEntity(
+                    id=entity_id,
+                    canonical_code=f"CAN-ACC-PG-W07-SELF-{uuid4().hex}",
+                    entity_type="ACCOUNT",
+                    status="ACTIVE",
+                    redirect_to_canonical_id=entity_id,
+                ))
+                session.commit()
+                self_redirect_rows = session.query(CanonicalEntity).filter(
+                    CanonicalEntity.redirect_to_canonical_id == CanonicalEntity.id,
+                ).count()
+            before = _w07_membership_snapshot(engine, source_id)
+            expected_error = "chk_canonical_no_self_redirect"
+
+        with pytest.raises(RuntimeError, match=expected_error):
+            postgres.migrate(engine, "0014")
+
+        assert _revision(engine) == "0013"
+        assert _w07_membership_snapshot(engine, source_id) == before
+        assert not _w07_pg_constraint_exists(engine, "excl_canonical_membership_no_overlap")
+        assert "uq_active_canonical_membership" not in {
+            item["name"] for item in inspect(engine).get_indexes("canonical_memberships")
+        }
+        assert "chk_canonical_no_self_redirect" not in {
+            item["name"] for item in inspect(engine).get_check_constraints("canonical_entities")
+        }
+        if invalid_case == "overlap":
+            assert len(before) == 2
+        else:
+            assert self_redirect_rows == 1
+            with Session(engine) as session:
+                assert session.query(CanonicalEntity).filter(
+                    CanonicalEntity.redirect_to_canonical_id == CanonicalEntity.id,
+                ).count() == 1
