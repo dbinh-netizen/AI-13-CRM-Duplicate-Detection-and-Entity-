@@ -1,5 +1,18 @@
 # W07 Approver Queue Verification (KAN-80)
 
+## Part 1B runtime follow-up (2026-12-15)
+
+- Used the integrated frontend and FastAPI service on `127.0.0.1:8765`, backed by an isolated SQLite database migrated to Alembic `head`. The database held three candidate fixtures and zero canonical entities.
+- Clicked the Dashboard Steward Review button for an ACCOUNT candidate. It opened the exact UUID and source key pair in `duplicate_review.html` with `mode=live` and `return_to=approver`.
+- The review page loaded protected source details and evidence with the existing Steward bearer token. Without a token, the detail panel stayed hidden and the page reported that authorization was required.
+- Sent one `RELATED` proposal with the supported `PARENT_SUBSIDIARY` relationship. The existing Maker endpoint returned success; the page displayed its proposal/task identifiers. The page did not write to its mock proposal storage.
+- Returned through the internal Dashboard link with `?screen=approver`; the Approver Queue loaded the pending proposal. No adjudication or activation action was taken in this browser run.
+- A second fixture verified CONTACT display and neutral `NAME_MISSING`. A blocked ACCOUNT fixture displayed `BLOCKS_SAME_ENTITY` and disabled the `same` decision. Deliberately mismatched candidate/source parameters hid the detail instead of selecting another pair.
+- Blocking `/api/candidates` at the browser network layer produced an API error state, an empty live queue, and no mock records. Explicit `mode=mock` still displayed the labeled local demo.
+- Final real-backend authorization checks used a no-role token: candidate detail returned `403`, remained hidden, and the page showed the forbidden state. An `APPROVER` token could read details but the Maker proposal endpoint returned `403`; no proposal success state appeared.
+
+This follow-up verifies the Steward-to-pending-Approver-Queue handoff, not independent approval or canonical activation. The canonical list returned an empty DATABASE result; Detail and Lookup routes remain absent from runtime OpenAPI.
+
 - **Ngày kiểm thử:** 2026-12-11 16:02:44 UTC
 - **Tài khoản kiểm thử DB:** Approver=`approver_01` (in_db=True), Steward=`steward_01` (in_db=True)
 - **Endpoint trên `main`:** `GET /api/review/proposals/pending`, `GET /api/review/queue`, `GET /api/review/tasks/{task_id}/proposal`, `POST /api/review/tasks/{task_id}/adjudicate` (PR #20 đã merge)

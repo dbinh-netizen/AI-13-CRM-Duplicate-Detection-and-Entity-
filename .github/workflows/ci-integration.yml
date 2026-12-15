@@ -86,6 +86,17 @@ jobs:
         run: |
           python -m pytest -v
 
+      - name: Run W06 Access Control & Security Tests
+        env:
+          APP_ENV: integration
+          DATABASE_URL: sqlite:///${{ runner.temp }}/ai13_ci_test.db
+          SECRET_KEY: ci_test_secret_key_only
+          JWT_SECRET_KEY: ci_test_jwt_secret_only
+          ALGORITHM: HS256
+          ACCESS_TOKEN_EXPIRE_MINUTES: 480
+        run: |
+          python -m pytest tests/test_w06_approval_safety_audit.py tests/test_w06_review_approval_api.py tests/test_review_routes.py tests/test_review_safety.py -v
+
   postgres-intake-concurrency:
     runs-on: ubuntu-latest
     timeout-minutes: 15

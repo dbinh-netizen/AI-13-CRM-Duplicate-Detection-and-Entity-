@@ -393,7 +393,7 @@ Temporal membership connecting a source record to a canonical entity.
       tstzrange(valid_from, COALESCE(valid_to, 'infinity'::timestamptz), '[)') WITH &&
     ) WHERE (status = 'USABLE');
     ```
-  - SQLite Constraint: Trigger `trg_prevent_membership_temporal_overlap` and transactional check (operates on standardized `YYYY-MM-DDTHH:MM:SS.ffffffZ` UTC timestamps with sentinel `'9999-12-31T23:59:59.999999Z'`).
+  - SQLite Constraint: Migration `0014` installs insert/update triggers `trg_prevent_membership_temporal_overlap_insert` and `trg_prevent_membership_temporal_overlap_update`; they compare SQLAlchemy's fixed-width UTC `DateTime` representation (`YYYY-MM-DD HH:MM:SS.ffffff`) using sentinel `'9999-12-31 23:59:59.999999'`.
   - `CHECK (valid_to IS NULL OR valid_to > valid_from)` (strictly positive duration; empty intervals `[t, t)` rejected).
 
 ### 5.3. Table: `canonical_fields`

@@ -2257,7 +2257,7 @@
           Đề xuất nhanh chỉ lưu bản nháp trong Mock.
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <button id="btn-modal-open-review"
+          <button id="btn-modal-open-review" onclick="goToStewardReviewPage(activeModalPairId)"
             class="btn-outline px-3 py-2 rounded-lg text-xs font-medium">
             <i class="fa-solid fa-up-right-from-square mr-1 text-brand-600"></i>Mở trang Steward Review
           </button>
@@ -4854,15 +4854,17 @@
       }
       // The Live APIs do not provide the pair's exact version snapshots.
       const pair = isLiveApiMode ? null : requestedPair;
-      activeModalPairId = pair?.pairId ?? null;
+      activeModalPairId = requestedPair?.pairId ?? null;
 
       const body = document.getElementById("compare-modal-body");
       const title = document.getElementById("compare-title");
       const btnSubmit = document.getElementById("btn-modal-submit-proposal");
       const btnOpenReview = document.getElementById("btn-modal-open-review");
 
-      btnOpenReview.disabled = true;
-      btnOpenReview.title = "Mở đúng cặp trong Steward Review đang chờ tích hợp KAN-53.";
+      btnOpenReview.disabled = !requestedPair;
+      btnOpenReview.title = requestedPair
+        ? "Mở đúng cặp này trong Steward Review."
+        : "Mở Steward Review từ một cặp ứng viên cụ thể.";
       const fields = [
         ["Tên gốc (Raw)", "legal_name"],
         ["Mã số thuế / ID", "tax_id"],
@@ -5259,19 +5261,27 @@
     function goToStewardReviewPage(pairId = null) {
       const targetPair = pairId
         ? CANDIDATE_PAIRS.find((p) => p.pairId === pairId || p.displayCode === pairId)
-        : (typeof currentModalPairId !== "undefined" && currentModalPairId
-          ? CANDIDATE_PAIRS.find((p) => p.pairId === currentModalPairId)
+        : (activeModalPairId
+          ? CANDIDATE_PAIRS.find((p) => p.pairId === activeModalPairId)
           : null);
       const url = new URL("duplicate_review.html", window.location.href);
       url.searchParams.set("mode", isLiveApiMode ? "live" : "mock");
       url.searchParams.set("return_to", "approver");
+      try {
+        sessionStorage.setItem("ai13-return-screen", "approver");
+      } catch (_) {}
+      if (currentScreen !== "approver") switchScreen("approver");
       if (targetPair) {
         url.searchParams.set("id", targetPair.pairId);
-        if (targetPair.recA?.source_key || targetPair.recA?.id) {
-          url.searchParams.set("source_a", targetPair.recA.source_key || targetPair.recA.id);
+        const sourceA = getRecordSourceKey(targetPair.recA);
+        const sourceB = getRecordSourceKey(targetPair.recB);
+        if (sourceA) {
+          url.searchParams.set("source_a", sourceA);
+          url.searchParams.set("left", sourceA);
         }
-        if (targetPair.recB?.source_key || targetPair.recB?.id) {
-          url.searchParams.set("source_b", targetPair.recB.source_key || targetPair.recB.id);
+        if (sourceB) {
+          url.searchParams.set("source_b", sourceB);
+          url.searchParams.set("right", sourceB);
         }
       }
       window.location.href = url.toString();
@@ -6454,12 +6464,18 @@
     function normalizeCanonicalStatus(entity) {
       const st = String(entity?.status || entity?.canonical_status || "").toUpperCase();
       const hasConflict = Boolean(entity?.has_conflicts || entity?.same_entity_blocked || entity?.hold_reason);
-      if (st === "ACTIVE" && entity?.is_active !== false && !hasConflict) return "ACTIVE";
-      if (st === "HELD" || st === "HOLD_CONFLICT" || st === "CONFLICT" || (hasConflict && st !== "REJECTED")) return "HELD";
-      if (st === "APPROVED") return "APPROVED";
       if (st === "REJECTED") return "REJECTED";
+      if (st === "HELD" || st === "HOLD_CONFLICT" || st === "CONFLICT" || hasConflict) return "HELD";
+      if (st === "ACTIVE") {
+        if (entity?.is_active === false) {
+          const approvalState = String(entity?.approval_status || entity?.review_status || "").toUpperCase();
+          return approvalState === "APPROVED" ? "APPROVED" : "PROPOSED";
+        }
+        return "ACTIVE";
+      }
+      if (st === "APPROVED") return "APPROVED";
       if (st === "PROPOSED" || st === "PENDING" || st === "PENDING_APPROVAL") return "PROPOSED";
-      return st || "PROPOSED";
+      return st || "UNKNOWN";
     }
 
     function canonicalStatusBadgeHtml(normStatus) {
@@ -6876,11 +6892,22 @@
 
     window.addEventListener("focus", () => {
       if (isLiveApiMode && currentScreen === "approver" && typeof loadApproverQueue === "function") {
+        try {
+          sessionStorage.removeItem("ai13-return-screen");
+        } catch (_) {}
         loadApproverQueue(false);
       }
     });
 
     window.addEventListener("DOMContentLoaded", () => {
+      let returnToApprover = false;
+      try {
+        returnToApprover = sessionStorage.getItem("ai13-return-screen") === "approver";
+        sessionStorage.removeItem("ai13-return-screen");
+      } catch (_) {}
+      const screenParams = new URLSearchParams(window.location.search).getAll("screen");
+      if (screenParams.length === 1 && screenParams[0] === "approver") returnToApprover = true;
+      if (returnToApprover) switchScreen("approver");
       applySavedTheme();
       initMicroInteractions();
       updateAuthHeaderUI();

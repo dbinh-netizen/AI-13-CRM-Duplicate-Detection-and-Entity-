@@ -1,4 +1,4 @@
-"""Run the W06 PostgreSQL tests only against a Docker server owned by this verifier."""
+"""Run W06 governance and W07 database tests only against this verifier's disposable PostgreSQL server."""
 
 import argparse
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
@@ -37,6 +37,11 @@ PLAN = {
     ),
     f"{NATIVE}::test_downgrade_rejects_w06_history": ("PG-MIG-11",),
     f"{NATIVE}::test_upgrade_ddl_rolls_back": ("PG-MIG-12",),
+    f"{NATIVE}::test_w07_postgresql_migration_roundtrip_and_history": ("PG-W07-MIGRATION",),
+    f"{NATIVE}::test_w07_postgresql_half_open_interval_integrity": ("PG-W07-INTERVALS",),
+    f"{NATIVE}::test_w07_postgresql_concurrent_overlapping_inserts": ("PG-W07-CONCURRENCY",),
+    f"{NATIVE}::test_w07_postgresql_existing_data_preflight[overlap]": ("PG-W07-PREFLIGHT-OVERLAP",),
+    f"{NATIVE}::test_w07_postgresql_existing_data_preflight[self_redirect]": ("PG-W07-PREFLIGHT-SELF-REDIRECT",),
     f"{NATIVE}::test_preserves_pr14_triggers_and_rollback": ("PG-TRG-PR14", "PG-MIG-14"),
     f"{NATIVE}::test_historical_source_version_protects_raw_payload": ("PG-TRG-VERSION",),
     f"{NATIVE}::test_historical_f2_upgrade_postgresql": ("PG-F2-HIST",),
