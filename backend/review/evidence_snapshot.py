@@ -32,8 +32,15 @@ def verify_active_db_user(
     user_id: Union[str, UUID],
     required_roles: Optional[Set[str]] = None,
     required_permissions: Optional[Set[str]] = None,
+    enforce_configured_permissions: bool = True,
 ) -> Tuple[User, Set[str], Set[str]]:
-    """Verify user exists in DB, is ACTIVE, and holds required DB role or permission."""
+    """Verify user exists in DB, is ACTIVE, and holds required DB roles and permissions.
+
+    Strictly checks both roles and DB RolePermission grants with NO fallback from
+    permission-based authorization to role-only authorization when permissions
+    are revoked or empty.
+    """
+    _ = enforce_configured_permissions  # Deprecated flag; permissions are always enforced when specified.
     try:
         u_uuid = UUID(str(user_id))
     except ValueError:
@@ -45,32 +52,52 @@ def verify_active_db_user(
             "Access denied: User account is inactive, revoked, or not registered in database."
         )
 
-    db_roles = {
-        r.upper()
-        for r in session.execute(
-            select(Role.role_code)
-            .join(UserRole, Role.id == UserRole.role_id)
-            .where(UserRole.user_id == db_user.id)
-        ).scalars().all()
-        if r
-    }
-    db_perms = {
-        p.upper()
-        for p in session.execute(
-            select(Permission.permission_code)
-            .join(RolePermission, Permission.id == RolePermission.permission_id)
-            .join(UserRole, RolePermission.role_id == UserRole.role_id)
-            .where(UserRole.user_id == db_user.id)
-        ).scalars().all()
-        if p
-    }
+    role_rows = session.execute(
+        select(Role.id, Role.role_code)
+        .join(UserRole, Role.id == UserRole.role_id)
+        .where(UserRole.user_id == db_user.id)
+    ).all()
+    role_codes_by_id = {rid: rc.upper() for rid, rc in role_rows if rc}
+    db_roles = set(role_codes_by_id.values())
 
-    if required_roles or required_permissions:
-        has_role = bool(required_roles and (db_roles & {r.upper() for r in required_roles}))
-        has_perm = bool(required_permissions and (db_perms & {p.upper() for p in required_permissions}))
-        if not (has_role or has_perm):
+    perms_by_role: Dict[UUID, Set[str]] = {rid: set() for rid in role_codes_by_id}
+    if role_codes_by_id:
+        rp_rows = session.execute(
+            select(RolePermission.role_id, Permission.permission_code)
+            .join(Permission, Permission.id == RolePermission.permission_id)
+            .where(RolePermission.role_id.in_(list(role_codes_by_id.keys())))
+        ).all()
+        for r_id, p_code in rp_rows:
+            if p_code:
+                perms_by_role.setdefault(r_id, set()).add(p_code.upper())
+    db_perms = {p for pset in perms_by_role.values() for p in pset}
+
+    if required_roles and required_permissions:
+        req_roles_upper = {r.upper() for r in required_roles}
+        if not (db_roles & req_roles_upper):
             raise PermissionError(
-                f"Permission denied: User '{db_user.username}' lacks required role or permission."
+                f"Permission denied: User '{db_user.username}' lacks required role."
+            )
+        req_perms_upper = {p.upper() for p in required_permissions}
+        has_compatible_binding = any(
+            role_code in req_roles_upper and bool(perms_by_role.get(r_id, set()) & req_perms_upper)
+            for r_id, role_code in role_codes_by_id.items()
+        )
+        if not has_compatible_binding:
+            raise PermissionError(
+                f"Permission denied: User '{db_user.username}' lacks a DB role holding required permission."
+            )
+    elif required_roles:
+        req_roles_upper = {r.upper() for r in required_roles}
+        if not (db_roles & req_roles_upper):
+            raise PermissionError(
+                f"Permission denied: User '{db_user.username}' lacks required role."
+            )
+    elif required_permissions:
+        req_perms_upper = {p.upper() for p in required_permissions}
+        if not (db_perms & req_perms_upper):
+            raise PermissionError(
+                f"Permission denied: User '{db_user.username}' lacks required DB permission."
             )
 
     return db_user, db_roles, db_perms

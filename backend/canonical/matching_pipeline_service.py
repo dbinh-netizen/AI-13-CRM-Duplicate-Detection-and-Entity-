@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, and_, or_
 from sqlalchemy.orm import Session
 
+from backend.canonical.name_utils import first_valid_name
 from backend.matching.blocking_engine import (
     EntityPool,
     IdentifierItem,
@@ -75,12 +76,11 @@ def build_source_record_input(
     identifiers: List[IdentifierItem] = []
 
     if pool == "ACCOUNT":
-        raw_name = (
-            payload.get("legal_name")
-            or payload.get("company_name")
-            or payload.get("primary_name")
-            or payload.get("name")
-            or ""
+        raw_name = first_valid_name(
+            payload.get("legal_name"),
+            payload.get("company_name"),
+            payload.get("primary_name"),
+            payload.get("name"),
         )
         tax_code_raw = payload.get("tax_code") or payload.get("tax_id") or ""
         cleaned_tax = clean_tax_id(tax_code_raw)
@@ -148,11 +148,10 @@ def build_source_record_input(
         )
     else:
         # CONTACT pool
-        raw_name = (
-            payload.get("full_name")
-            or payload.get("contact_name")
-            or payload.get("name")
-            or ""
+        raw_name = first_valid_name(
+            payload.get("full_name"),
+            payload.get("contact_name"),
+            payload.get("name"),
         )
         norm_name = remove_vietnamese_accents(raw_name).strip().upper()
 

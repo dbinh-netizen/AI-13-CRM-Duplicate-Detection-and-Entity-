@@ -86,7 +86,7 @@ def get_review_queue(
             session=db,
             user_id=user.user_id,
             required_roles={"DATA_STEWARD", "APPROVER", "AUDITOR", "ADMINISTRATOR"},
-            required_permissions={"TASK_REVIEW", "RECORD_VIEW", "AUDIT_VIEW", "ADMIN_ALL"},
+            required_permissions={"TASK_REVIEW", "RECORD_VIEW", "AUDIT_VIEW"},
         )
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
@@ -226,7 +226,7 @@ def get_task_active_proposal(
             session=db,
             user_id=user.user_id,
             required_roles={"DATA_STEWARD", "APPROVER", "AUDITOR", "ADMINISTRATOR"},
-            required_permissions={"TASK_REVIEW", "RECORD_VIEW", "AUDIT_VIEW", "ADMIN_ALL"},
+            required_permissions={"TASK_REVIEW", "RECORD_VIEW", "AUDIT_VIEW"},
         )
         return proposal_service.get_active_proposal(db, task_id)
     except PermissionError as e:
@@ -363,7 +363,7 @@ def get_cluster_details(
             session=db,
             user_id=user.user_id,
             required_roles={"DATA_STEWARD", "APPROVER", "AUDITOR", "ADMINISTRATOR"},
-            required_permissions={"TASK_REVIEW", "RECORD_VIEW", "AUDIT_VIEW", "ADMIN_ALL"},
+            required_permissions={"TASK_REVIEW", "RECORD_VIEW", "AUDIT_VIEW"},
         )
         return cluster_service.get_cluster_details(db, cluster_id)
     except PermissionError as e:
@@ -436,7 +436,7 @@ def get_detected_conflicts(
             session=db,
             user_id=user.user_id,
             required_roles={"DATA_STEWARD", "APPROVER", "AUDITOR", "ADMINISTRATOR"},
-            required_permissions={"TASK_REVIEW", "RECORD_VIEW", "AUDIT_VIEW", "ADMIN_ALL"},
+            required_permissions={"TASK_REVIEW", "RECORD_VIEW", "AUDIT_VIEW"},
         )
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))

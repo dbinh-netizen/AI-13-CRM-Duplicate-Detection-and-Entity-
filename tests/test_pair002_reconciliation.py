@@ -6,7 +6,7 @@ from backend.matching.similarity_scorer import AttributeStatus, SimilarityScorer
 from backend.models.intake import SourceRecord, SourceSystem
 from backend.models.matching import CandidatePair, CandidatePairEvidence
 from backend.review.security import create_access_token, get_password_hash
-from backend.models.access_control import Role, User, UserRole
+from backend.models.access_control import Permission, Role, RolePermission, User, UserRole
 from backend.services.matcher import generate_exact_candidate_pairs
 
 
@@ -27,6 +27,30 @@ def test_pair002_reconcile_backend_mapping_and_hold_identity_conflict(
     client, db_session, tmp_path
 ):
     """Reproduce and hold PAIR-002 through Matching Engine, persistence, and Candidate API."""
+    role = Role(role_code="DATA_STEWARD", role_name="Data Steward")
+    db_session.add(role)
+    db_session.flush()
+    for p_code, mod in (("RECORD_VIEW", "intake"), ("TASK_REVIEW", "review"), ("DECISION_PROPOSE", "review")):
+        perm = db_session.query(Permission).filter_by(permission_code=p_code).first()
+        if perm is None:
+            perm = Permission(permission_code=p_code, module=mod)
+            db_session.add(perm)
+            db_session.flush()
+        db_session.add(RolePermission(role_id=role.id, permission_id=perm.id))
+    user = User(
+        username="pair002_steward",
+        email="pair002@example.com",
+        full_name="PAIR002 Steward",
+        password_hash=get_password_hash("pw"),
+        status="ACTIVE",
+        is_active=True,
+    )
+    db_session.add(user)
+    db_session.flush()
+    db_session.add(UserRole(user_id=user.id, role_id=role.id))
+    db_session.commit()
+    token = create_access_token(user_id=user.id, username=user.username, roles=["DATA_STEWARD"])
+    headers = {"Authorization": f"Bearer {token}"}
 
     csv_a = tmp_path / "pair002_a.csv"
     csv_b = tmp_path / "pair002_b.csv"
@@ -35,10 +59,12 @@ def test_pair002_reconcile_backend_mapping_and_hold_identity_conflict(
 
     res_a = client.post(
         "/api/canonical/ingest",
+        headers=headers,
         json={"file_path": str(csv_a), "source_code": "CRM_A", "entity_pool": "ACCOUNT"},
     )
     res_b = client.post(
         "/api/canonical/ingest",
+        headers=headers,
         json={"file_path": str(csv_b), "source_code": "CRM_B", "entity_pool": "ACCOUNT"},
     )
     assert res_a.status_code == 200, res_a.text
@@ -70,7 +96,7 @@ def test_pair002_reconcile_backend_mapping_and_hold_identity_conflict(
     assert "PARENT_BRANCH_RELATIONSHIP" in scoring_res.conflicts_detected
 
     # 4. Chạy Matching Pipeline -> DB persistence
-    match_res = client.post("/api/canonical/match-all")
+    match_res = client.post("/api/canonical/match-all", headers=headers)
     assert match_res.status_code == 200, match_res.text
     assert match_res.json()["status"] == "SUCCESS"
 
@@ -118,24 +144,6 @@ def test_pair002_reconcile_backend_mapping_and_hold_identity_conflict(
     assert any("human review" in limitation for limitation in matching_evidence["evidence_limitations"])
 
     # 6. Candidate Detail & Evidence API cũng bảo toàn chính xác
-    role = Role(role_code="DATA_STEWARD", role_name="Data Steward")
-    db_session.add(role)
-    db_session.flush()
-    user = User(
-        username="pair002_steward",
-        email="pair002@example.com",
-        full_name="PAIR002 Steward",
-        password_hash=get_password_hash("pw"),
-        status="ACTIVE",
-        is_active=True,
-    )
-    db_session.add(user)
-    db_session.flush()
-    db_session.add(UserRole(user_id=user.id, role_id=role.id))
-    db_session.commit()
-    token = create_access_token(user_id=user.id, username=user.username, roles=["DATA_STEWARD"])
-    headers = {"Authorization": f"Bearer {token}"}
-
     detail_res = client.get(f"/api/candidates/{db_pair.id}", headers=headers)
     assert detail_res.status_code == 200, detail_res.text
     detail_body = detail_res.json()

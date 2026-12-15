@@ -187,6 +187,7 @@ class ProposalService:
             user_id=proposer_user_id,
             required_roles={"DATA_STEWARD", "ADMINISTRATOR"},
             required_permissions={"DECISION_PROPOSE"},
+            enforce_configured_permissions=True,
         )
 
         try:
@@ -271,6 +272,7 @@ class ProposalService:
             user_id=proposer_user_id,
             required_roles={"DATA_STEWARD", "ADMINISTRATOR"},
             required_permissions={"DECISION_PROPOSE"},
+            enforce_configured_permissions=True,
         )
 
         try:
@@ -512,6 +514,8 @@ class ProposalService:
             session=session,
             user_id=approver_user_id,
             required_roles={"APPROVER", "ADMINISTRATOR"},
+            required_permissions={"DECISION_APPROVE"},
+            enforce_configured_permissions=True,
         )
 
         # Tasks not RESOLVED/CANCELLED that do not yet have a ReviewDecision row

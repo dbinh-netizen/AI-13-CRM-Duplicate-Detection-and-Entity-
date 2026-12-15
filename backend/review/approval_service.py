@@ -49,7 +49,7 @@ from backend.review.evidence_snapshot import (
 )
 from backend.review.proposal_service import ProposalService
 from backend.review.security import verify_independent_approver
-from backend.review.task_transactions import last_review_deferral, lock_review_task
+from backend.review.task_transactions import count_task_proposals, last_review_deferral, lock_review_task
 
 logger = logging.getLogger(__name__)
 
@@ -182,6 +182,7 @@ class ApprovalService:
             user_id=approver_user_id,
             required_roles={"APPROVER", "ADMINISTRATOR"},
             required_permissions={"DECISION_APPROVE"},
+            enforce_configured_permissions=True,
         )
         a_uuid = approver_user.id
 
@@ -220,6 +221,11 @@ class ApprovalService:
             )
         if expected_proposal_id is None and last_review_deferral(session, t_uuid) is not None:
             raise RuntimeError("Adjudicating a resumed review requires the ID of the reviewed proposal in expected_proposal_id.")
+        if expected_proposal_id is None and count_task_proposals(session, t_uuid) > 1:
+            raise RuntimeError(
+                "The proposal on this task has superseded an earlier proposal. "
+                "Read the current proposal and supply expected_proposal_id before adjudicating."
+            )
 
         proposer_uuid = UUID(proposal.proposer_id)
 
@@ -700,7 +706,7 @@ class ApprovalService:
             session=session,
             user_id=caller_user_id,
             required_roles={"DATA_STEWARD", "APPROVER", "AUDITOR", "ADMINISTRATOR"},
-            required_permissions={"RECORD_VIEW", "AUDIT_VIEW", "ADMIN_ALL"},
+            required_permissions={"RECORD_VIEW", "AUDIT_VIEW"},
         )
 
         stmt = (
@@ -751,7 +757,7 @@ class ApprovalService:
             session=session,
             user_id=caller_user_id,
             required_roles={"DATA_STEWARD", "APPROVER", "AUDITOR", "ADMINISTRATOR"},
-            required_permissions={"RECORD_VIEW", "AUDIT_VIEW", "ADMIN_ALL"},
+            required_permissions={"RECORD_VIEW", "AUDIT_VIEW"},
         )
 
         t_uuid = UUID(str(task_id))

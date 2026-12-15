@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.canonical.snapshot_transactions import reserve_sqlite_writer
@@ -22,3 +22,16 @@ def last_review_deferral(session: Session, task_id: UUID) -> dict | None:
         AuditEvent.target_entity_id == str(task_id),
         AuditEvent.event_type == "REVIEW_DEFERRED",
     ).order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc()).limit(1))
+
+
+def count_task_proposals(session: Session, task_id: UUID) -> int:
+    return int(
+        session.scalar(
+            select(func.count(AuditEvent.id)).where(
+                AuditEvent.target_entity_type == "review_tasks",
+                AuditEvent.target_entity_id == str(task_id),
+                AuditEvent.event_type == "PROPOSAL_SUBMITTED",
+            )
+        )
+        or 0
+    )

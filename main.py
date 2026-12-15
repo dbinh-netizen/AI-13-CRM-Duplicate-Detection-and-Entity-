@@ -12,12 +12,12 @@ app = FastAPI(
     title="CRM Duplicate Detection & Entity Resolution",
     version="1.0.0",
     description=(
-        "Backend API cho dự án AI-13 SongNhat CRM (W06).\n\n"
+        "Backend API cho dự án AI-13 SongNhat CRM (W07).\n\n"
         "- **Base path notice:** Project giữ tương thích `/api/...` (W05/FE) cùng `/api/v1/source-records` — chưa chuyển toàn bộ sang `/api/v1` cho đến khi BA/FE chốt.\n"
-        "- **Authentication (`BearerAuth`):** Review, Approval, Candidate Summary/Detail/Evidence, và `[Proposed W06]` `/api/canonical/ingest/upload` yêu cầu Bearer JWT + User active trong DB. "
+        "- **Authentication (`BearerAuth`):** Review, Approval, Candidate Summary/Detail/Evidence, và các endpoint `/api/canonical/*` yêu cầu Bearer JWT + User active trong DB. "
         "`GET /api/candidates` và `GET /api/v1/source-records` tạm giữ không bắt buộc JWT để tương thích Frontend hiện tại.\n"
         "- **Safety Invariant:** Phê duyệt (`status=APPROVED`) chỉ ghi nhận quyết định Maker-Checker với `is_active=False` và `identity_link_activated=False`; "
-        "không tự động gộp bản ghi hay writeback CRM."
+        "các endpoint kích hoạt Canonical (`/api/canonical/activate-singletons`, `/resolve-contacts`, `/golden-records`) fail-closed đến khi BA/DB chốt Canonical Activation Policy; không tự động gộp bản ghi hay writeback CRM."
     ),
 )
 

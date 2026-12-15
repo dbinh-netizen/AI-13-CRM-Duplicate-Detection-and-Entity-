@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from backend.models.access_control import Role, User, UserRole
+from backend.models.access_control import Permission, Role, RolePermission, User, UserRole
 from backend.models.canonical import CanonicalEntity, CanonicalMembership
 from backend.models.matching import CandidatePair, CandidatePairEvidence
 from backend.models.review import PairDecisionConstraint, ReviewDecision, ReviewTask
@@ -22,6 +22,30 @@ def safety_actors(db_session, candidate_data):
     approver_role = Role(role_code="APPROVER", role_name="Approver")
     auditor_role = Role(role_code="AUDITOR", role_name="Auditor")
     db_session.add_all([steward_role, approver_role, auditor_role])
+    db_session.flush()
+
+    perm_objs = {}
+    for p_code, mod in (
+        ("RECORD_VIEW", "intake"),
+        ("TASK_REVIEW", "review"),
+        ("DECISION_PROPOSE", "review"),
+        ("DECISION_APPROVE", "review"),
+        ("CANONICAL_MERGE", "canonical"),
+        ("CANONICAL_SPLIT", "canonical"),
+        ("AUDIT_VIEW", "governance"),
+    ):
+        p = Permission(permission_code=p_code, module=mod)
+        db_session.add(p)
+        db_session.flush()
+        perm_objs[p_code] = p
+
+    for role_obj, codes in (
+        (steward_role, ("RECORD_VIEW", "TASK_REVIEW", "DECISION_PROPOSE")),
+        (approver_role, ("RECORD_VIEW", "TASK_REVIEW", "DECISION_APPROVE", "CANONICAL_MERGE", "CANONICAL_SPLIT")),
+        (auditor_role, ("RECORD_VIEW", "AUDIT_VIEW")),
+    ):
+        for code in codes:
+            db_session.add(RolePermission(role_id=role_obj.id, permission_id=perm_objs[code].id))
     db_session.flush()
 
     steward = User(

@@ -1,6 +1,7 @@
 """[PHẦN VIỆC: CHUẨN HÓA DỮ LIỆU TIẾNG VIỆT, SĐT, MÃ SỐ THUẾ]"""
 import re
 import unicodedata
+from backend.canonical.name_utils import first_valid_name
 
 
 def remove_accents(text: str) -> str:
@@ -27,7 +28,14 @@ def parse_tax_code(tax_code: str) -> dict:
 
 
 def enrich_normalized_fields(rec: dict) -> dict:
-    raw_name = rec.get("legal_name") or rec.get("full_name") or ""
+    raw_name = first_valid_name(
+        rec.get("legal_name"),
+        rec.get("company_name"),
+        rec.get("primary_name"),
+        rec.get("full_name"),
+        rec.get("contact_name"),
+        rec.get("name"),
+    )
     tax = parse_tax_code(rec.get("tax_code", ""))
     return {
         **rec,

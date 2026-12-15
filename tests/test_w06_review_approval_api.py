@@ -28,7 +28,7 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.database import get_db
 from backend.models import MatchingRun
-from backend.models.access_control import Role, User, UserRole
+from backend.models.access_control import Permission, Role, RolePermission, User, UserRole
 from backend.models.canonical import CanonicalEntity, CanonicalMembership
 from backend.models.governance import AuditEvent
 from backend.models.intake import ImportBatch, SourceRecord, SourceRecordVersion, SourceSystem
@@ -70,6 +70,38 @@ def _seed_roles_and_users(session):
     if admin_role is None:
         admin_role = Role(role_code="ADMINISTRATOR", role_name="Administrator")
         session.add(admin_role)
+    session.flush()
+
+    perm_map = {
+        "RECORD_VIEW": "intake",
+        "RECORD_EDIT": "intake",
+        "TASK_REVIEW": "review",
+        "DECISION_PROPOSE": "review",
+        "DECISION_APPROVE": "review",
+        "CANONICAL_MERGE": "canonical",
+        "CANONICAL_SPLIT": "canonical",
+        "EXPORT_GENERATE": "export",
+        "AUDIT_VIEW": "governance",
+        "ADMIN_ALL": "admin",
+    }
+    perm_objs = {}
+    for p_code, mod in perm_map.items():
+        p = session.query(Permission).filter_by(permission_code=p_code).one_or_none()
+        if p is None:
+            p = Permission(permission_code=p_code, module=mod)
+            session.add(p)
+            session.flush()
+        perm_objs[p_code] = p
+
+    for role_obj, codes in (
+        (steward_role, ("RECORD_VIEW", "TASK_REVIEW", "DECISION_PROPOSE")),
+        (approver_role, ("RECORD_VIEW", "TASK_REVIEW", "DECISION_APPROVE", "CANONICAL_MERGE", "CANONICAL_SPLIT")),
+        (auditor_role, ("RECORD_VIEW", "AUDIT_VIEW")),
+        (admin_role, tuple(perm_map.keys())),
+    ):
+        for code in codes:
+            if session.query(RolePermission).filter_by(role_id=role_obj.id, permission_id=perm_objs[code].id).one_or_none() is None:
+                session.add(RolePermission(role_id=role_obj.id, permission_id=perm_objs[code].id))
     session.flush()
 
     steward = User(
@@ -481,7 +513,20 @@ def test_candidate_proposal_single_task_reuse_validation_and_session_persistence
             finally:
                 s_fresh.close()
 
-            # 6. Approver approves, then fresh session & Decision Query APIs verify persistence
+            # 6. Approver MUST pass expected_proposal_id after p2 superseded p1 (omitting -> 409)
+            r_adj_unbound = tc.post(
+                f"/api/review/tasks/{p2['task_id']}/adjudicate",
+                headers=approver_headers,
+                json={
+                    "task_id": p2["task_id"],
+                    "action": "APPROVE",
+                    "adjudication_notes": "Missing expected_proposal_id after supersession.",
+                    "expected_snapshot_fingerprint": p2["evidence_snapshot"]["snapshot_fingerprint"],
+                },
+            )
+            assert r_adj_unbound.status_code == 409, r_adj_unbound.text
+
+            # With matching expected_proposal_id=p2, approval succeeds & persists cleanly
             r_adj = tc.post(
                 f"/api/review/tasks/{p2['task_id']}/adjudicate",
                 headers=approver_headers,
@@ -489,6 +534,7 @@ def test_candidate_proposal_single_task_reuse_validation_and_session_persistence
                     "task_id": p2["task_id"],
                     "action": "APPROVE",
                     "adjudication_notes": "Confirmed affiliation across both CRMs.",
+                    "expected_proposal_id": p2["proposal_id"],
                     "expected_snapshot_fingerprint": p2["evidence_snapshot"]["snapshot_fingerprint"],
                 },
             )
@@ -1454,15 +1500,20 @@ def test_openapi_security_schemes_and_deprecated_markers(client):
         ("/api/review/decisions", "get"),
         ("/api/candidates/{candidate_id}", "get"),
         ("/api/candidates/summary", "get"),
+        ("/api/canonical/ingest", "post"),
         ("/api/canonical/ingest/upload", "post"),
+        ("/api/canonical/match-all", "post"),
+        ("/api/canonical/activate-singletons", "post"),
+        ("/api/canonical/resolve-contacts", "post"),
+        ("/api/canonical/golden-records", "post"),
+        ("/api/canonical/entities", "get"),
     ]
     for path, method in protected_ops:
         assert "security" in paths[path][method], f"Missing OpenAPI security on {method.upper()} {path}"
 
     # Unprotected W05/public compatibility endpoints MUST NOT falsely claim BearerAuth protection
-    for path in ("/api/candidates", "/api/v1/source-records", "/api/canonical/ingest"):
-        method = "post" if path == "/api/canonical/ingest" else "get"
-        assert "security" not in paths[path][method], f"Public endpoint {path} must not declare security"
+    for path in ("/api/candidates", "/api/v1/source-records"):
+        assert "security" not in paths[path]["get"], f"Public endpoint {path} must not declare security"
 
     # Legacy endpoints MUST be marked deprecated=True
     for leg_path, leg_method in (

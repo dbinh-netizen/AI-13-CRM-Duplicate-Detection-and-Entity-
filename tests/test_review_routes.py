@@ -121,7 +121,7 @@ def test_duplicate_review_prefix_returns_404(client):
 def test_review_endpoints_functional_with_valid_auth(client, db_session):
     """BUG-W05-02: Xác nhận các endpoint Review hiện tại hoạt động với JWT hợp lệ và User active trong DB."""
     from uuid import UUID
-    from backend.models.access_control import Role, User, UserRole
+    from backend.models.access_control import Permission, Role, RolePermission, User, UserRole
     from backend.review.security import create_access_token, get_password_hash
 
     uid = UUID("00000000-0000-4000-8000-000000000010")
@@ -130,6 +130,14 @@ def test_review_endpoints_functional_with_valid_auth(client, db_session):
         role = Role(role_code="DATA_STEWARD", role_name="Data Steward")
         db_session.add(role)
         db_session.flush()
+    for p_code, mod in (("RECORD_VIEW", "intake"), ("TASK_REVIEW", "review"), ("DECISION_PROPOSE", "review")):
+        perm = db_session.query(Permission).filter_by(permission_code=p_code).one_or_none()
+        if perm is None:
+            perm = Permission(permission_code=p_code, module=mod)
+            db_session.add(perm)
+            db_session.flush()
+        if db_session.query(RolePermission).filter_by(role_id=role.id, permission_id=perm.id).one_or_none() is None:
+            db_session.add(RolePermission(role_id=role.id, permission_id=perm.id))
 
     user = User(
         id=uid,
