@@ -116,6 +116,9 @@ IDENTITY_SQL = (
     "SELECT current_database(), current_user, inet_server_port(), "
     "current_setting('data_directory'), current_setting('server_version_num')"
 )
+SAFE_HTTP_RESULTS = re.compile(
+    r"\[(?:\(\d{3}, (?:None|'[A-Z][A-Z0-9_]*')\)(?:, )?)+\]"
+)
 
 
 def _set_alembic_database_url(config: Config, database_url: str) -> None:
@@ -245,6 +248,19 @@ class Results:
             if call.excinfo is not None:
                 error = call.excinfo.value
                 entry["error_type"] = type(error).__name__
+                for frame in reversed(call.excinfo.traceback):
+                    try:
+                        frame_path = Path(str(frame.path)).resolve()
+                        relative_path = frame_path.relative_to(REPO).as_posix()
+                    except (OSError, ValueError):
+                        continue
+                    entry["failure_location"] = f"{relative_path}:{frame.lineno + 1}"
+                    break
+                # Retain only the overlap test's compact HTTP status/code tuple;
+                # arbitrary assertion text and response bodies may contain data.
+                assertion_details = str(error)
+                if SAFE_HTTP_RESULTS.fullmatch(assertion_details):
+                    entry["safe_assertion_details"] = assertion_details
                 while error is not None:
                     state = getattr(getattr(error, "orig", error), "pgcode", None)
                     if isinstance(state, str) and re.fullmatch(r"[A-Z0-9]{5}", state):

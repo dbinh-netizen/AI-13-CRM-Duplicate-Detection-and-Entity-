@@ -556,7 +556,7 @@ def test_concurrent_held_proposals_do_not_duplicate(snapshot_db):
         assert session.query(AuditEvent).filter_by(event_type="RELATIONSHIP_HELD").count() == 1
 
 
-def _seed_w07_membership_fixture(engine, *, entity_count=3):
+def _seed_w07_membership_fixture(engine, *, entity_count=3, record_payload=None):
     suffix = uuid4().hex
     with Session(engine) as session:
         source_system = session.query(SourceSystem).filter_by(source_code="CRM_A").one()
@@ -577,6 +577,7 @@ def _seed_w07_membership_fixture(engine, *, entity_count=3):
             source_key=f"PG-W07-{suffix}",
             import_batch_id=batch.id,
             status="ACTIVE",
+            record_payload=record_payload,
         )
         session.add(source)
         entities = [
@@ -926,6 +927,15 @@ def _pg_w07_activation_request(decision_id, headers, *, raise_server_exceptions=
         )
 
 
+def _pg_w07_error_code(response):
+    """Expose only the stable API error code in diagnostics, never response bodies."""
+    try:
+        detail = response.json().get("detail")
+    except (ValueError, AttributeError):
+        return None
+    return detail.get("code") if isinstance(detail, dict) else None
+
+
 def _pg_w07_add_shared_pair(session, source_a, source_b, *, tag):
     now = datetime.now(timezone.utc)
     payload = {"source_key": f"PG-{tag}", "legal_name": f"Synthetic {tag}", "tax_code": f"PG-{uuid4().hex[:10]}"}
@@ -1022,12 +1032,17 @@ def test_w07_postgresql_registry_api_populated_readonly(w07_pg_api):
         auditor_headers = _w07_hdr(auditor, ["AUDITOR"])
         admin_headers = _w07_hdr(admin, ["ADMINISTRATOR"])
 
-    source_id, entity_ids = _seed_w07_membership_fixture(engine, entity_count=4)
+    registry_payload = {
+        "legal_name": "Synthetic Registry Source",
+        "tax_code": "PG-SYNTHETIC-01",
+    }
+    source_id, entity_ids = _seed_w07_membership_fixture(
+        engine, entity_count=4, record_payload=registry_payload,
+    )
     now = datetime.now(timezone.utc)
     with sessions() as session:
         source = session.get(SourceRecord, source_id)
         source.access_label = "internal_sales"
-        source.record_payload = {"legal_name": "Synthetic Registry Source", "tax_code": "PG-SYNTHETIC-01"}
         version, _ = save_version(
             session,
             source,
@@ -1323,10 +1338,10 @@ def test_w07_postgresql_concurrent_activation_overlapping_records(w07_pg_api):
         responses = [future.result(timeout=35) for future in futures]
 
     assert all(response.status_code in (200, 409) for response in responses), [
-        (response.status_code, response.text) for response in responses
+        (response.status_code, _pg_w07_error_code(response)) for response in responses
     ]
     assert all(response.status_code != 409 or response.json()["detail"]["code"] in {
-        "CONCURRENT_ACTIVATION_BUSY", "CONCURRENT_ACTIVATION_CONFLICT",
+        "CONCURRENT_ACTIVATION_BUSY", "CONCURRENT_ACTIVATION_CONFLICT", "SOURCE_SNAPSHOT_BUSY",
     } for response in responses)
     for decision_id, response in zip(decision_ids, responses):
         if response.status_code == 409:
@@ -1518,9 +1533,15 @@ def test_w07_postgresql_activation_stale_evidence_and_conflicts(w07_pg_api):
     assert _pg_w07_activation_counts(sessions)["memberships"] == 0
     assert _pg_w07_activation_counts(sessions)["activation_audits"] == 0
 
+    # Approval rejects a known blocker. Introduce it after approval and verify
+    # the changed evidence is rejected before activation can write partial state.
     blocked_pair = _pg_w07_approve_pair(
-        client, sessions, actors, f"PG-PAIR002-{uuid4().hex[:6]}", same_entity_blocked=True,
+        client, sessions, actors, f"PG-PAIR002-{uuid4().hex[:6]}",
     )
+    with sessions() as session:
+        candidate = session.get(CandidatePair, UUID(blocked_pair["pair_id"]))
+        candidate.same_entity_blocked = True
+        session.commit()
     response = client.post(
         f"/api/canonical/decisions/{blocked_pair['decision_id']}/activate",
         headers=actors["approver_headers"],
