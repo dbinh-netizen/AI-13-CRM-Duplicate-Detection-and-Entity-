@@ -5,8 +5,10 @@ import pytest
 from sqlalchemy import text
 
 from backend.models.access_control import (
-    User,
+    Permission,
     Role,
+    RolePermission,
+    User,
     UserRole,
 )
 from backend.models.review import (
@@ -35,6 +37,27 @@ def review_data(db_session, candidate_data):
     )
 
     db_session.add_all([maker_role, checker_role])
+    db_session.flush()
+    perm_objs = {}
+    for p_code, mod in (
+        ("RECORD_VIEW", "intake"),
+        ("TASK_REVIEW", "review"),
+        ("DECISION_PROPOSE", "review"),
+        ("DECISION_APPROVE", "review"),
+        ("CANONICAL_MERGE", "canonical"),
+        ("CANONICAL_SPLIT", "canonical"),
+    ):
+        p = Permission(permission_code=p_code, module=mod)
+        db_session.add(p)
+        db_session.flush()
+        perm_objs[p_code] = p
+
+    for role_obj, codes in (
+        (maker_role, ("RECORD_VIEW", "TASK_REVIEW", "DECISION_PROPOSE")),
+        (checker_role, ("RECORD_VIEW", "TASK_REVIEW", "DECISION_APPROVE", "CANONICAL_MERGE", "CANONICAL_SPLIT")),
+    ):
+        for code in codes:
+            db_session.add(RolePermission(role_id=role_obj.id, permission_id=perm_objs[code].id))
     db_session.flush()
 
     # Tao hai nguoi dung doc lap

@@ -188,7 +188,7 @@ def verify_independent_approver(proposer_id: Union[str, UUID], approver_id: Unio
 bearer_scheme = HTTPBearer(
     auto_error=False,
     scheme_name="BearerAuth",
-    description="JWT Bearer token (HMAC-SHA256). Required for Review, Approval, Candidate Detail/Summary/Evidence, and CSV Upload.",
+    description="JWT Bearer token (HMAC-SHA256). Required for Review, Approval, Candidate Detail/Summary/Evidence, and Canonical endpoints.",
 )
 
 

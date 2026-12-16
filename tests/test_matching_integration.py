@@ -14,7 +14,42 @@ def count_rows(db_session, table):
     ).scalar()
 
 
+from backend.models.access_control import Permission, Role, RolePermission, User, UserRole
+from backend.review.security import create_access_token, get_password_hash
+
+
+def _steward_headers(db_session):
+    role = db_session.query(Role).filter_by(role_code="DATA_STEWARD").first()
+    if role is None:
+        role = Role(role_code="DATA_STEWARD", role_name="Data Steward")
+        db_session.add(role)
+        db_session.flush()
+    for p_code, mod in (("RECORD_VIEW", "intake"), ("TASK_REVIEW", "review"), ("DECISION_PROPOSE", "review")):
+        perm = db_session.query(Permission).filter_by(permission_code=p_code).first()
+        if perm is None:
+            perm = Permission(permission_code=p_code, module=mod)
+            db_session.add(perm)
+            db_session.flush()
+        if db_session.query(RolePermission).filter_by(role_id=role.id, permission_id=perm.id).first() is None:
+            db_session.add(RolePermission(role_id=role.id, permission_id=perm.id))
+    user = User(
+        username="match_int_steward",
+        email="match_int_steward@example.com",
+        full_name="Match Integration Steward",
+        password_hash=get_password_hash("pw"),
+        status="ACTIVE",
+        is_active=True,
+    )
+    db_session.add(user)
+    db_session.flush()
+    db_session.add(UserRole(user_id=user.id, role_id=role.id))
+    db_session.commit()
+    token = create_access_token(user_id=user.id, username=user.username, roles=["DATA_STEWARD"])
+    return {"Authorization": f"Bearer {token}"}
+
+
 def test_database_matching_integration(client, db_session):
+    headers = _steward_headers(db_session)
     # 1. Import du lieu mau vao Database test
     sources = [
         (
@@ -43,6 +78,7 @@ def test_database_matching_integration(client, db_session):
 
         response = client.post(
             "/api/canonical/ingest",
+            headers=headers,
             json={
                 "file_path": str(file_path),
                 "source_code": source_code,
@@ -70,7 +106,8 @@ def test_database_matching_integration(client, db_session):
 
     # 3. Chay Matching Engine thuc te
     response = client.post(
-        "/api/canonical/match-all"
+        "/api/canonical/match-all",
+        headers=headers,
     )
 
     assert response.status_code == 200, response.text
@@ -162,10 +199,12 @@ def test_database_matching_integration(client, db_session):
     ) == source_count
 
 
-def test_matching_processing_error(client, monkeypatch):
+def test_matching_processing_error(client, db_session, monkeypatch):
     from backend.canonical.matching_pipeline_service import (
         CanonicalMatchingPipelineService,
     )
+
+    headers = _steward_headers(db_session)
 
     def raise_matching_error(*args, **kwargs):
         raise RuntimeError("Simulated matching failure")
@@ -177,7 +216,8 @@ def test_matching_processing_error(client, monkeypatch):
     )
 
     response = client.post(
-        "/api/canonical/match-all"
+        "/api/canonical/match-all",
+        headers=headers,
     )
 
     assert response.status_code == 500
@@ -229,10 +269,12 @@ from backend.canonical.matching_pipeline_service import (
 )
 def test_matching_pipeline_status(
     client,
+    db_session,
     monkeypatch,
     statuses,
     expected_status,
 ):
+    headers = _steward_headers(db_session)
     def build_step(index, status):
         if status is None:
             return None
@@ -266,7 +308,7 @@ def test_matching_pipeline_status(
         mock_matching_pipeline,
     )
 
-    response = client.post("/api/canonical/match-all")
+    response = client.post("/api/canonical/match-all", headers=headers)
 
     assert response.status_code == 200, response.text
 

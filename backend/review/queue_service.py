@@ -285,11 +285,13 @@ class ReviewQueueService:
             session=session,
             user_id=caller_id,
             required_roles={"DATA_STEWARD", "ADMINISTRATOR"},
+            required_permissions={"TASK_REVIEW"},
         )
         assignee_user, _, _ = verify_active_db_user(
             session=session,
             user_id=u_uuid,
             required_roles={"DATA_STEWARD", "ADMINISTRATOR"},
+            required_permissions={"TASK_REVIEW"},
         )
 
         task = lock_review_task(session, t_uuid)
@@ -352,6 +354,7 @@ class ReviewQueueService:
             session=session,
             user_id=actor_user_id,
             required_roles={"DATA_STEWARD", "ADMINISTRATOR"},
+            required_permissions={"TASK_REVIEW"},
         )
 
         t_uuid = UUID(str(task_id))

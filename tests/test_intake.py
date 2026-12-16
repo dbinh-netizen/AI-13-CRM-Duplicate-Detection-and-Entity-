@@ -1,10 +1,41 @@
+from backend.models.access_control import Permission, Role, RolePermission, User, UserRole
 from backend.models.intake import (
     SourceRecord,
     SourceRecordVersion,
 )
+from backend.review.security import create_access_token, get_password_hash
+
+
+def _steward_headers(db_session):
+    role = Role(role_code="DATA_STEWARD", role_name="Data Steward")
+    db_session.add(role)
+    db_session.flush()
+    for p_code, mod in (("RECORD_VIEW", "intake"), ("TASK_REVIEW", "review"), ("DECISION_PROPOSE", "review")):
+        perm = db_session.query(Permission).filter_by(permission_code=p_code).one_or_none()
+        if perm is None:
+            perm = Permission(permission_code=p_code, module=mod)
+            db_session.add(perm)
+            db_session.flush()
+        db_session.add(RolePermission(role_id=role.id, permission_id=perm.id))
+    user = User(
+        username="intake_steward",
+        email="intake_steward@example.com",
+        full_name="Intake Steward",
+        password_hash=get_password_hash("pw"),
+        status="ACTIVE",
+        is_active=True,
+    )
+    db_session.add(user)
+    db_session.flush()
+    db_session.add(UserRole(user_id=user.id, role_id=role.id))
+    db_session.commit()
+    token = create_access_token(user_id=user.id, username=user.username, roles=["DATA_STEWARD"])
+    return {"Authorization": f"Bearer {token}"}
 
 
 def test_intake_import_csv_success(client, db_session, tmp_path):
+    headers = _steward_headers(db_session)
+
     # 1. Tạo CSV thử nghiệm
     csv_path = tmp_path / "test_accounts.csv"
 
@@ -15,9 +46,10 @@ def test_intake_import_csv_success(client, db_session, tmp_path):
         encoding="utf-8",
     )
 
-    # 2. Gọi Intake API
+    # 2. Gọi Intake API (yêu cầu Bearer JWT hợp lệ)
     response = client.post(
         "/api/canonical/ingest",
+        headers=headers,
         json={
             "file_path": str(csv_path),
             "source_code": "TEST_CRM",
