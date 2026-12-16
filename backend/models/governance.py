@@ -10,7 +10,8 @@ class AuditEvent(Base):
     __tablename__ = "audit_events"
     __table_args__ = (
         CheckConstraint(
-            "action IN ('CREATE', 'UPDATE', 'DELETE', 'PROPOSE', 'APPROVE', 'REJECT', 'SPLIT', 'MERGE', 'EXPORT', 'LOGIN')",
+            "action IN ('CREATE', 'UPDATE', 'DELETE', 'PROPOSE', 'APPROVE', 'REJECT', "
+            "'DEFER', 'HOLD', 'UNLINK', 'SPLIT', 'MERGE', 'SUPERSEDE', 'EXPORT', 'LOGIN', 'REVOKE', 'BREAK_GLASS')",
             name="chk_audit_action"
         ),
     )
@@ -50,17 +51,44 @@ class DeletionLedger(Base):
     __tablename__ = "deletion_ledger"
     __table_args__ = (
         UniqueConstraint("target_table", "original_record_id", name="uq_deletion_record_target"),
+        CheckConstraint(
+            "erasure_category IN ('CORRECTION', 'LEGAL_ERASURE', 'BUSINESS_DECISION')",
+            name="chk_deletion_erasure_category",
+        ),
     )
 
     id = Column(GUIDType, primary_key=True, default=uuid.uuid4)
     target_table = Column(String(100), nullable=False)
     original_record_id = Column(String(100), nullable=False, index=True)
+    erasure_category = Column(String(50), nullable=False, default="LEGAL_ERASURE")
     deletion_reason = Column(Text, nullable=False)
     authorized_by = Column(GUIDType, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
     requested_by = Column(String(100), nullable=False)
-    compliance_regulation = Column(String(100), nullable=False, default="GDPR_RTBF")
+    compliance_regulation = Column(String(100), nullable=False, default="VN_PDPL_91_2025_QH15")
     tombstone_payload = Column(JSON, nullable=True)
     deleted_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    reapplied_at = Column(ISOUtcDateTime, nullable=True)
+
+
+class LegalHold(Base):
+    """SEC 06 & Annex C: Records under a valid legal/operational hold with named owner and review date."""
+    __tablename__ = "legal_holds"
+    __table_args__ = (
+        UniqueConstraint("hold_code", name="uq_legal_holds_code"),
+        CheckConstraint("status IN ('ACTIVE', 'RELEASED', 'EXPIRED')", name="chk_legal_hold_status"),
+    )
+
+    id = Column(GUIDType, primary_key=True, default=uuid.uuid4)
+    hold_code = Column(String(100), unique=True, nullable=False, index=True)
+    target_table = Column(String(100), nullable=False, index=True)
+    target_record_id = Column(String(100), nullable=False, index=True)
+    hold_owner_id = Column(GUIDType, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    hold_reason = Column(Text, nullable=False)
+    review_date = Column(ISOUtcDateTime, nullable=False, index=True)
+    status = Column(String(50), nullable=False, default="ACTIVE", index=True)
+    released_at = Column(ISOUtcDateTime, nullable=True)
+    released_by = Column(GUIDType, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
 
 class ExportJob(Base):
     __tablename__ = "export_jobs"

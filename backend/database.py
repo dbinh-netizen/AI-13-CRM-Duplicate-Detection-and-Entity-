@@ -1,8 +1,9 @@
 import sqlite3
 import sqlalchemy as sa
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker, declarative_base
+from sqlalchemy.orm import sessionmaker
 from backend.config import DATABASE_URL
+from backend.models.base import Base
 
 # Cấu hình engine kết nối
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
@@ -29,7 +30,6 @@ if DATABASE_URL.startswith("sqlite"):
             conn.exec_driver_sql("BEGIN IMMEDIATE")
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-Base = declarative_base()
 
 def get_db():
     """Dependency cung cấp db session cho FastAPI endpoints"""

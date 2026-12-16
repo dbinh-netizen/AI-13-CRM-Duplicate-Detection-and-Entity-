@@ -79,6 +79,7 @@ class SourceRecord(Base):
     entity_level = Column(String(50), nullable=True, index=True)
     access_label = Column(String(100), nullable=False, default="internal_sales", index=True)
     eligibility_status = Column(String(50), nullable=False, default="eligible", index=True)
+    exclusion_reason = Column(Text, nullable=True)
     status = Column(String(50), nullable=False, default="ACTIVE")
     record_payload = Column(JSON, nullable=True)
     created_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
@@ -102,6 +103,7 @@ class SourceRecordVersion(Base):
     effective_from = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     effective_to = Column(ISOUtcDateTime, nullable=True)
     is_current = Column(Boolean, nullable=False, default=True)
+    is_tombstone = Column(Boolean, nullable=False, default=False)
     created_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
 
 class BatchRowResult(Base):
@@ -143,6 +145,7 @@ class SourceIdentifier(Base):
     is_primary = Column(Boolean, nullable=False, default=False)
     entity_level = Column(String(50), nullable=True)
     verification_status = Column(String(50), nullable=True)
+    is_usable = Column(Boolean, nullable=False, default=True)
     valid_from = Column(ISOUtcDateTime, nullable=True)
     valid_to = Column(ISOUtcDateTime, nullable=True)
     created_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
@@ -151,7 +154,8 @@ class MatchingRun(Base):
     __tablename__ = "matching_runs"
     __table_args__ = (
         CheckConstraint("entity_pool IN ('ACCOUNT', 'CONTACT')", name="chk_match_run_pool"),
-        CheckConstraint("status IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED')", name="chk_match_run_status"),
+        CheckConstraint("status IN ('PENDING', 'RUNNING', 'COMPLETED', 'HELD', 'FAILED', 'CANCELLED')", name="chk_match_run_status"),
+        CheckConstraint("(NOT ceiling_breached) OR (status <> 'COMPLETED')", name="chk_match_run_no_complete_on_breach"),
     )
 
     id = Column(GUIDType, primary_key=True, default=uuid.uuid4)
@@ -177,6 +181,7 @@ class RunSource(Base):
             ondelete="RESTRICT"
         ),
         UniqueConstraint("matching_run_id", "import_batch_id", name="uq_run_source_batch"),
+        UniqueConstraint("matching_run_id", "source_system_id", name="uq_run_source_per_system"),
     )
 
     id = Column(GUIDType, primary_key=True, default=uuid.uuid4)
@@ -184,5 +189,6 @@ class RunSource(Base):
     import_batch_id = Column(GUIDType, nullable=False, index=True)
     source_system_id = Column(GUIDType, nullable=False, index=True)
     snapshot_cutoff = Column(ISOUtcDateTime, nullable=False)
+    cutoff_skew_seconds = Column(Integer, nullable=True)
     is_complete = Column(Boolean, nullable=False, default=True)
     created_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))

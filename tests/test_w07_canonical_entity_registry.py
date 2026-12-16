@@ -268,9 +268,9 @@ def _propose_and_approve(session, steward, approver, pair, decision_type=Proposa
 
 
 def test_w07_01_fresh_migration_0014_and_reversibility(tmp_path, sqlite_migrate):
-    """Verify <base> -> 0014 (head), 37 tables, 8 triggers, constraints & downgrade/upgrade."""
+    """Verify <base> -> 0014, 37 tables, 8 triggers, constraints & downgrade/upgrade."""
     db_path = tmp_path / "w07_mig.db"
-    sqlite_migrate(db_path, "head", foreign_keys=True)
+    sqlite_migrate(db_path, "0014", foreign_keys=True)
     eng = _build_sqlite_engine(db_path)
     try:
         insp = inspect(eng)
@@ -316,7 +316,7 @@ def test_w07_01_fresh_migration_0014_and_reversibility(tmp_path, sqlite_migrate)
     finally:
         eng2.dispose()
 
-    sqlite_migrate(db_path, "head", foreign_keys=True)
+    sqlite_migrate(db_path, "0014", foreign_keys=True)
     eng3 = _build_sqlite_engine(db_path)
     try:
         assert "uq_active_canonical_membership" in {

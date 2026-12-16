@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from sqlalchemy import (
     Column, String, Boolean, Text, Float, JSON, ForeignKey,
-    CheckConstraint, UniqueConstraint, Index
+    CheckConstraint, UniqueConstraint, Index, text
 )
 from backend.models.base import Base, GUIDType, ISOUtcDateTime
 
@@ -65,6 +65,7 @@ class ReviewTask(Base):
     assigned_to = Column(GUIDType, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     status = Column(String(50), nullable=False, default="OPEN")
     priority = Column(String(20), nullable=False, default="MEDIUM")
+    reopen_reason = Column(Text, nullable=True)
     created_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
@@ -96,7 +97,14 @@ class ReviewDecision(Base):
 class PairDecisionConstraint(Base):
     __tablename__ = "pair_decision_constraints"
     __table_args__ = (
-        UniqueConstraint("source_record_a_id", "source_record_b_id", name="uq_pair_constraint_endpoints"),
+        Index(
+            "uq_active_pair_constraint_endpoints",
+            "source_record_a_id",
+            "source_record_b_id",
+            unique=True,
+            sqlite_where=text("is_active = 1"),
+            postgresql_where=text("is_active IS TRUE"),
+        ),
         CheckConstraint("source_record_a_id < source_record_b_id", name="chk_pair_constraint_order"),
     )
 
@@ -105,5 +113,6 @@ class PairDecisionConstraint(Base):
     source_record_b_id = Column(GUIDType, ForeignKey("source_records.id", ondelete="CASCADE"), nullable=False, index=True)
     constraint_type = Column(String(50), nullable=False, default="MUST_NOT_MERGE")
     review_decision_id = Column(GUIDType, ForeignKey("review_decisions.id", ondelete="RESTRICT"), nullable=False, index=True)
+    superseded_by_decision_id = Column(GUIDType, ForeignKey("review_decisions.id", ondelete="SET NULL"), nullable=True, index=True)
     is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))

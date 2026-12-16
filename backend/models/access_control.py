@@ -1,12 +1,13 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import Column, String, Boolean, Text, ForeignKey, CheckConstraint, UniqueConstraint, PrimaryKeyConstraint
+from sqlalchemy import Column, Integer, String, Boolean, Text, ForeignKey, CheckConstraint, UniqueConstraint, PrimaryKeyConstraint
 from backend.models.base import Base, GUIDType, ISOUtcDateTime
 
 class User(Base):
     __tablename__ = "users"
     __table_args__ = (
         CheckConstraint("status IN ('ACTIVE', 'REVOKED', 'SUSPENDED')", name="chk_user_status"),
+        CheckConstraint("token_version >= 1", name="chk_user_token_version_positive"),
     )
 
     id = Column(GUIDType, primary_key=True, default=uuid.uuid4)
@@ -16,6 +17,8 @@ class User(Base):
     full_name = Column(String(255), nullable=False)
     status = Column(String(50), nullable=False, default="ACTIVE")
     is_active = Column(Boolean, nullable=False, default=True)
+    revoked_at = Column(ISOUtcDateTime, nullable=True)
+    token_version = Column(Integer, nullable=False, default=1, server_default="1")
     created_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
@@ -59,3 +62,29 @@ class RolePermission(Base):
     role_id = Column(GUIDType, ForeignKey("roles.id", ondelete="CASCADE"), nullable=False, index=True)
     permission_id = Column(GUIDType, ForeignKey("permissions.id", ondelete="CASCADE"), nullable=False, index=True)
     granted_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class UserAccessScope(Base):
+    """SEC 01 & SEC 03: Scopes user visibility by source system, entity type, and access_label."""
+    __tablename__ = "user_access_scopes"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "source_system_id", "entity_type", "access_label",
+            name="uq_user_access_scope",
+        ),
+        CheckConstraint(
+            "entity_type IS NULL OR entity_type IN ('ACCOUNT', 'CONTACT')",
+            name="chk_user_scope_entity_type",
+        ),
+    )
+
+    id = Column(GUIDType, primary_key=True, default=uuid.uuid4)
+    user_id = Column(GUIDType, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    source_system_id = Column(GUIDType, ForeignKey("source_systems.id", ondelete="CASCADE"), nullable=True, index=True)
+    entity_type = Column(String(50), nullable=True, index=True)
+    access_label = Column(String(100), nullable=True, index=True)
+    can_export = Column(Boolean, nullable=False, default=False)
+    granted_by = Column(GUIDType, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    granted_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    revoked_at = Column(ISOUtcDateTime, nullable=True)
+    is_active = Column(Boolean, nullable=False, default=True, index=True)
