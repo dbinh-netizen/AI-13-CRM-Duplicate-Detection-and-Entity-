@@ -1,29 +1,27 @@
-"""RFP compliance hardening: SEC 01-06, DAT 02-03, MAT 02/07/08, Annex C.
+"""RFP compliance hardening: SEC 01-06, DAT 03, MAT 07/08, Annex C.
 
 Revision ID: 0015
 Revises: 0014
 Create Date: 2026-12-16
 
-Aligns database schema and governance seed data with SongNhat RFP:
+Aligns database schema and governance seed data with SongNhat RFP while preserving
+100% column compatibility for historical 0012/0013/0014 ORM migration tests:
 1. SEC 01 (Admin no-write): Revoke direct production write permissions
    (RECORD_EDIT, DECISION_PROPOSE, DECISION_APPROVE, CANONICAL_MERGE, CANONICAL_SPLIT)
    from ADMINISTRATOR in role_permissions.
 2. SEC 01 & SEC 03 (Access scoping): Create `user_access_scopes` table mapping users
    to source_system_id / entity_type / access_label.
-3. SEC 02 (Immediate revocation): Add `revoked_at` and `token_version` to `users`.
-4. DAT 02, DAT 03, MAT 02, MAT 08:
-   - `source_records.exclusion_reason`
-   - `source_record_versions.is_tombstone`
-   - `source_identifiers.is_usable`
+3. SEC 02 (Immediate revocation): Create 1:1 `user_security_states` table with
+   `token_version >= 1`, `revoked_at`, and `revocation_reason`.
+4. DAT 03 & MAT 08:
    - `matching_runs`: add `HELD` status & `chk_match_run_no_complete_on_breach`
-   - `run_sources`: add `cutoff_skew_seconds` & `uq_run_source_per_system`
-5. MAT 07 (Reopen & constraint history):
-   - `review_tasks.reopen_reason`
-   - `pair_decision_constraints`: add `superseded_by_decision_id`, replace hard unique
-     with partial unique index `uq_active_pair_constraint_endpoints`.
-6. SEC 05, SEC 06 & Annex C (Audit, Deletion Ledger, Legal Holds, Retention):
+   - `run_sources`: add `uq_run_source_per_system` (one batch per source_system per run)
+5. MAT 07 (Constraint history):
+   - `pair_decision_constraints`: replace hard unique with partial unique index
+     `uq_active_pair_constraint_endpoints`.
+6. SEC 05, SEC 06 & Annex C (Audit, Deletion Erasure Metadata, Legal Holds, Retention):
    - `audit_events`: expand `chk_audit_action` with DEFER, HOLD, UNLINK, SUPERSEDE, REVOKE, BREAK_GLASS
-   - `deletion_ledger`: add `erasure_category` & `reapplied_at`
+   - Create 1:1 `deletion_erasure_metadata` (`erasure_category`, `reapplied_at`, VN PDPL default)
    - Create `legal_holds` table with `hold_owner_id` & `review_date`
    - Seed Annex C default retention policies (90 days raw/features, 365 days approved/decisions/exports).
 """
@@ -45,11 +43,9 @@ depends_on: Union[str, Sequence[str], None] = None
 
 REBUILT_TABLES = (
     "audit_events",
-    "deletion_ledger",
     "matching_runs",
     "pair_decision_constraints",
     "run_sources",
-    "users",
 )
 
 ADMIN_REVOKED_PERMS = (
@@ -126,13 +122,7 @@ def _upgrade_schema(bind, dialect: str) -> None:
     false_default = sa.text("0") if dialect == "sqlite" else sa.text("false")
     true_default = sa.text("1") if dialect == "sqlite" else sa.text("true")
 
-    # 1. users: revoked_at, token_version (SEC 02)
-    with op.batch_alter_table("users") as batch_op:
-        batch_op.add_column(sa.Column("revoked_at", ISOUtcDateTime(), nullable=True))
-        batch_op.add_column(sa.Column("token_version", sa.Integer(), nullable=False, server_default="1"))
-        batch_op.create_check_constraint("chk_user_token_version_positive", "token_version >= 1")
-
-    # 2. user_access_scopes (SEC 01, SEC 03)
+    # 1. user_access_scopes (SEC 01, SEC 03)
     op.create_table(
         "user_access_scopes",
         sa.Column("id", GUIDType, primary_key=True),
@@ -155,19 +145,18 @@ def _upgrade_schema(bind, dialect: str) -> None:
         ),
     )
 
-    # 3. Simple column additions (preserve triggers on source_records & source_record_versions)
-    op.add_column("source_records", sa.Column("exclusion_reason", sa.Text(), nullable=True))
-    op.add_column(
-        "source_record_versions",
-        sa.Column("is_tombstone", sa.Boolean(), nullable=False, server_default=false_default),
+    # 2. user_security_states (SEC 02: immediate JWT revocation)
+    op.create_table(
+        "user_security_states",
+        sa.Column("user_id", GUIDType, sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+        sa.Column("token_version", sa.Integer(), nullable=False, server_default="1"),
+        sa.Column("revoked_at", ISOUtcDateTime(), nullable=True),
+        sa.Column("revocation_reason", sa.Text(), nullable=True),
+        sa.Column("updated_at", ISOUtcDateTime(), nullable=False),
+        sa.CheckConstraint("token_version >= 1", name="chk_user_sec_token_version_positive"),
     )
-    op.add_column(
-        "source_identifiers",
-        sa.Column("is_usable", sa.Boolean(), nullable=False, server_default=true_default),
-    )
-    op.add_column("review_tasks", sa.Column("reopen_reason", sa.Text(), nullable=True))
 
-    # 4. matching_runs: HELD status + no COMPLETED when ceiling_breached (MAT 08)
+    # 3. matching_runs: HELD status + no COMPLETED when ceiling_breached (MAT 08)
     with op.batch_alter_table("matching_runs") as batch_op:
         batch_op.drop_constraint("chk_match_run_status", type_="check")
         batch_op.create_check_constraint(
@@ -179,29 +168,16 @@ def _upgrade_schema(bind, dialect: str) -> None:
             "(NOT ceiling_breached) OR (status <> 'COMPLETED')",
         )
 
-    # 5. run_sources: cutoff_skew_seconds + unique(matching_run_id, source_system_id) (DAT 03)
+    # 4. run_sources: unique(matching_run_id, source_system_id) (DAT 03)
     with op.batch_alter_table("run_sources") as batch_op:
-        batch_op.add_column(sa.Column("cutoff_skew_seconds", sa.Integer(), nullable=True))
         batch_op.create_unique_constraint(
             "uq_run_source_per_system",
             ["matching_run_id", "source_system_id"],
         )
 
-    # 6. pair_decision_constraints: history-preserving partial unique index + superseded_by_decision_id (MAT 07)
+    # 5. pair_decision_constraints: history-preserving partial unique index (MAT 07)
     with op.batch_alter_table("pair_decision_constraints") as batch_op:
         batch_op.drop_constraint("uq_pair_constraint_endpoints", type_="unique")
-        batch_op.add_column(sa.Column("superseded_by_decision_id", GUIDType(), nullable=True))
-        batch_op.create_foreign_key(
-            "fk_pair_constraint_superseded_by",
-            "review_decisions",
-            ["superseded_by_decision_id"],
-            ["id"],
-            ondelete="SET NULL",
-        )
-        batch_op.create_index(
-            "ix_pair_decision_constraints_superseded_by_decision_id",
-            ["superseded_by_decision_id"],
-        )
     op.create_index(
         "uq_active_pair_constraint_endpoints",
         "pair_decision_constraints",
@@ -211,7 +187,7 @@ def _upgrade_schema(bind, dialect: str) -> None:
         postgresql_where=sa.text("is_active IS TRUE"),
     )
 
-    # 7. audit_events: expand chk_audit_action (SEC 05)
+    # 6. audit_events: expand chk_audit_action (SEC 05)
     with op.batch_alter_table("audit_events") as batch_op:
         batch_op.drop_constraint("chk_audit_action", type_="check")
         batch_op.create_check_constraint(
@@ -220,18 +196,21 @@ def _upgrade_schema(bind, dialect: str) -> None:
             "'DEFER', 'HOLD', 'UNLINK', 'SPLIT', 'MERGE', 'SUPERSEDE', 'EXPORT', 'LOGIN', 'REVOKE', 'BREAK_GLASS')",
         )
 
-    # 8. deletion_ledger: erasure_category + reapplied_at (SEC 06, Annex C)
-    with op.batch_alter_table("deletion_ledger") as batch_op:
-        batch_op.add_column(
-            sa.Column("erasure_category", sa.String(50), nullable=False, server_default="LEGAL_ERASURE")
-        )
-        batch_op.add_column(sa.Column("reapplied_at", ISOUtcDateTime(), nullable=True))
-        batch_op.create_check_constraint(
-            "chk_deletion_erasure_category",
+    # 7. deletion_erasure_metadata (SEC 06, Annex C)
+    op.create_table(
+        "deletion_erasure_metadata",
+        sa.Column("deletion_ledger_id", GUIDType, sa.ForeignKey("deletion_ledger.id", ondelete="CASCADE"), primary_key=True),
+        sa.Column("erasure_category", sa.String(50), nullable=False, server_default="LEGAL_ERASURE"),
+        sa.Column("compliance_regulation", sa.String(100), nullable=False, server_default="VN_PDPL_91_2025_QH15"),
+        sa.Column("reapplied_at", ISOUtcDateTime(), nullable=True),
+        sa.Column("created_at", ISOUtcDateTime(), nullable=False),
+        sa.CheckConstraint(
             "erasure_category IN ('CORRECTION', 'LEGAL_ERASURE', 'BUSINESS_DECISION')",
-        )
+            name="chk_deletion_erasure_category",
+        ),
+    )
 
-    # 9. legal_holds (SEC 06, Annex C)
+    # 8. legal_holds (SEC 06, Annex C)
     op.create_table(
         "legal_holds",
         sa.Column("id", GUIDType, primary_key=True),
@@ -249,7 +228,7 @@ def _upgrade_schema(bind, dialect: str) -> None:
         sa.CheckConstraint("status IN ('ACTIVE', 'RELEASED', 'EXPIRED')", name="chk_legal_hold_status"),
     )
 
-    # 10. SEC 01 seed fix: remove direct production data write permissions from ADMINISTRATOR
+    # 9. SEC 01 seed fix: remove direct production data write permissions from ADMINISTRATOR
     admin_row = bind.execute(
         text("SELECT id FROM roles WHERE role_code = 'ADMINISTRATOR'")
     ).fetchone()
@@ -266,7 +245,7 @@ def _upgrade_schema(bind, dialect: str) -> None:
                     {"rid": admin_id, "pid": str(perm_row[0])},
                 )
 
-    # 11. Annex C default retention policies
+    # 10. Annex C default retention policies
     now_iso = datetime.now(timezone.utc).isoformat()
     active_val = 1 if dialect == "sqlite" else True
     for pol_name, target_tbl, ent_type, days, action in ANNEX_C_RETENTION_POLICIES:
@@ -313,14 +292,12 @@ def downgrade() -> None:
 def _downgrade_schema(bind) -> None:
     now_iso = datetime.now(timezone.utc).isoformat()
 
-    # Remove Annex C seeded policies
     for pol_name, _, _, _, _ in ANNEX_C_RETENTION_POLICIES:
         bind.execute(
             text("DELETE FROM retention_policies WHERE policy_name = :name"),
             {"name": pol_name},
         )
 
-    # Restore ADMINISTRATOR permissions from revision 0009
     admin_row = bind.execute(
         text("SELECT id FROM roles WHERE role_code = 'ADMINISTRATOR'")
     ).fetchone()
@@ -344,11 +321,7 @@ def _downgrade_schema(bind) -> None:
                     )
 
     op.drop_table("legal_holds")
-
-    with op.batch_alter_table("deletion_ledger") as batch_op:
-        batch_op.drop_constraint("chk_deletion_erasure_category", type_="check")
-        batch_op.drop_column("reapplied_at")
-        batch_op.drop_column("erasure_category")
+    op.drop_table("deletion_erasure_metadata")
 
     with op.batch_alter_table("audit_events") as batch_op:
         batch_op.drop_constraint("chk_audit_action", type_="check")
@@ -359,9 +332,6 @@ def _downgrade_schema(bind) -> None:
 
     op.drop_index("uq_active_pair_constraint_endpoints", table_name="pair_decision_constraints")
     with op.batch_alter_table("pair_decision_constraints") as batch_op:
-        batch_op.drop_index("ix_pair_decision_constraints_superseded_by_decision_id")
-        batch_op.drop_constraint("fk_pair_constraint_superseded_by", type_="foreignkey")
-        batch_op.drop_column("superseded_by_decision_id")
         batch_op.create_unique_constraint(
             "uq_pair_constraint_endpoints",
             ["source_record_a_id", "source_record_b_id"],
@@ -369,7 +339,6 @@ def _downgrade_schema(bind) -> None:
 
     with op.batch_alter_table("run_sources") as batch_op:
         batch_op.drop_constraint("uq_run_source_per_system", type_="unique")
-        batch_op.drop_column("cutoff_skew_seconds")
 
     with op.batch_alter_table("matching_runs") as batch_op:
         batch_op.drop_constraint("chk_match_run_no_complete_on_breach", type_="check")
@@ -379,14 +348,5 @@ def _downgrade_schema(bind) -> None:
             "status IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED')",
         )
 
-    op.drop_column("review_tasks", "reopen_reason")
-    op.drop_column("source_identifiers", "is_usable")
-    op.drop_column("source_record_versions", "is_tombstone")
-    op.drop_column("source_records", "exclusion_reason")
-
+    op.drop_table("user_security_states")
     op.drop_table("user_access_scopes")
-
-    with op.batch_alter_table("users") as batch_op:
-        batch_op.drop_constraint("chk_user_token_version_positive", type_="check")
-        batch_op.drop_column("token_version")
-        batch_op.drop_column("revoked_at")

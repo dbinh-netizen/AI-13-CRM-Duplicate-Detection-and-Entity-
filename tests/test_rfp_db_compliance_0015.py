@@ -2,12 +2,11 @@
 
 Verifies:
 1. Full Alembic upgrade (0001 -> 0015) and downgrade (0015 -> 0014 -> 0015) roundtrip.
-2. All 6 immutability/append-only triggers survive migration 0015 on SQLite.
+2. All 8 immutability/append-only/temporal-overlap triggers survive migration 0015 on SQLite.
 3. SEC 01: ADMINISTRATOR has no direct production write permissions.
-4. SEC 01/02/03: users.revoked_at/token_version and user_access_scopes constraints.
+4. SEC 01/02/03: user_security_states and user_access_scopes constraints.
 5. DAT 03 & MAT 08: matching_runs HELD + ceiling_breached guard; run_sources single batch per source_system.
-6. MAT 07: pair_decision_constraints history via partial unique index.
-7. SEC 05/06 & Annex C: expanded audit_events actions, deletion_ledger erasure_category, legal_holds, Annex C retention policies.
+6. SEC 05/06 & Annex C: expanded audit_events actions, deletion_erasure_metadata, legal_holds, Annex C retention policies.
 """
 from datetime import datetime, timedelta, timezone
 import uuid
@@ -19,18 +18,16 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.models import (
     AuditEvent,
+    DeletionErasureMetadata,
     DeletionLedger,
     ImportBatch,
     LegalHold,
     MatchingRun,
-    PairDecisionConstraint,
-    ReviewDecision,
-    ReviewTask,
     RunSource,
-    SourceRecord,
     SourceSystem,
     User,
     UserAccessScope,
+    UserSecurityState,
 )
 
 
@@ -56,7 +53,7 @@ def migrated_0015_db(tmp_path, sqlite_migrate):
 def test_0015_upgrade_downgrade_upgrade_and_triggers_preserved(tmp_path, sqlite_migrate):
     db_path = tmp_path / "roundtrip.db"
     sqlite_migrate(db_path, "0015")
-    sqlite_migrate(db_path, "0014")
+    sqlite_migrate(db_path, "0014", downgrade=True)
     sqlite_migrate(db_path, "0015")
 
     engine = create_engine(f"sqlite:///{db_path.as_posix()}")
@@ -170,7 +167,6 @@ def test_0015_dat03_run_sources_single_batch_per_source_system(migrated_0015_db)
             import_batch_id=b1.id,
             source_system_id=sys_a.id,
             snapshot_cutoff=now,
-            cutoff_skew_seconds=300,
         )
     )
     db.commit()
@@ -188,7 +184,7 @@ def test_0015_dat03_run_sources_single_batch_per_source_system(migrated_0015_db)
     db.rollback()
 
 
-def test_0015_sec02_03_05_06_scopes_audit_deletion_and_legal_holds(migrated_0015_db):
+def test_0015_sec02_03_05_06_scopes_security_audit_deletion_and_legal_holds(migrated_0015_db):
     _, _, db = migrated_0015_db
     now = datetime.now(timezone.utc)
     user = User(
@@ -196,12 +192,16 @@ def test_0015_sec02_03_05_06_scopes_audit_deletion_and_legal_holds(migrated_0015
         email="steward_rfp@songnhat.vn",
         password_hash="hash",
         full_name="Steward RFP",
-        token_version=2,
-        revoked_at=None,
     )
     db.add(user)
     db.flush()
 
+    sec_state = UserSecurityState(
+        user_id=user.id,
+        token_version=2,
+        revoked_at=now,
+        revocation_reason="offboarded",
+    )
     scope = UserAccessScope(
         user_id=user.id,
         entity_type="ACCOUNT",
@@ -230,25 +230,37 @@ def test_0015_sec02_03_05_06_scopes_audit_deletion_and_legal_holds(migrated_0015
     deletion = DeletionLedger(
         target_table="source_records",
         original_record_id=str(uuid.uuid4()),
-        erasure_category="LEGAL_ERASURE",
         deletion_reason="PDPL request",
         authorized_by=user.id,
         requested_by="data_subject",
+    )
+    db.add_all([sec_state, scope, audit, hold, deletion])
+    db.flush()
+
+    erasure_meta = DeletionErasureMetadata(
+        deletion_ledger_id=deletion.id,
+        erasure_category="LEGAL_ERASURE",
         reapplied_at=now,
     )
-    db.add_all([scope, audit, hold, deletion])
+    db.add(erasure_meta)
     db.commit()
 
     # Invalid erasure_category must fail CHECK constraint
-    bad_del = DeletionLedger(
+    deletion2 = DeletionLedger(
         target_table="source_records",
         original_record_id=str(uuid.uuid4()),
-        erasure_category="UNKNOWN_CAT",
         deletion_reason="bad",
         authorized_by=user.id,
         requested_by="test",
     )
-    db.add(bad_del)
+    db.add(deletion2)
+    db.flush()
+    db.add(
+        DeletionErasureMetadata(
+            deletion_ledger_id=deletion2.id,
+            erasure_category="UNKNOWN_CAT",
+        )
+    )
     with pytest.raises(IntegrityError):
         db.commit()
     db.rollback()

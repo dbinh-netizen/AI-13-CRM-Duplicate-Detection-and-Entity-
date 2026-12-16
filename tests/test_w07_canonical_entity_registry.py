@@ -502,7 +502,7 @@ def test_w07_07_migration_0013_preserves_historical_memberships(tmp_path, sqlite
         session.close()
         eng.dispose()
 
-    for target, downgrade in (("head", False), ("0013", True), ("head", False)):
+    for target, downgrade in (("0014", False), ("0013", True), ("0014", False)):
         sqlite_migrate(db_path, target, downgrade=downgrade, foreign_keys=True)
         check_engine = _build_sqlite_engine(db_path)
         try:

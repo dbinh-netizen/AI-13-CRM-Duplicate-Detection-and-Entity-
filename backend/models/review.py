@@ -65,7 +65,6 @@ class ReviewTask(Base):
     assigned_to = Column(GUIDType, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     status = Column(String(50), nullable=False, default="OPEN")
     priority = Column(String(20), nullable=False, default="MEDIUM")
-    reopen_reason = Column(Text, nullable=True)
     created_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
@@ -113,6 +112,5 @@ class PairDecisionConstraint(Base):
     source_record_b_id = Column(GUIDType, ForeignKey("source_records.id", ondelete="CASCADE"), nullable=False, index=True)
     constraint_type = Column(String(50), nullable=False, default="MUST_NOT_MERGE")
     review_decision_id = Column(GUIDType, ForeignKey("review_decisions.id", ondelete="RESTRICT"), nullable=False, index=True)
-    superseded_by_decision_id = Column(GUIDType, ForeignKey("review_decisions.id", ondelete="SET NULL"), nullable=True, index=True)
     is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))

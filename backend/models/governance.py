@@ -51,23 +51,34 @@ class DeletionLedger(Base):
     __tablename__ = "deletion_ledger"
     __table_args__ = (
         UniqueConstraint("target_table", "original_record_id", name="uq_deletion_record_target"),
-        CheckConstraint(
-            "erasure_category IN ('CORRECTION', 'LEGAL_ERASURE', 'BUSINESS_DECISION')",
-            name="chk_deletion_erasure_category",
-        ),
     )
 
     id = Column(GUIDType, primary_key=True, default=uuid.uuid4)
     target_table = Column(String(100), nullable=False)
     original_record_id = Column(String(100), nullable=False, index=True)
-    erasure_category = Column(String(50), nullable=False, default="LEGAL_ERASURE")
     deletion_reason = Column(Text, nullable=False)
     authorized_by = Column(GUIDType, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
     requested_by = Column(String(100), nullable=False)
     compliance_regulation = Column(String(100), nullable=False, default="VN_PDPL_91_2025_QH15")
     tombstone_payload = Column(JSON, nullable=True)
     deleted_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class DeletionErasureMetadata(Base):
+    """SEC 06 & Annex C: Categorizes deletion ledger entries and tracks restore reapplication."""
+    __tablename__ = "deletion_erasure_metadata"
+    __table_args__ = (
+        CheckConstraint(
+            "erasure_category IN ('CORRECTION', 'LEGAL_ERASURE', 'BUSINESS_DECISION')",
+            name="chk_deletion_erasure_category",
+        ),
+    )
+
+    deletion_ledger_id = Column(GUIDType, ForeignKey("deletion_ledger.id", ondelete="CASCADE"), primary_key=True)
+    erasure_category = Column(String(50), nullable=False, default="LEGAL_ERASURE")
+    compliance_regulation = Column(String(100), nullable=False, default="VN_PDPL_91_2025_QH15")
     reapplied_at = Column(ISOUtcDateTime, nullable=True)
+    created_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
 
 
 class LegalHold(Base):

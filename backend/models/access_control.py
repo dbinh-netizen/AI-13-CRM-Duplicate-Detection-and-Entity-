@@ -7,7 +7,6 @@ class User(Base):
     __tablename__ = "users"
     __table_args__ = (
         CheckConstraint("status IN ('ACTIVE', 'REVOKED', 'SUSPENDED')", name="chk_user_status"),
-        CheckConstraint("token_version >= 1", name="chk_user_token_version_positive"),
     )
 
     id = Column(GUIDType, primary_key=True, default=uuid.uuid4)
@@ -17,8 +16,6 @@ class User(Base):
     full_name = Column(String(255), nullable=False)
     status = Column(String(50), nullable=False, default="ACTIVE")
     is_active = Column(Boolean, nullable=False, default=True)
-    revoked_at = Column(ISOUtcDateTime, nullable=True)
-    token_version = Column(Integer, nullable=False, default=1, server_default="1")
     created_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
@@ -88,3 +85,17 @@ class UserAccessScope(Base):
     granted_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     revoked_at = Column(ISOUtcDateTime, nullable=True)
     is_active = Column(Boolean, nullable=False, default=True, index=True)
+
+
+class UserSecurityState(Base):
+    """SEC 02: Immediate JWT/session revocation state separated 1:1 from users profile."""
+    __tablename__ = "user_security_states"
+    __table_args__ = (
+        CheckConstraint("token_version >= 1", name="chk_user_sec_token_version_positive"),
+    )
+
+    user_id = Column(GUIDType, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    token_version = Column(Integer, nullable=False, default=1, server_default="1")
+    revoked_at = Column(ISOUtcDateTime, nullable=True)
+    revocation_reason = Column(Text, nullable=True)
+    updated_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
