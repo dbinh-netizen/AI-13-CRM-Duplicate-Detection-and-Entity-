@@ -9,7 +9,7 @@ reviewed_snapshot, evidence_snapshot, raw audit details_payload) are never retur
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Dict, List, Literal, Optional
+from typing import Dict, List, Literal, Optional, Union
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -23,6 +23,22 @@ MembershipStatusLiteral = Literal["USABLE", "HELD", "SUPERSEDED", "RETRACTED"]
 class RegistryErrorDetail(BaseModel):
     code: str
     message: str
+    source_record_id: Optional[str] = None
+    active_membership_ids: Optional[List[str]] = None
+
+
+class RegistryValidationIssue(BaseModel):
+    loc: List[Union[str, int]]
+    msg: str
+    type: str
+
+
+class RegistryErrorEnvelope(BaseModel):
+    detail: RegistryErrorDetail
+
+
+class RegistryValidationEnvelope(BaseModel):
+    detail: Union[RegistryErrorDetail, List[RegistryValidationIssue]]
 
 
 class RegistryWarning(BaseModel):

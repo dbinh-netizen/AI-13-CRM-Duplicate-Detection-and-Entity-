@@ -129,3 +129,28 @@
 Full SQLite regression: 372 passed. Focused W07: 36 passed. OpenAPI: 26/26 checks passed (45 paths, 46 operations). Original database unchanged. PostgreSQL: BLOCKED (Docker Engine unavailable). FE integration: PARTIAL. QA and formal contract approval: NOT_VERIFIED. Local pytest 9.2.0 differs from pinned 8.3.3.
 
 BE_CONFIRMED - PENDING TEAM REVIEW. HTTP and access-label policy remain PROPOSED_W07. Existing 19 rules retained; PostgreSQL locking remains unverified.
+
+## PR #27 Part 1C Governance and Verification Status — 2026-12-16
+
+The existing 19 W07 rules remain proposals and implementation notes; they are not formally approved rules and do not resolve the separate 37 Pending Rules. `PROPOSED_W07` and `BE_CONFIRMED – PENDING TEAM REVIEW` remain unchanged.
+
+### PM Decision Log application
+
+- **PM-27-08:** Keep BE27-01 HTTP 422 compatibility and BE27-02 OpenAPI error-envelope remediation, with runtime codes and payload semantics unchanged.
+- **PM-27-09 and PM-27-10:** Integrate the already implemented explicit pair activation and preserve exactly six Registry GET operations. Approval never activates identity; no lookup alias is introduced.
+- **PM-27-11:** Defer Registry detail membership shape, canonical lookup, source mapping/field names, pagination, provenance UI, and activation UI to W08. Frontend and end-to-end acceptance remain untouched.
+- **PM-27-12 and PM-27-13:** Keep the temporary `PROPOSED_W07` access-label policy fail-closed for any record not explicitly eligible as `internal_sales`, including administrator requests. Preserve exact-match placeholder normalization and raw-source immutability; `NA`, `NONE`, and `UNKNOWN` await Data/AI/BA review.
+- **PM-27-14:** Cluster, cross-entity merge/redirect, DISTINCT persistence/split, singleton activation, unsupported golden-record writes, CRM writeback, export/download, and legacy approval remain fail-closed.
+- **PM-27-15 and PM-27-16:** Extend only the existing PostgreSQL verification harness. Actual PostgreSQL runtime PASS remains mandatory before merge; runtime is pending CI.
+- **PM-27-17:** Jira acceptance `NOT_VERIFIED`; QA `PENDING`; G0 `PENDING`; Data/API Contract v0.6, final Activation Policy, and access-label matrix approval remain pending.
+- **PM-27-18 and PM-27-19:** No real CRM deployment. Part 1C authorizes only controlled technical integration, synthetic test data, documentation, local verification, and a local checkpoint; it does not authorize push, PR approval, or merge.
+
+### Part 1C evidence
+
+- Focused SQLite regression: 336 passed, 260 warnings, 0 failures, 0 skips, exit 0, 664.80 seconds.
+- Full SQLite regression: 372 passed, 260 warnings, 0 failures, 0 skips, exit 0, 1131.14 seconds. Part 1B's historical result remains recorded as 372 passed, 260 warnings, 0 failures, 0 skips, 613.07 seconds.
+- Runtime versions: Python 3.12.10, pytest 8.3.3, FastAPI 0.115.0, Starlette 0.38.6.
+- PostgreSQL cases PG27-01 through PG27-10 are implemented in the existing verifier plan. The plan statically collected 59 test selections / 80 case IDs; collection was not execution. Docker is unavailable locally, so the PostgreSQL runtime status is `POSTGRESQL_RUNTIME_PENDING_CI`. No runtime PASS is claimed.
+- The existing PostgreSQL 15 CI governance job runs the W07 cases, alongside the separate PostgreSQL intake-concurrency job. CI must show each required case executed and passed, with no skips or omissions.
+
+W08 remains responsible for the listed Frontend contract reconciliation. Public legacy read endpoints and the unapproved access-label matrix continue to block deployment with real CRM data.

@@ -62,3 +62,23 @@ Full SQLite regression: 372 passed. Focused W07: 36 passed. OpenAPI: 26/26 check
 | Provenance / activation UI | Dedicated endpoints | NOT_VERIFIED |
 
 All six Registry GET operations and explicit Activation POST declare BearerAuth. Activation request permits only optional expected_task_id, expected_candidate_version and expected_snapshot_fingerprint. Empty JSON does not bypass safety checks. No generic lookup endpoint or FE source changes introduced. Deprecated does not necessarily mean disabled; runtime tests establish fail-closed behavior.
+
+## PR #27 Part 1C Contract Reconciliation — 2026-12-16
+
+PM decisions PM-27-08 through PM-27-19 are applied for limited technical integration. BE27-01 HTTP 422 compatibility and BE27-02 OpenAPI error-envelope fixes remain intact. The runtime error codes, payload semantics, and regression assertions are preserved. Adjudication at `POST /api/review/tasks/{task_id}/adjudicate` remains separate from explicit activation at `POST /api/canonical/decisions/{decision_id}/activate`; approval alone never creates canonical identity links.
+
+The six Registry GETs remain the supported Registry contract: entity list, entity detail by UUID, detail by canonical code, mappings, source-record link history, and provenance. There is no `/api/canonical/lookup` route or alias. Runtime OpenAPI verification passed with 45 paths and 46 operations, unique operation IDs, BearerAuth on all six GETs and explicit Activation, and the implemented 403/422 error-envelope schemas. Invalid registry parameters returned HTTP 422; disabled legacy approval, singleton, write, export, and download operations retain their fail-closed behavior.
+
+| Integration item | Part 1C status |
+|---|---|
+| Explicit pair activation | Supported only after approved Maker-Checker guards; activation remains an explicit second operation. `ReviewDecision.is_active` remains false. |
+| Access label | `PROPOSED_W07`; only eligible `internal_sales` records pass. Restricted, missing, empty, and unrecognized values remain denied, including for administrators. Formal approval is pending. |
+| Placeholder normalization | Existing exact-match handling is preserved. `NA`, `NONE`, and `UNKNOWN` remain pending Data/AI/BA review; source payload immutability remains in force. |
+| Unsupported scenarios | Cluster activation, cross-entity merge/redirect, DISTINCT persistence/split, singleton auto-activation, unsupported golden-record writes, CRM writeback, export/download, and legacy approval remain fail-closed. |
+| Frontend | No Frontend file changed and no end-to-end acceptance is claimed. W08 owns detail membership mapping, lookup reconciliation, source mapping and field names, pagination, provenance UI, and activation UI. |
+
+The focused SQLite regression passed (336 passed, 260 warnings, no failures or skips). The full suite passed (372 passed, 260 warnings, no failures or skips; exit 0; 1131.14 seconds). Runtime versions were Python 3.12.10, pytest 8.3.3, FastAPI 0.115.0, and Starlette 0.38.6. The BE27-01 remediation retest passed (3 passed, 2 warnings). Historical results above remain preserved.
+
+The PostgreSQL harness adds registered W07 Registry and Explicit Pair Activation cases under PG27-01 through PG27-10. Plan collection found 59 test selections and 80 case IDs; collection is not execution. Static selection and failure-propagation checks passed. PostgreSQL runtime is `POSTGRESQL_RUNTIME_PENDING_CI` because Docker is unavailable locally. The existing GitHub Actions PostgreSQL 15 governance job executes the registered plan, and its runtime report/log evidence remains a mandatory merge gate.
+
+Contract and acceptance statuses remain: `PROPOSED_W07`; `BE_CONFIRMED – PENDING TEAM REVIEW`; formal Jira acceptance `NOT_VERIFIED`; QA `PENDING`; G0 `PENDING`; Data/API Contract v0.6, final Activation Policy, and final access-label matrix approval pending. The 19 W07 rules do not resolve the separate 37 Pending Rules. Deployment with real CRM data is not authorized; public legacy read endpoints and the unapproved access-label matrix remain blockers.

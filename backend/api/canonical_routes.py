@@ -22,7 +22,8 @@ from backend.api.canonical_schemas import (
     CanonicalEntityDetailResponse,
     CanonicalEntityListResponse,
     CanonicalProvenanceResponse,
-    RegistryErrorDetail,
+    RegistryErrorEnvelope,
+    RegistryValidationEnvelope,
     SourceRecordLinksResponse,
     SourceToCanonicalMappingResponse,
 )
@@ -555,7 +556,7 @@ def _handle_registry_exception(exc: Exception) -> HTTPException:
         )
     if isinstance(exc, RegistryValidationError):
         return HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={"code": exc.code, "message": exc.message},
         )
     raise exc
@@ -576,11 +577,11 @@ def _authorize_canonical_registry_read(db: Session, user: UserContext):
 
 
 _CANONICAL_READ_RESPONSES = {
-    401: {"model": RegistryErrorDetail, "description": "Missing or invalid Bearer JWT"},
-    403: {"model": RegistryErrorDetail, "description": "Inactive/revoked user, missing DB permission, or restricted access_label"},
-    404: {"model": RegistryErrorDetail, "description": "Canonical entity or source record not found"},
-    409: {"model": RegistryErrorDetail, "description": "Pre-0014 registry integrity conflict (e.g. multiple active memberships)"},
-    422: {"model": RegistryErrorDetail, "description": "Invalid identifier, enum filter, or lookup parameter combination"},
+    401: {"model": RegistryErrorEnvelope, "description": "Missing or invalid Bearer JWT"},
+    403: {"model": RegistryErrorEnvelope, "description": "Inactive/revoked user, missing DB permission, or restricted access_label"},
+    404: {"model": RegistryErrorEnvelope, "description": "Canonical entity or source record not found"},
+    409: {"model": RegistryErrorEnvelope, "description": "Pre-0014 registry integrity conflict (e.g. multiple active memberships)"},
+    422: {"model": RegistryValidationEnvelope, "description": "Invalid identifier, enum filter, or lookup parameter combination"},
 }
 
 
@@ -796,11 +797,11 @@ def get_source_record_canonical_links(
         "policy, DISTINCT persistence/split, and singleton auto-activation remain fail-closed."
     ),
     responses={
-        401: {"model": RegistryErrorDetail, "description": "Missing or invalid Bearer JWT"},
-        403: {"model": RegistryErrorDetail, "description": "Inactive/revoked user, missing DB permission, proposer self-activation, or restricted access_label"},
-        404: {"model": RegistryErrorDetail, "description": "ReviewDecision not found"},
-        409: {"model": RegistryErrorDetail, "description": "Stale snapshot/version, conflict blocker, invalid decision/task state, concurrency conflict, or unsupported activation scenario"},
-        422: {"model": RegistryErrorDetail, "description": "Invalid decision_id UUID or activation request payload"},
+        401: {"model": RegistryErrorEnvelope, "description": "Missing or invalid Bearer JWT"},
+        403: {"model": RegistryErrorEnvelope, "description": "Inactive/revoked user, missing DB permission, proposer self-activation, or restricted access_label"},
+        404: {"model": RegistryErrorEnvelope, "description": "ReviewDecision not found"},
+        409: {"model": RegistryErrorEnvelope, "description": "Stale snapshot/version, conflict blocker, invalid decision/task state, concurrency conflict, or unsupported activation scenario"},
+        422: {"model": RegistryValidationEnvelope, "description": "Invalid decision_id UUID or activation request payload"},
     },
 )
 def activate_canonical_from_decision(

@@ -365,3 +365,26 @@ Full SQLite regression: 372 passed. Focused W07: 36 passed. OpenAPI: 26/26 check
 | Provenance / activation UI | Dedicated endpoints | NOT_VERIFIED |
 
 All six Registry GET operations and explicit Activation POST declare BearerAuth. Activation request permits only optional expected_task_id, expected_candidate_version and expected_snapshot_fingerprint. Empty JSON does not bypass safety checks. No generic lookup endpoint or FE source changes introduced. Deprecated does not necessarily mean disabled; runtime tests establish fail-closed behavior.
+
+## PR #27 Part 1C Integration and PostgreSQL Verification — 2026-12-16
+
+The Registry remains `PROPOSED_W07`; this review is technical integration evidence, not policy approval or Jira acceptance. PM-27-08 through PM-27-19 preserve the BE27-01/02 fixes, the six GET contract, explicit-only pair activation, fail-closed access labels, current placeholder normalization, unsupported activation/write restrictions, pending formal decisions, and the no-real-CRM deployment limit. No Frontend files changed.
+
+The six GET operations remain:
+
+1. `GET /api/canonical/entities`
+2. `GET /api/canonical/entities/by-code/{canonical_code}`
+3. `GET /api/canonical/entities/{canonical_id}`
+4. `GET /api/canonical/mappings`
+5. `GET /api/canonical/source-records/{source_record_id}/links`
+6. `GET /api/canonical/entities/{canonical_id}/provenance`
+
+There is no `/api/canonical/lookup` alias. Explicit Activation remains a separate `POST /api/canonical/decisions/{decision_id}/activate` after approval; approval alone creates no membership. `ReviewDecision.is_active` remains false. Only the existing approved pair `DUPLICATE`/`MERGE` scenario is supported. Cluster, cross-entity merge/redirect, DISTINCT persistence/split, singleton activation, unsupported golden-record writes, CRM writeback, export/download, and legacy approval remain fail-closed.
+
+The Part 1C runtime OpenAPI check passed: 45 paths, 46 operations, unique operation IDs, BearerAuth for all six GETs and explicit Activation, and matching 403/422 error-envelope declarations. The HTTP 422 and disabled-endpoint retests passed. The focused SQLite suite passed (336 tests); full SQLite passed (372 tests, 260 warnings, 0 failures/skips, 1131.14 seconds). Runtime versions: Python 3.12.10, pytest 8.3.3, FastAPI 0.115.0, Starlette 0.38.6.
+
+The existing PostgreSQL harness now registers PG27-01 through PG27-10, covering populated Registry reads, fresh migration 0014, explicit Maker-Checker activation, same-decision and overlapping-record concurrency, `ACTIVATED`/`REUSED` retries, partial/superseded states, atomic rollback, temporal integrity, pool segregation, self-redirect restrictions, stale evidence/conflicts, RBAC, access labels, metadata redaction, and inherited PostgreSQL regression coverage. Static verification passed; the plan collected 59 test selections and 80 case IDs. It did not execute those tests. Docker is unavailable locally, so status is `POSTGRESQL_RUNTIME_PENDING_CI`; actual PostgreSQL PASS is a mandatory merge gate.
+
+The access-label rule remains temporary `PROPOSED_W07`: only eligible `internal_sales` data may be read or activated; restricted, missing, empty, and unrecognized labels are denied with no administrator bypass. The final access-label matrix and Activation Policy remain unapproved. The existing exact-match placeholder set is unchanged; `NA`, `NONE`, and `UNKNOWN` remain pending Data/AI/BA review. Raw source and source-version records remain immutable.
+
+W08 dependencies: Canonical Detail membership mapping, lookup endpoint reconciliation, source-to-canonical mapping, source-system/source-version field reconciliation, Registry pagination, provenance UI, and explicit Activation UI. End-to-end Frontend acceptance is not claimed. Formal Jira acceptance is `NOT_VERIFIED`; QA and G0 are `PENDING`; Data/API Contract v0.6 and the separate 37 Pending Rules remain pending. Public legacy read endpoints and the unapproved access-label matrix block any real CRM deployment.

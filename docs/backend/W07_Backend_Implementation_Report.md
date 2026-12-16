@@ -160,3 +160,63 @@ python -B .github/verification/verify_postgresql_w06.py --run-disposable-docker
 Full SQLite regression: 372 passed. Focused W07: 36 passed. OpenAPI: 26/26 checks passed (45 paths, 46 operations). Original database unchanged. PostgreSQL: BLOCKED (Docker Engine unavailable). FE integration: PARTIAL. QA and formal contract approval: NOT_VERIFIED. Local pytest 9.2.0 differs from pinned 8.3.3.
 
 PR / CI / merge: PENDING. Local verification does not constitute Jira acceptance.
+
+## PR #27 Part 1C Integration Review — 2026-12-16
+
+### Approved PM decisions
+
+| Decision | Integration record |
+|---|---|
+| PM-27-08 | Preserve BE27-01 HTTP 422 compatibility and BE27-02 OpenAPI error-envelope corrections, including runtime codes and payload semantics. |
+| PM-27-09 | Integrate only the existing explicit pair activation path. Adjudication and activation remain separate operations; approval alone creates no identity links. |
+| PM-27-10 | Preserve exactly six Registry GETs; no `/api/canonical/lookup` alias was added. |
+| PM-27-11 | Defer detail membership mapping, generic lookup reconciliation, source mapping, source field names, pagination, provenance UI, and activation UI to W08. No Frontend changes or end-to-end claim. |
+| PM-27-12 | Keep `PROPOSED_W07` access-label checks fail-closed for `internal_sales`; restricted, missing, empty, and unknown values remain denied, including for administrators. Not formally approved. |
+| PM-27-13 | Preserve exact placeholder handling and raw-source immutability. `NA`, `NONE`, and `UNKNOWN` remain pending review; W04/KAN-38 intake was not refactored. |
+| PM-27-14 | Preserve fail-closed cluster, cross-entity merge/redirect, DISTINCT persistence/split, singleton, unsupported golden-record, CRM writeback, export/download, and legacy approval restrictions. |
+| PM-27-15 | Extend only the existing PostgreSQL verification harness. No schema, dependency, business feature, or CI workflow changes. |
+| PM-27-16 | PostgreSQL runtime verification remains a mandatory merge gate. Local runtime was unavailable; execution is pending the existing GitHub Actions PostgreSQL 15 job. |
+| PM-27-17 | Jira criteria, formal W07 acceptance, Data/API Contract v0.6, 37 Pending Rules, Activation Policy, access-label matrix, QA, and G0 remain pending. |
+| PM-27-18 | Technical integration uses synthetic data only. No real CRM deployment is authorized; public legacy reads and the unapproved access-label matrix remain deployment blockers. |
+| PM-27-19 | Part 1C scope is verification preparation, document reconciliation, final local checks, and a local integration checkpoint only. No push, PR approval, or merge. |
+
+### Recovered baseline and test evidence
+
+- Branch: `pm/pr27-w07-backend-integration`; HEAD and original feature commit: `c057b3f759c5535037cf7cb62e989c46d9406e2a`; original feature tree: `a4fb68a3453086b43a330ac0818a2b095a3fbf5c`.
+- Cached `origin/main`: `6fc5a4d42ed1be105e01eec5b5ffa6da571bd774`; tree: `fc73db6879c585b12cf3b18a96d988179176c8c9`; merge base matches main. Part 1B staged tree: `1348fb942c4f2dd4bcaa85f6898c65a9b4eee682`.
+- Part 1B supplied regression evidence is retained: 372 passed, 260 warnings, 0 failed, 0 skipped, exit 0, 613.07 seconds.
+- Part 1C focused SQLite regression: 336 passed, 260 warnings, 0 failed, 0 skipped, exit 0, 664.80 seconds.
+- Part 1C full SQLite regression: 372 passed, 260 warnings, 0 failed, 0 skipped, exit 0, 1131.14 seconds. Collection remains 372 tests; the PostgreSQL module is selected only by its dedicated verifier.
+- Runtime used Python 3.12.10, pytest 8.3.3, FastAPI 0.115.0, and Starlette 0.38.6.
+- BE27-01 remediation retest: HTTP 422, error-envelope/OpenAPI, and fail-closed endpoint regression tests passed (3 passed, 2 warnings, 7.50 seconds). `HTTP_422_UNPROCESSABLE_CONTENT` is absent from the canonical runtime code.
+- Runtime OpenAPI verification passed: 45 paths, 46 operations; six Registry GETs and explicit Activation POST have BearerAuth and declared error envelopes; operation IDs are unique; no `/api/api` or generic canonical lookup route exists.
+
+### PostgreSQL verification preparation
+
+The existing `postgres-w06-governance` workflow job calls `.github/verification/verify_postgresql_w06.py --run-disposable-docker`. Its exact `PLAN` is passed to pytest, and the runner checks that the collected node IDs equal the plan and returns nonzero for failed or unexecuted cases. The separate `postgres-intake-concurrency` job remains unchanged. The workflow itself was not modified.
+
+The verifier plan check collected 59 PostgreSQL test selections covering 80 case IDs; this was collection only, not PostgreSQL execution. Python syntax/imports, test registration, selection, report classification, failure propagation, and inherited selections passed static verification. Docker is not installed locally, so PostgreSQL is `POSTGRESQL_RUNTIME_PENDING_CI`; no PostgreSQL PASS is claimed.
+
+| Group | Registered PostgreSQL test node IDs | Status |
+|---|---|---|
+| PG27-01 Registry and migration 0014 | `test_w07_postgresql_registry_api_populated_readonly`; inherited `test_w07_postgresql_migration_roundtrip_and_history` | IMPLEMENTED; STATIC_VERIFICATION_PASS; COLLECTED_NOT_EXECUTED; PENDING_CI |
+| PG27-02 explicit pair activation | `test_w07_postgresql_explicit_activation_maker_checker` | IMPLEMENTED; STATIC_VERIFICATION_PASS; COLLECTED_NOT_EXECUTED; PENDING_CI |
+| PG27-03 same-decision concurrency | `test_w07_postgresql_concurrent_activation_same_decision` | IMPLEMENTED; STATIC_VERIFICATION_PASS; COLLECTED_NOT_EXECUTED; PENDING_CI |
+| PG27-04 overlapping-source concurrency | `test_w07_postgresql_concurrent_activation_overlapping_records` | IMPLEMENTED; STATIC_VERIFICATION_PASS; COLLECTED_NOT_EXECUTED; PENDING_CI |
+| PG27-05 idempotency, retry, and state guards | `test_w07_postgresql_activation_idempotency_and_retry`, `test_w07_postgresql_activation_rejects_partial_state`, overlapping and stale/conflict cases | IMPLEMENTED; STATIC_VERIFICATION_PASS; COLLECTED_NOT_EXECUTED; PENDING_CI |
+| PG27-06 rollback | `test_w07_postgresql_activation_atomic_rollback` | IMPLEMENTED; STATIC_VERIFICATION_PASS; COLLECTED_NOT_EXECUTED; PENDING_CI |
+| PG27-07 migration and temporal integrity | Existing migration-roundtrip, half-open interval, pool segregation, self-redirect, overlap concurrency, and preflight cases; plus overlapping activation | IMPLEMENTED; STATIC_VERIFICATION_PASS; COLLECTED_NOT_EXECUTED; PENDING_CI |
+| PG27-08 stale evidence and conflict protection | `test_w07_postgresql_activation_stale_evidence_and_conflicts`; inherited stale-approved-snapshot case | IMPLEMENTED; STATIC_VERIFICATION_PASS; COLLECTED_NOT_EXECUTED; PENDING_CI |
+| PG27-09 RBAC, labels, and metadata | `test_w07_postgresql_activation_rbac_maker_checker_and_labels`, Registry security checks | IMPLEMENTED; STATIC_VERIFICATION_PASS; COLLECTED_NOT_EXECUTED; PENDING_CI |
+| PG27-10 inherited PostgreSQL regression | All 59 existing and added registered selections, including PR #24 temporal integrity and W06 intake/review/governance coverage | IMPLEMENTED; STATIC_VERIFICATION_PASS; COLLECTED_NOT_EXECUTED; PENDING_CI |
+
+The new native node IDs are registered in `PLAN`; required cases cannot silently skip because an unexecuted planned selection prevents a PASS report. PostgreSQL runtime evidence must come from the existing CI job and its per-case report/logs.
+
+### Contract and release status
+
+- Supported activation remains an approved Maker-Checker pair with separate explicit activation and `ACTIVATED`/`REUSED` results; `ReviewDecision.is_active` remains false.
+- `PROPOSED_W07` and `BE_CONFIRMED – PENDING TEAM REVIEW` remain. The 19 W07 rules do not resolve the separate 37 Pending Rules.
+- Formal Jira acceptance: `NOT_VERIFIED`; QA acceptance: `PENDING`; G0: `PENDING`; Data/API Contract v0.6, final Activation Policy, and final access-label matrix approval: pending.
+- W08 dependencies: Canonical Detail membership mapping; canonical lookup reconciliation; source-to-canonical mapping; source-system/source-version field reconciliation; Registry pagination; provenance UI; explicit activation UI.
+- Real CRM deployment remains blocked by the public legacy read endpoints and unapproved access-label matrix. Synthetic fixtures and isolated disposable databases only.
+- Future merge gates include fresh remote main/feature/PR-head checks, non-forced delivery and tree identity, actual PostgreSQL intake/governance/migration/W07 Registry/activation/concurrency PASS with no required skips, GitHub approvals/branch protection, and PM merge authorization. A green badge alone is insufficient.

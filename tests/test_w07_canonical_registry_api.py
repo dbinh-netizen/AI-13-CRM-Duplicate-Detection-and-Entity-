@@ -887,6 +887,23 @@ def test_canonical_registry_endpoints_strictly_read_only_and_alembic_head_compat
         app.dependency_overrides[get_db] = override_db
         try:
             with TestClient(app) as tc:
+                openapi = tc.get("/openapi.json").json()
+                for path, method in (
+                    ("/api/canonical/entities", "get"),
+                    ("/api/canonical/mappings", "get"),
+                    ("/api/canonical/source-records/{source_record_id}/links", "get"),
+                    ("/api/canonical/decisions/{decision_id}/activate", "post"),
+                ):
+                    responses = openapi["paths"][path][method]["responses"]
+                    assert responses["403"]["content"]["application/json"]["schema"]["$ref"].endswith(
+                        "/RegistryErrorEnvelope"
+                    )
+                    assert responses["422"]["content"]["application/json"]["schema"]["$ref"].endswith(
+                        "/RegistryValidationEnvelope"
+                    )
+                error_fields = openapi["components"]["schemas"]["RegistryErrorDetail"]["properties"]
+                assert {"code", "message", "source_record_id", "active_membership_ids"}.issubset(error_fields)
+
                 assert tc.get("/api/canonical/entities", headers=actors["steward_headers"]).status_code == 200
                 assert tc.get(f"/api/canonical/entities/{data['canon_acc'].id}", headers=actors["auditor_headers"]).status_code == 200
                 assert tc.get(f"/api/canonical/entities/by-code/{data['canon_merged'].canonical_code}", headers=actors["steward_headers"]).status_code == 200
