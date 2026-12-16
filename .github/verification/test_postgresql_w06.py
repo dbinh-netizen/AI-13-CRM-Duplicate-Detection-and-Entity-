@@ -938,7 +938,18 @@ def _pg_w07_error_code(response):
 
 def _pg_w07_add_shared_pair(session, source_a, source_b, *, tag):
     now = datetime.now(timezone.utc)
-    payload = {"source_key": f"PG-{tag}", "legal_name": f"Synthetic {tag}", "tax_code": f"PG-{uuid4().hex[:10]}"}
+    version_b = session.query(SourceRecordVersion).filter_by(
+        source_record_id=source_b.id,
+        is_current=True,
+    ).one()
+    matched_payload = version_b.raw_payload
+    # Pair B-C is approved as DUPLICATE, so its identifiers must agree with B's snapshot.
+    assert matched_payload.get("legal_name") and matched_payload.get("tax_code")
+    payload = {
+        "source_key": f"PG-{tag}",
+        "legal_name": matched_payload["legal_name"],
+        "tax_code": matched_payload["tax_code"],
+    }
     record_c = SourceRecord(
         source_system_id=source_b.source_system_id,
         entity_type="ACCOUNT",
@@ -962,10 +973,9 @@ def _pg_w07_add_shared_pair(session, source_a, source_b, *, tag):
         checksum=payload_checksum(payload),
         row_anchor_hash=payload_checksum(payload),
     )
-    version_b = session.query(SourceRecordVersion).filter_by(
-        source_record_id=source_b.id,
-        is_current=True,
-    ).one()
+    # The caller's PostgreSQL session has autoflush=False. Flush before using
+    # version_c.id in the CandidatePair columns and evidence provenance.
+    session.flush()
     if source_b.id < record_c.id:
         left_record, right_record = source_b, record_c
         left_version, right_version = version_b, version_c
@@ -998,8 +1008,8 @@ def _pg_w07_add_shared_pair(session, source_a, source_b, *, tag):
         candidate_pair_id=pair.id,
         rule_name="RULE_COMPANY_NAME",
         field_name="COMPANY_NAME",
-        left_raw_value="Synthetic shared-record fixture",
-        right_raw_value="Synthetic shared-record fixture",
+        left_raw_value=payload["legal_name"],
+        right_raw_value=payload["legal_name"],
         left_normalized_value=tag,
         right_normalized_value=tag,
         similarity_score=99.0,
@@ -1051,6 +1061,9 @@ def test_w07_postgresql_registry_api_populated_readonly(w07_pg_api):
             checksum=payload_checksum(source.record_payload),
             row_anchor_hash=payload_checksum(source.record_payload),
         )
+        # save_version stages inserts; this fixture disables autoflush, so
+        # materialize the version UUID before pinning memberships.
+        session.flush()
         historical_membership = _w07_membership(
             source_id,
             entity_ids[1],
