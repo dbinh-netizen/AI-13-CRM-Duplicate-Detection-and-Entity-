@@ -1,12 +1,14 @@
 from backend.models.base import Base, GUIDType, ISOUtcDateTime
 
-# Domain 1: User & Access Control (5 tables)
+# Domain 1: User & Access Control (7 tables)
 from backend.models.access_control import (
     User,
     Role,
     Permission,
     UserRole,
     RolePermission,
+    UserAccessScope,
+    UserSecurityState,
 )
 
 # Domain 2: Source & Intake Management (8 tables)
@@ -48,11 +50,13 @@ from backend.models.canonical import (
     EntityRelationship,
 )
 
-# Domain 6 & 7: Governance, Audit & Export (5 tables: 3 Domain 6 + 2 Domain 7)
+# Domain 6 & 7: Governance, Audit & Export (7 tables: 5 Domain 6 + 2 Domain 7)
 from backend.models.governance import (
     AuditEvent,
     RetentionPolicy,
     DeletionLedger,
+    DeletionErasureMetadata,
+    LegalHold,
     ExportJob,
     ExportManifestItem,
 )
@@ -65,7 +69,8 @@ from backend.models.legacy import (
 )
 
 DOMAIN_1_ACCESS_CONTROL = [
-    "users", "roles", "permissions", "user_roles", "role_permissions"
+    "users", "roles", "permissions", "user_roles", "role_permissions",
+    "user_access_scopes", "user_security_states",
 ]
 
 DOMAIN_2_INTAKE_SOURCE = [
@@ -89,7 +94,8 @@ DOMAIN_5_CANONICAL_RESOLUTION = [
 ]
 
 DOMAIN_6_GOVERNANCE_AUDIT = [
-    "audit_events", "retention_policies", "deletion_ledger"
+    "audit_events", "retention_policies", "deletion_ledger",
+    "deletion_erasure_metadata", "legal_holds",
 ]
 
 DOMAIN_7_EXPORT_DOWNSTREAM = [
@@ -115,7 +121,7 @@ LEGACY_TABLES = [
 __all__ = [
     "Base", "GUIDType", "ISOUtcDateTime",
     # Domain 1
-    "User", "Role", "Permission", "UserRole", "RolePermission",
+    "User", "Role", "Permission", "UserRole", "RolePermission", "UserAccessScope", "UserSecurityState",
     # Domain 2
     "SourceSystem", "ImportBatch", "SourceRecord", "SourceRecordVersion",
     "BatchRowResult", "SourceIdentifier", "MatchingRun", "RunSource",
@@ -129,7 +135,8 @@ __all__ = [
     "CanonicalEntity", "CanonicalMembership", "CanonicalField",
     "CanonicalFieldProvenance", "EntityRelationship",
     # Domain 6 & 7
-    "AuditEvent", "RetentionPolicy", "DeletionLedger", "ExportJob", "ExportManifestItem",
+    "AuditEvent", "RetentionPolicy", "DeletionLedger", "DeletionErasureMetadata",
+    "LegalHold", "ExportJob", "ExportManifestItem",
     # Legacy
     "LegacySourceRecord", "LegacyCandidatePair", "LegacyAuditLog",
     # Metadata collections

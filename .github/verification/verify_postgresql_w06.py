@@ -111,6 +111,13 @@ PLAN = {
 }
 for _node_id, _case_list in tuple(PLAN.items()):
     PLAN[_node_id] = tuple(dict.fromkeys((*_case_list, "PG27-10")))
+PLAN.update({
+    f"{NATIVE}::test_pg28_upgrade_and_guard": ("PG28-01",),
+    f"{NATIVE}::test_pg28_duplicate_preflight": ("PG28-02",),
+    f"{NATIVE}::test_pg28_scope_defaults_and_history": ("PG28-03",),
+    f"{NATIVE}::test_pg28_registry_activation": ("PG28-04",),
+    f"{NATIVE}::test_pg28_non_admin_roundtrip": ("PG28-05",),
+})
 CASE_IDS = sorted({case for cases in PLAN.values() for case in cases})
 IDENTITY_SQL = (
     "SELECT current_database(), current_user, inet_server_port(), "

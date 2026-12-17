@@ -2,7 +2,7 @@
 
 Milestone: [W06][DB] Khắc phục sai lệch phiên bản Database và hoàn thiện Review Decision Persistence
 Covers:
-1. BLK-PM-02: Fresh Alembic migration from <base> to head, 33 core + 3 legacy tables and immutability triggers.
+1. BLK-PM-02: Fresh Alembic migration from <base> to current head 0015, 37 core + 3 legacy + alembic_version tables (41 total), and immutability triggers.
 2. PAIR-002: Same source_key across different SourceSystems remains distinct; uq_source_entity_key & CandidatePair mapping.
 3. BLK-02: 3-record cluster fixture with candidate edges, conflict evidence (TAX_ID), and BR-01 enforcement.
 4. Review Decision Persistence across simulated application restart (dispose engine & re-query) + raw immutability.
@@ -146,8 +146,8 @@ def test_w06_01_alembic_fresh_migration_to_head(migrated_db):
     insp = inspect(eng)
     tables = set(insp.get_table_names())
 
-    # 33 core + 3 legacy + 1 alembic_version = 37
-    assert len(tables) == 37
+    # 37 core (incl. user_access_scopes, user_security_states, deletion_erasure_metadata, legal_holds from 0015) + 3 legacy + 1 alembic_version = 41
+    assert len(tables) == 41
     assert "alembic_version" in tables
     assert {"legacy_source_records", "legacy_candidate_pairs", "legacy_audit_logs"}.issubset(tables)
 

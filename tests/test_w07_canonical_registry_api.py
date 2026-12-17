@@ -1216,8 +1216,8 @@ def test_migration_0013_to_0014_upgrade_and_registry_compatibility(tmp_path, sql
         sess_pre.close()
         engine_pre.dispose()
 
-    # Upgrade 0013 -> 0014 (head) with valid dataset intact
-    sqlite_migrate(db_path, "head", foreign_keys=True)
+    # Upgrade 0013 -> historical revision 0014 with valid dataset intact.
+    sqlite_migrate(db_path, "0014", foreign_keys=True)
 
     engine_post = create_engine(
         f"sqlite:///{db_path.as_posix()}",

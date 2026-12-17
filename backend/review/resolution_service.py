@@ -281,6 +281,7 @@ class ResolutionService:
                 and_(
                     PairDecisionConstraint.source_record_a_id == src_a,
                     PairDecisionConstraint.source_record_b_id == src_b,
+                    PairDecisionConstraint.is_active.is_(True),
                 )
             )
         ).scalar_one_or_none()

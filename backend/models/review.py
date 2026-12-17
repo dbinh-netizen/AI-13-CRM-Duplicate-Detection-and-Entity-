@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from sqlalchemy import (
     Column, String, Boolean, Text, Float, JSON, ForeignKey,
-    CheckConstraint, UniqueConstraint, Index
+    CheckConstraint, UniqueConstraint, Index, text
 )
 from backend.models.base import Base, GUIDType, ISOUtcDateTime
 
@@ -96,7 +96,14 @@ class ReviewDecision(Base):
 class PairDecisionConstraint(Base):
     __tablename__ = "pair_decision_constraints"
     __table_args__ = (
-        UniqueConstraint("source_record_a_id", "source_record_b_id", name="uq_pair_constraint_endpoints"),
+        Index(
+            "uq_active_pair_constraint_endpoints",
+            "source_record_a_id",
+            "source_record_b_id",
+            unique=True,
+            sqlite_where=text("is_active = 1"),
+            postgresql_where=text("is_active IS TRUE"),
+        ),
         CheckConstraint("source_record_a_id < source_record_b_id", name="chk_pair_constraint_order"),
     )
 

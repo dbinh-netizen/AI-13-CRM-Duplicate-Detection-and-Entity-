@@ -219,13 +219,40 @@ def verify_migrations(report, config, sessions, engine):
                         inspector.get_indexes(table), default)
 
     result(report, "migration", "IN PROGRESS")
-    command.upgrade(config, head)
-    require(current_revision(engine) == head, "Unexpected migrated database revision")
-    with engine.connect() as db:
-        verify_revision(db, scripts)
+    # Keep the fresh-head probe separate. The seeded Administrator makes
+    # 0015 intentionally non-reversible without grant ownership history.
+    from sqlalchemy import create_engine
+    from unittest.mock import patch
+
+    fresh_name = "kan48_fresh_" + uuid4().hex
+    fresh_url = engine.url.set(database=fresh_name)
+    fresh_dsn = fresh_url.render_as_string(hide_password=False)
+    from alembic.config import Config
+    fresh_config = Config(config.config_file_name)
+    fresh_config.set_main_option("script_location", config.get_main_option("script_location"))
+    fresh_config.set_main_option("sqlalchemy.url", fresh_dsn.replace("%", "%%"))
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as admin:
+        admin.exec_driver_sql(f'CREATE DATABASE "{fresh_name}"')
+        try:
+            fresh_engine = create_engine(fresh_url)
+            try:
+                # env.py gives DATABASE_URL precedence over Alembic config.
+                with patch.dict(os.environ, {"DATABASE_URL": fresh_dsn}):
+                    command.upgrade(fresh_config, head)
+                require(current_revision(fresh_engine) == head, "Unexpected migrated database revision")
+                with fresh_engine.connect() as db:
+                    verify_revision(db, scripts)
+            finally:
+                fresh_engine.dispose()
+        finally:
+            admin.exec_driver_sql(f'DROP DATABASE "{fresh_name}"')
     result(report, "migration", revision=head, from_empty=True, revision_guard="PASS")
 
     result(report, "historical_evidence_upgrade", "IN PROGRESS")
+    # Keep the reversible 0014 -> 0010 path and run all intake checks
+    # against the same database that received the historical rows.
+    command.upgrade(config, "0014")
+    require(current_revision(engine) == "0014", "Expected pre-0015 revision")
     command.downgrade(config, HISTORICAL_REVISION)
     require(current_revision(engine) == HISTORICAL_REVISION, "Historical fixture needs revision 0010")
     previous_column, previous_objects = evidence_schema()

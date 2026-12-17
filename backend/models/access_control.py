@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import Column, String, Boolean, Text, ForeignKey, CheckConstraint, UniqueConstraint, PrimaryKeyConstraint
+from sqlalchemy import Index, text, Column, Integer, String, Boolean, Text, ForeignKey, CheckConstraint, UniqueConstraint, PrimaryKeyConstraint
 from backend.models.base import Base, GUIDType, ISOUtcDateTime
 
 class User(Base):
@@ -59,3 +59,57 @@ class RolePermission(Base):
     role_id = Column(GUIDType, ForeignKey("roles.id", ondelete="CASCADE"), nullable=False, index=True)
     permission_id = Column(GUIDType, ForeignKey("permissions.id", ondelete="CASCADE"), nullable=False, index=True)
     granted_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+def _nullable_scope_indexes():
+    # The original UNIQUE constraint covers the fully populated key.
+    dims = ("source_system_id", "entity_type", "access_label")
+    for mask in range(1, 8):
+        missing = {name for bit, name in enumerate(dims) if mask & (1 << bit)}
+        keys = [name for name in dims if name not in missing]
+        predicate = text(" AND ".join(
+            f"{name} IS NULL" if name in missing else f"{name} IS NOT NULL" for name in dims
+        ))
+        yield Index(f"uq_scope_null_mask_{mask}", "user_id", *keys, unique=True,
+                    sqlite_where=predicate, postgresql_where=predicate)
+
+
+class UserAccessScope(Base):
+    """SEC 01 & SEC 03: Scopes user visibility by source system, entity type, and access_label."""
+    __tablename__ = "user_access_scopes"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "source_system_id", "entity_type", "access_label",
+            name="uq_user_access_scope",
+        ),
+        *_nullable_scope_indexes(),
+        CheckConstraint(
+            "entity_type IS NULL OR entity_type IN ('ACCOUNT', 'CONTACT')",
+            name="chk_user_scope_entity_type",
+        ),
+    )
+
+    id = Column(GUIDType, primary_key=True, default=uuid.uuid4)
+    user_id = Column(GUIDType, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    source_system_id = Column(GUIDType, ForeignKey("source_systems.id", ondelete="CASCADE"), nullable=True, index=True)
+    entity_type = Column(String(50), nullable=True, index=True)
+    access_label = Column(String(100), nullable=True, index=True)
+    can_export = Column(Boolean, nullable=False, default=False)
+    granted_by = Column(GUIDType, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    granted_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    revoked_at = Column(ISOUtcDateTime, nullable=True)
+    is_active = Column(Boolean, nullable=False, default=True, index=True)
+
+
+class UserSecurityState(Base):
+    """SEC 02: Immediate JWT/session revocation state separated 1:1 from users profile."""
+    __tablename__ = "user_security_states"
+    __table_args__ = (
+        CheckConstraint("token_version >= 1", name="chk_user_sec_token_version_positive"),
+    )
+
+    user_id = Column(GUIDType, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    token_version = Column(Integer, nullable=False, default=1, server_default="1")
+    revoked_at = Column(ISOUtcDateTime, nullable=True)
+    revocation_reason = Column(Text, nullable=True)
+    updated_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))

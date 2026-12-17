@@ -1,6 +1,7 @@
 """PostgreSQL-only assertions selected by the disposable W06 verifier."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from queue import Queue
 from threading import Barrier, Event
 from time import monotonic, sleep
@@ -63,8 +64,14 @@ def postgres(request):
 @pytest.fixture
 def w07_pg_api(postgres):
     """Provide W07 API requests backed by an isolated, migrated PostgreSQL database."""
+    with _pg_api_at(postgres, "0014") as api:
+        yield api
+
+
+@contextmanager
+def _pg_api_at(postgres, revision):
     with postgres.database() as engine:
-        postgres.migrate(engine, "0014")
+        postgres.migrate(engine, revision)
         sessions = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
         def override_get_db():
@@ -168,7 +175,9 @@ def _historical_database(postgres, engine):
 def test_fresh_database(postgres):
     graph = ScriptDirectory.from_config(postgres.config())
     heads = graph.get_heads()
-    assert heads == ["0014"]
+    assert heads == ["0015"]
+    assert graph.get_revision("0015").down_revision == "0014"
+    assert graph.get_revision("0014").down_revision == "0013"
     assert graph.get_revision("0013").down_revision == "0012"
     assert {f"{revision:04d}" for revision in range(1, 13)} <= {
         step.revision for step in graph.iterate_revisions(heads[0], "base")
@@ -176,9 +185,25 @@ def test_fresh_database(postgres):
     with postgres.database() as engine:
         assert _revision(engine) is None
         postgres.migrate(engine, heads[0])
-        assert _revision(engine) == "0014"
+        assert _revision(engine) == "0015"
         with engine.connect() as db:
             verify_revision(db, graph)
+        catalog = inspect(engine)
+        assert {
+            "user_access_scopes",
+            "user_security_states",
+            "deletion_erasure_metadata",
+            "legal_holds",
+        } <= set(catalog.get_table_names())
+        assert "uq_run_source_per_system" in {
+            item["name"] for item in catalog.get_unique_constraints("run_sources")
+        }
+        assert "chk_match_run_no_complete_on_breach" in {
+            item["name"] for item in catalog.get_check_constraints("matching_runs")
+        }
+        assert "uq_active_pair_constraint_endpoints" in {
+            item["name"] for item in catalog.get_indexes("pair_decision_constraints")
+        }
         _w06_constraints(engine)
         assert _w07_pg_constraint_exists(engine, "excl_canonical_membership_no_overlap")
         assert "uq_active_canonical_membership" in {
@@ -1697,3 +1722,145 @@ def test_w07_postgresql_activation_rbac_maker_checker_and_labels(w07_pg_api):
     assert _pg_w07_activation_counts(sessions) == {
         "entities": 0, "memberships": 0, "active_memberships": 0, "activation_audits": 0,
     }
+
+
+def _admin_grants(db):
+    return set(db.scalars(text(
+        "SELECT p.permission_code FROM role_permissions rp "
+        "JOIN roles r ON r.id=rp.role_id JOIN permissions p ON p.id=rp.permission_id "
+        "WHERE r.role_code='ADMINISTRATOR'"
+    )))
+
+
+def test_pg28_upgrade_and_guard(postgres):
+    from test_rfp_db_compliance_0015 import _retention_rows, _seed_populated_extension_tables
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0014")
+        source, entities = _seed_w07_membership_fixture(engine)
+        start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        with Session(engine) as db:
+            db.add(_w07_membership(source, entities[0], start, None))
+            db.commit()
+        history = _w07_membership_snapshot(engine, source)
+        with engine.begin() as db:
+            db.execute(text(
+                "DELETE FROM role_permissions WHERE role_id=(SELECT id FROM roles WHERE role_code='ADMINISTRATOR') "
+                "AND permission_id=(SELECT id FROM permissions WHERE permission_code='CANONICAL_SPLIT')"
+            ))
+            before = _admin_grants(db)
+            assert "CANONICAL_SPLIT" not in before and "DECISION_APPROVE" in before
+            db.execute(text(
+                "INSERT INTO retention_policies "
+                "(id, policy_name, target_table, retention_days, action_on_expiry, is_active, created_at) "
+                "VALUES (:id, 'EXPORT_JOBS_RETENTION', 'export_jobs', 47, 'ARCHIVE', TRUE, CURRENT_TIMESTAMP)"
+            ), {"id": uuid4()})
+            original = set(_retention_rows(db))
+        postgres.migrate(engine)
+        assert _revision(engine) == "0015"
+        assert VERSION_TRIGGER in _trigger_events(engine)
+        assert _w07_membership_snapshot(engine, source) == history
+        with Session(engine) as db:
+            with pytest.raises(IntegrityError) as exc, db.begin_nested():
+                db.add(_w07_membership(source, entities[1], start, start + timedelta(days=2)))
+                db.flush()
+            assert exc.value.orig.pgcode == "23P01"
+            _seed_populated_extension_tables(db)
+        with engine.connect() as db:
+            grants = _admin_grants(db)
+            assert grants == before - {"DECISION_PROPOSE", "DECISION_APPROVE", "RECORD_EDIT", "CANONICAL_MERGE"}
+            policies = set(_retention_rows(db))
+            assert original <= policies
+            assert len(policies - original) == 4 and all(row[6] is False for row in policies - original)
+        with pytest.raises(RuntimeError, match="ADMINISTRATOR") as rejected:
+            postgres.migrate(engine, "0014", downgrade=True)
+        assert _revision(engine) == "0015"
+        with engine.connect() as db:
+            assert _admin_grants(db) == grants and set(_retention_rows(db)) == policies
+            for table in ("user_access_scopes", "user_security_states", "legal_holds", "deletion_erasure_metadata"):
+                assert table in str(rejected.value)
+                assert db.scalar(text(f"SELECT COUNT(*) FROM {table}")) == 1
+
+
+def test_pg28_duplicate_preflight(postgres):
+    from test_rfp_db_compliance_0015 import _seed_duplicate_runs, _retention_rows
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0014")
+        with Session(engine) as db:
+            _seed_duplicate_runs(db)
+        def snapshot():
+            with engine.connect() as db:
+                return (inspect(db).get_table_names(), _admin_grants(db), _retention_rows(db),
+                        db.execute(text("SELECT * FROM run_sources ORDER BY id")).all())
+        before = snapshot()
+        with pytest.raises(RuntimeError, match="uq_run_source_per_system"):
+            postgres.migrate(engine)
+        assert _revision(engine) == "0014" and snapshot() == before
+
+
+def test_pg28_scope_defaults_and_history(postgres):
+    from test_rfp_db_compliance_0015 import _check_scope_keys, _check_ledger_defaults, _check_unlink_history
+
+    with postgres.database() as engine:
+        postgres.migrate(engine)
+        with Session(engine) as db:
+            _check_scope_keys(db)
+            _check_ledger_defaults(db)
+            _check_unlink_history(db)
+        with pytest.raises(RuntimeError, match="uq_pair_constraint_endpoints"):
+            postgres.migrate(engine, "0014", downgrade=True)
+        assert _revision(engine) == "0015"
+
+
+def test_pg28_registry_activation(postgres):
+    from backend.models.access_control import Role
+
+    with _pg_api_at(postgres, "0015") as (engine, sessions, client):
+        # The historical API helper reseeds Administrator grants. Use real 0015 grants here.
+        actors = {}
+        with sessions() as db:
+            assert "CANONICAL_MERGE" not in _admin_grants(db)
+            for code, key in (("DATA_STEWARD", "steward"), ("APPROVER", "approver"), ("ADMINISTRATOR", "admin")):
+                role = db.query(Role).filter_by(role_code=code).one()
+                actors[key] = _w07_make_user(db, "pg28_" + key, [role])
+                actors[key + "_headers"] = _w07_hdr(actors[key], [code])
+            db.commit()
+        pair = _pg_w07_approve_pair(client, sessions, actors, "PG28")
+        path = f"/api/canonical/decisions/{pair['decision_id']}/activate"
+        payload = dict(expected_task_id=pair["task_id"], expected_candidate_version=pair["candidate_version"],
+                       expected_snapshot_fingerprint=pair["snapshot_fingerprint"])
+        assert client.post(path, headers=actors["admin_headers"], json=payload).status_code == 403
+        assert _pg_w07_activation_counts(sessions)["entities"] == 0
+        result = client.post(path, headers=actors["approver_headers"], json=payload)
+        assert result.status_code == 200 and result.json()["activation_status"] == "ACTIVATED"
+        assert _pg_w07_activation_counts(sessions)["active_memberships"] == 2
+        listing = client.get("/api/canonical/entities", headers=actors["approver_headers"])
+        assert listing.status_code == 200 and len(listing.json()["entities"]) == 1
+
+
+def test_pg28_non_admin_roundtrip(postgres):
+    """Separate synthetic no-admin baseline. Standard seeded rollback must refuse."""
+    from test_rfp_db_compliance_0015 import _remove_administrator_role, _retention_rows
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0014")
+        with engine.begin() as db:
+            _remove_administrator_role(db)
+            original = set(_retention_rows(db))
+        postgres.migrate(engine)
+        with engine.begin() as db:
+            seeded = set(_retention_rows(db)) - original
+            assert len(seeded) == 5 and all(row[6] is False for row in seeded)
+            assert db.execute(text(
+                "UPDATE retention_policies SET retention_days=120 "
+                "WHERE target_table='normalized_features' AND entity_type IS NULL"
+            )).rowcount == 1
+            policies = _retention_rows(db)
+        for target in ("0014", "0015"):
+            postgres.migrate(engine, target, downgrade=(target == "0014"))
+            assert _revision(engine) == target
+            assert VERSION_TRIGGER in _trigger_events(engine)
+            assert _w07_pg_constraint_exists(engine, "excl_canonical_membership_no_overlap")
+            with engine.connect() as db:
+                assert _retention_rows(db) == policies

@@ -151,7 +151,8 @@ class MatchingRun(Base):
     __tablename__ = "matching_runs"
     __table_args__ = (
         CheckConstraint("entity_pool IN ('ACCOUNT', 'CONTACT')", name="chk_match_run_pool"),
-        CheckConstraint("status IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED')", name="chk_match_run_status"),
+        CheckConstraint("status IN ('PENDING', 'RUNNING', 'COMPLETED', 'HELD', 'FAILED', 'CANCELLED')", name="chk_match_run_status"),
+        CheckConstraint("(NOT ceiling_breached) OR (status <> 'COMPLETED')", name="chk_match_run_no_complete_on_breach"),
     )
 
     id = Column(GUIDType, primary_key=True, default=uuid.uuid4)
@@ -177,6 +178,7 @@ class RunSource(Base):
             ondelete="RESTRICT"
         ),
         UniqueConstraint("matching_run_id", "import_batch_id", name="uq_run_source_batch"),
+        UniqueConstraint("matching_run_id", "source_system_id", name="uq_run_source_per_system"),
     )
 
     id = Column(GUIDType, primary_key=True, default=uuid.uuid4)

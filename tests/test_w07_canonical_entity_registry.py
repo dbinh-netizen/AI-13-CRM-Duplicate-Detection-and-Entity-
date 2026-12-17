@@ -1,7 +1,7 @@
 """W07 Canonical Entity Registry, Temporal Entity Link & DB/API Reconciliation Test Suite.
 
 Milestone: [W07][DB] Xác minh nền tảng Database & phát triển Canonical Entity Registry
-1. Fresh migration <base> -> 0014 (head), 37 tables, 8 total triggers,
+1. Historical migration <base> -> 0014 (37-table snapshot), 8 total triggers,
    uq_active_canonical_membership partial unique index, chk_canonical_no_self_redirect,
    and 0014 -> 0013 -> 0014 reversibility.
 2. Canonical ID stability (independent of mutable attributes) + Entity Link temporal history,
@@ -268,9 +268,9 @@ def _propose_and_approve(session, steward, approver, pair, decision_type=Proposa
 
 
 def test_w07_01_fresh_migration_0014_and_reversibility(tmp_path, sqlite_migrate):
-    """Verify <base> -> 0014 (head), 37 tables, 8 triggers, constraints & downgrade/upgrade."""
+    """Verify <base> -> 0014, 37 tables, 8 triggers, constraints & downgrade/upgrade."""
     db_path = tmp_path / "w07_mig.db"
-    sqlite_migrate(db_path, "head", foreign_keys=True)
+    sqlite_migrate(db_path, "0014", foreign_keys=True)
     eng = _build_sqlite_engine(db_path)
     try:
         insp = inspect(eng)
@@ -316,7 +316,7 @@ def test_w07_01_fresh_migration_0014_and_reversibility(tmp_path, sqlite_migrate)
     finally:
         eng2.dispose()
 
-    sqlite_migrate(db_path, "head", foreign_keys=True)
+    sqlite_migrate(db_path, "0014", foreign_keys=True)
     eng3 = _build_sqlite_engine(db_path)
     try:
         assert "uq_active_canonical_membership" in {
@@ -502,7 +502,7 @@ def test_w07_07_migration_0013_preserves_historical_memberships(tmp_path, sqlite
         session.close()
         eng.dispose()
 
-    for target, downgrade in (("head", False), ("0013", True), ("head", False)):
+    for target, downgrade in (("0014", False), ("0013", True), ("0014", False)):
         sqlite_migrate(db_path, target, downgrade=downgrade, foreign_keys=True)
         check_engine = _build_sqlite_engine(db_path)
         try:
