@@ -1,27 +1,35 @@
 """PostgreSQL-only assertions selected by the disposable W06 verifier."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from queue import Queue
 from threading import Barrier, Event
 from time import monotonic, sleep
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi.testclient import TestClient
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import Text, event, inspect, text
+from sqlalchemy import Text, delete, event, func, inspect, or_, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.canonical.activation_service import CanonicalActivationService
 from backend.canonical.contact_account_resolver import ContactAccountResolver
 from backend.canonical.golden_record_service import FieldConsolidationPolicy, GoldenRecordService
-from backend.models.canonical import CanonicalEntity, CanonicalField, CanonicalMembership, EntityRelationship
+from backend.database import get_db
+from backend.models.access_control import RolePermission, UserRole
+from backend.models.canonical import (
+    CanonicalEntity, CanonicalField, CanonicalFieldProvenance, CanonicalMembership, EntityRelationship,
+)
 from backend.models.governance import AuditEvent
 from backend.models.intake import ImportBatch, SourceRecord, SourceRecordVersion, SourceSystem
-from backend.models.review import ReviewDecision, ReviewTask
+from backend.models.matching import CandidatePair, CandidatePairEvidence
+from backend.models.review import PairDecisionConstraint, ReviewDecision, ReviewTask
 from backend.review.approval_service import AdjudicationAction
+from backend.services.source_record_versioning import payload_checksum, save_version
 from scripts.verify_postgresql_intake_concurrency import seed_historical_evidence, sqlstate
 from scripts.verify_postgresql_triggers import (
     create_fixture, expect_trigger_error, verify_revision, verify_review_workflow, verify_triggers,
@@ -33,6 +41,14 @@ from test_w06_review_persistence import (
     _relationship_prior, _snapshot_adjudicate, _snapshot_approve, _snapshot_inputs, _snapshot_intake,
     _snapshot_persist, _snapshot_submit, migrated_db, snapshot_db, snapshot_reviewers,
 )
+from test_w07_canonical_activation_api import (
+    _hdr as _w07_hdr,
+    _make_source_pair_task as _w07_make_source_pair_task,
+    _make_user as _w07_make_user,
+    _propose_and_approve_via_http as _w07_propose_and_approve,
+    _seed_rbac as _w07_seed_rbac,
+)
+from main import app
 
 VERSION_TRIGGER = ("source_record_versions", "trg_source_record_versions_immutable_raw", "UPDATE")
 VERSION_FUNCTION = "fn_prevent_source_version_raw_update()"
@@ -43,6 +59,38 @@ def postgres(request):
     manager = request.config.pluginmanager.get_plugin("w06_postgresql_databases")
     assert manager is not None, "Use the disposable W06 PostgreSQL verifier"
     return manager
+
+
+@pytest.fixture
+def w07_pg_api(postgres):
+    """Provide W07 API requests backed by an isolated, migrated PostgreSQL database."""
+    with _pg_api_at(postgres, "0014") as api:
+        yield api
+
+
+@contextmanager
+def _pg_api_at(postgres, revision):
+    with postgres.database() as engine:
+        postgres.migrate(engine, revision)
+        sessions = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+        def override_get_db():
+            session = sessions()
+            try:
+                yield session
+            finally:
+                session.close()
+
+        previous = app.dependency_overrides.get(get_db)
+        app.dependency_overrides[get_db] = override_get_db
+        try:
+            with TestClient(app) as client:
+                yield engine, sessions, client
+        finally:
+            if previous is None:
+                app.dependency_overrides.pop(get_db, None)
+            else:
+                app.dependency_overrides[get_db] = previous
 
 
 def _revision(engine):
@@ -127,7 +175,9 @@ def _historical_database(postgres, engine):
 def test_fresh_database(postgres):
     graph = ScriptDirectory.from_config(postgres.config())
     heads = graph.get_heads()
-    assert len(heads) == 1
+    assert heads == ["0015"]
+    assert graph.get_revision("0015").down_revision == "0014"
+    assert graph.get_revision("0014").down_revision == "0013"
     assert graph.get_revision("0013").down_revision == "0012"
     assert {f"{revision:04d}" for revision in range(1, 13)} <= {
         step.revision for step in graph.iterate_revisions(heads[0], "base")
@@ -135,9 +185,30 @@ def test_fresh_database(postgres):
     with postgres.database() as engine:
         assert _revision(engine) is None
         postgres.migrate(engine, heads[0])
+        assert _revision(engine) == "0015"
         with engine.connect() as db:
             verify_revision(db, graph)
+        catalog = inspect(engine)
+        assert {
+            "user_access_scopes",
+            "user_security_states",
+            "deletion_erasure_metadata",
+            "legal_holds",
+        } <= set(catalog.get_table_names())
+        assert "uq_run_source_per_system" in {
+            item["name"] for item in catalog.get_unique_constraints("run_sources")
+        }
+        assert "chk_match_run_no_complete_on_breach" in {
+            item["name"] for item in catalog.get_check_constraints("matching_runs")
+        }
+        assert "uq_active_pair_constraint_endpoints" in {
+            item["name"] for item in catalog.get_indexes("pair_decision_constraints")
+        }
         _w06_constraints(engine)
+        assert _w07_pg_constraint_exists(engine, "excl_canonical_membership_no_overlap")
+        assert "uq_active_canonical_membership" in {
+            item["name"] for item in inspect(engine).get_indexes("canonical_memberships")
+        }
         triggers = _trigger_events(engine)
         assert len(triggers - {VERSION_TRIGGER}) >= 5
         assert VERSION_TRIGGER in triggers
@@ -510,7 +581,7 @@ def test_concurrent_held_proposals_do_not_duplicate(snapshot_db):
         assert session.query(AuditEvent).filter_by(event_type="RELATIONSHIP_HELD").count() == 1
 
 
-def _seed_w07_membership_fixture(engine, *, entity_count=3):
+def _seed_w07_membership_fixture(engine, *, entity_count=3, record_payload=None):
     suffix = uuid4().hex
     with Session(engine) as session:
         source_system = session.query(SourceSystem).filter_by(source_code="CRM_A").one()
@@ -531,6 +602,7 @@ def _seed_w07_membership_fixture(engine, *, entity_count=3):
             source_key=f"PG-W07-{suffix}",
             import_batch_id=batch.id,
             status="ACTIVE",
+            record_payload=record_payload,
         )
         session.add(source)
         entities = [
@@ -619,7 +691,7 @@ def test_w07_postgresql_migration_roundtrip_and_history(postgres):
 
 
 def test_w07_postgresql_half_open_interval_integrity(postgres):
-    """Reject overlapping closed intervals and status updates while accepting adjacency."""
+    """Verify half-open adjacency, pool segregation, self redirects, and overlap enforcement."""
     start = datetime(2024, 1, 1, tzinfo=timezone.utc)
     boundary = datetime(2024, 6, 1, tzinfo=timezone.utc)
     adjacent_end = datetime(2024, 8, 1, tzinfo=timezone.utc)
@@ -627,6 +699,41 @@ def test_w07_postgresql_half_open_interval_integrity(postgres):
         postgres.migrate(engine, "0014")
         source_id, entity_ids = _seed_w07_membership_fixture(engine)
         with Session(engine) as session:
+            contact_entity = CanonicalEntity(
+                id=uuid4(),
+                canonical_code=f"CAN-CON-PG-W07-{uuid4().hex}",
+                entity_type="CONTACT",
+                status="ACTIVE",
+            )
+            session.add(contact_entity)
+            session.commit()
+
+            cross_pool = CanonicalMembership(
+                canonical_entity_id=contact_entity.id,
+                source_record_id=source_id,
+                entity_type="CONTACT",
+                valid_from=start,
+                status="USABLE",
+            )
+            session.add(cross_pool)
+            with pytest.raises(IntegrityError) as pool_violation:
+                session.flush()
+            assert sqlstate(pool_violation.value) == "23503"
+            session.rollback()
+
+            self_redirect_id = uuid4()
+            session.add(CanonicalEntity(
+                id=self_redirect_id,
+                canonical_code=f"CAN-ACC-PG-W07-SELF-{uuid4().hex}",
+                entity_type="ACCOUNT",
+                status="ACTIVE",
+                redirect_to_canonical_id=self_redirect_id,
+            ))
+            with pytest.raises(IntegrityError) as redirect_violation:
+                session.flush()
+            assert sqlstate(redirect_violation.value) == "23514"
+            session.rollback()
+
             first = _w07_membership(source_id, entity_ids[0], start, boundary)
             session.add(first)
             session.commit()
@@ -767,3 +874,993 @@ def test_w07_postgresql_existing_data_preflight(postgres, invalid_case):
                 assert session.query(CanonicalEntity).filter(
                     CanonicalEntity.redirect_to_canonical_id == CanonicalEntity.id,
                 ).count() == 1
+
+
+def _pg_w07_actor_bundle(sessions, tag):
+    with sessions() as session:
+        roles, permissions = _w07_seed_rbac(session)
+        steward = _w07_make_user(session, f"pg_{tag}_steward", [roles["DATA_STEWARD"]])
+        approver = _w07_make_user(session, f"pg_{tag}_approver", [roles["APPROVER"]])
+        admin = _w07_make_user(session, f"pg_{tag}_admin", [roles["ADMINISTRATOR"]])
+        session.commit()
+        return {
+            "roles": roles,
+            "permissions": permissions,
+            "steward": steward,
+            "approver": approver,
+            "admin": admin,
+            "steward_headers": _w07_hdr(steward, ["DATA_STEWARD"]),
+            "approver_headers": _w07_hdr(approver, ["APPROVER"]),
+            "admin_headers": _w07_hdr(admin, ["ADMINISTRATOR"]),
+        }
+
+
+def _pg_w07_approve_pair(client, sessions, actors, tag, **pair_options):
+    with sessions() as session:
+        record_a, record_b, version_a, version_b, pair, task = _w07_make_source_pair_task(
+            session, tag=tag, **pair_options,
+        )
+        pair_data = {
+            "record_ids": (str(record_a.id), str(record_b.id)),
+            "version_ids": (str(version_a.id), str(version_b.id)),
+            "task_id": str(task.id),
+            "pair_id": str(pair.id),
+            "candidate_version": pair.version,
+        }
+    proposal, approval = _w07_propose_and_approve(
+        client,
+        steward_hdr=actors["steward_headers"],
+        approver_hdr=actors["approver_headers"],
+        task_id=pair_data["task_id"],
+    )
+    pair_data["decision_id"] = approval["decision_id"]
+    pair_data["snapshot_fingerprint"] = approval["evidence_snapshot"]["snapshot_fingerprint"]
+    pair_data["proposal_id"] = proposal["proposal_id"]
+    pair_data["approval"] = approval
+    return pair_data
+
+
+def _pg_w07_activation_counts(sessions):
+    with sessions() as session:
+        return {
+            "entities": session.query(CanonicalEntity).count(),
+            "memberships": session.query(CanonicalMembership).count(),
+            "active_memberships": session.query(CanonicalMembership).filter(
+                CanonicalMembership.status == "USABLE",
+                CanonicalMembership.valid_to.is_(None),
+            ).count(),
+            "activation_audits": session.query(AuditEvent).filter_by(
+                event_type="CANONICAL_ACTIVATION",
+            ).count(),
+        }
+
+
+def _pg_w07_table_counts(engine, tables):
+    with engine.connect() as connection:
+        return {
+            table: connection.scalar(text(f'SELECT count(*) FROM "{table}"'))
+            for table in tables
+        }
+
+
+def _pg_w07_activation_request(decision_id, headers, *, raise_server_exceptions=True):
+    with TestClient(app, raise_server_exceptions=raise_server_exceptions) as client:
+        return client.post(
+            f"/api/canonical/decisions/{decision_id}/activate",
+            headers=headers,
+            json={},
+        )
+
+
+def _pg_w07_error_code(response):
+    """Expose only the stable API error code in diagnostics, never response bodies."""
+    try:
+        detail = response.json().get("detail")
+    except (ValueError, AttributeError):
+        return None
+    return detail.get("code") if isinstance(detail, dict) else None
+
+
+def _pg_w07_add_shared_pair(session, source_a, source_b, *, tag):
+    now = datetime.now(timezone.utc)
+    version_b = session.query(SourceRecordVersion).filter_by(
+        source_record_id=source_b.id,
+        is_current=True,
+    ).one()
+    matched_payload = version_b.raw_payload
+    # Pair B-C is approved as DUPLICATE, so its identifiers must agree with B's snapshot.
+    assert matched_payload.get("legal_name") and matched_payload.get("tax_code")
+    payload = {
+        "source_key": f"PG-{tag}",
+        "legal_name": matched_payload["legal_name"],
+        "tax_code": matched_payload["tax_code"],
+    }
+    record_c = SourceRecord(
+        source_system_id=source_b.source_system_id,
+        entity_type="ACCOUNT",
+        source_key=f"PG-{tag}-{uuid4().hex[:8]}",
+        import_batch_id=source_a.import_batch_id,
+        entity_subtype="COMPANY",
+        entity_level="COMPANY",
+        status="ACTIVE",
+        access_label="internal_sales",
+        record_payload=payload,
+        created_at=now - timedelta(seconds=10),
+        updated_at=now - timedelta(seconds=10),
+    )
+    session.add(record_c)
+    session.flush()
+    version_c, _created = save_version(
+        session,
+        record_c,
+        batch_id=record_c.import_batch_id,
+        payload=payload,
+        checksum=payload_checksum(payload),
+        row_anchor_hash=payload_checksum(payload),
+    )
+    # The caller's PostgreSQL session has autoflush=False. Flush before using
+    # version_c.id in the CandidatePair columns and evidence provenance.
+    session.flush()
+    if source_b.id < record_c.id:
+        left_record, right_record = source_b, record_c
+        left_version, right_version = version_b, version_c
+    else:
+        left_record, right_record = record_c, source_b
+        left_version, right_version = version_c, version_b
+    prior_pair = session.query(CandidatePair).filter(or_(
+        (CandidatePair.left_source_record_id == source_a.id)
+        & (CandidatePair.right_source_record_id == source_b.id),
+        (CandidatePair.left_source_record_id == source_b.id)
+        & (CandidatePair.right_source_record_id == source_a.id),
+    )).one()
+    pair = CandidatePair(
+        matching_run_id=prior_pair.matching_run_id,
+        entity_type="ACCOUNT",
+        left_source_record_id=left_record.id,
+        right_source_record_id=right_record.id,
+        left_source_record_version_id=left_version.id,
+        right_source_record_version_id=right_version.id,
+        total_score=94.0,
+        decision_tier="HIGH",
+        proposed_category="SAME_ENTITY",
+        same_entity_blocked=False,
+        version=1,
+        created_at=now + timedelta(seconds=2),
+    )
+    session.add(pair)
+    session.flush()
+    session.add(CandidatePairEvidence(
+        candidate_pair_id=pair.id,
+        rule_name="RULE_COMPANY_NAME",
+        field_name="COMPANY_NAME",
+        left_raw_value=payload["legal_name"],
+        right_raw_value=payload["legal_name"],
+        left_normalized_value=tag,
+        right_normalized_value=tag,
+        similarity_score=99.0,
+        evidence_direction="POSITIVE",
+        evidence_weight=0.35,
+        explanation="Synthetic PostgreSQL overlap verification.",
+        provenance=f"left={left_version.id}:right={right_version.id}:norm_ver=1.0",
+        blocks_same_entity=False,
+    ))
+    task = ReviewTask(
+        task_code=f"PG-W07-{tag}-{uuid4().hex[:8]}",
+        task_type="PAIR_REVIEW",
+        candidate_pair_id=pair.id,
+        status="OPEN",
+        priority="HIGH",
+    )
+    session.add(task)
+    session.commit()
+    return record_c, pair, task
+
+
+def test_w07_postgresql_registry_api_populated_readonly(w07_pg_api):
+    """Exercise every Registry GET against populated PostgreSQL data and prove reads do not write."""
+    engine, sessions, client = w07_pg_api
+    with sessions() as session:
+        roles, _permissions = _w07_seed_rbac(session)
+        auditor = _w07_make_user(session, f"pg_registry_auditor_{uuid4().hex[:8]}", [roles["AUDITOR"]])
+        admin = _w07_make_user(session, f"pg_registry_admin_{uuid4().hex[:8]}", [roles["ADMINISTRATOR"]])
+        session.commit()
+        auditor_headers = _w07_hdr(auditor, ["AUDITOR"])
+        admin_headers = _w07_hdr(admin, ["ADMINISTRATOR"])
+
+    registry_payload = {
+        "legal_name": "Synthetic Registry Source",
+        "tax_code": "PG-SYNTHETIC-01",
+    }
+    source_id, entity_ids = _seed_w07_membership_fixture(
+        engine, entity_count=4, record_payload=registry_payload,
+    )
+    now = datetime.now(timezone.utc)
+    with sessions() as session:
+        source = session.get(SourceRecord, source_id)
+        source.access_label = "internal_sales"
+        version, _ = save_version(
+            session,
+            source,
+            batch_id=source.import_batch_id,
+            payload=source.record_payload,
+            checksum=payload_checksum(source.record_payload),
+            row_anchor_hash=payload_checksum(source.record_payload),
+        )
+        # save_version stages inserts; this fixture disables autoflush, so
+        # materialize the version UUID before pinning memberships.
+        session.flush()
+        historical_membership = _w07_membership(
+            source_id,
+            entity_ids[1],
+            now - timedelta(days=3),
+            now - timedelta(days=2),
+            status="SUPERSEDED",
+        )
+        historical_membership.source_record_version_id = version.id
+        active_membership = _w07_membership(
+            source_id,
+            entity_ids[0],
+            now - timedelta(days=1),
+            None,
+        )
+        active_membership.source_record_version_id = version.id
+        session.add_all([historical_membership, active_membership])
+        field = CanonicalField(
+            canonical_entity_id=entity_ids[0],
+            field_name="legal_name",
+            field_value="SYNTHETIC_SECRET_CANONICAL_VALUE",
+            precedence_rule="HIGHEST_TRUST_SOURCE",
+            competing_values={"CRM_A": "SYNTHETIC_SECRET_COMPETING_VALUE"},
+            valid_from=now - timedelta(days=1),
+            is_current=True,
+        )
+        session.add(field)
+
+        restricted_record = SourceRecord(
+            source_system_id=source.source_system_id,
+            entity_type="ACCOUNT",
+            source_key=f"PG-RESTRICTED-{uuid4().hex[:8]}",
+            import_batch_id=source.import_batch_id,
+            entity_subtype="COMPANY",
+            entity_level="COMPANY",
+            status="ACTIVE",
+            access_label="restricted_vip",
+            record_payload={"legal_name": "SYNTHETIC_SECRET_RESTRICTED_SOURCE"},
+        )
+        session.add(restricted_record)
+        session.flush()
+        restricted_version, _ = save_version(
+            session,
+            restricted_record,
+            batch_id=restricted_record.import_batch_id,
+            payload=restricted_record.record_payload,
+            checksum=payload_checksum(restricted_record.record_payload),
+            row_anchor_hash=payload_checksum(restricted_record.record_payload),
+        )
+        session.add(_w07_membership(
+            restricted_record.id,
+            entity_ids[3],
+            now - timedelta(days=1),
+            None,
+        ))
+        restricted_target = session.get(CanonicalEntity, entity_ids[3])
+        restricted_target.canonical_code = f"CAN-ACC-PG-RESTRICTED-{uuid4().hex[:8]}"
+        public_redirect = CanonicalEntity(
+            canonical_code=f"CAN-ACC-PG-REDIRECT-{uuid4().hex[:8]}",
+            entity_type="ACCOUNT",
+            status="MERGED",
+            redirect_to_canonical_id=restricted_target.id,
+            retired_at=now,
+            retirement_reason="Synthetic restricted-target redaction fixture",
+        )
+        session.add(public_redirect)
+        session.flush()
+        session.add(CanonicalFieldProvenance(
+            canonical_field_id=field.id,
+            source_record_id=source.id,
+            source_record_version_id=version.id,
+            source_field_name="legal_name",
+            provenance_type="DIRECT_SOURCE",
+        ))
+        session.commit()
+        public_id = str(public_redirect.id)
+        public_code = public_redirect.canonical_code
+        source_key = source.source_key
+        restricted_source_id = str(restricted_record.id)
+        restricted_entity_id = str(restricted_target.id)
+        restricted_code = restricted_target.canonical_code
+
+    registry_tables = (
+        "canonical_entities", "canonical_memberships", "canonical_fields", "canonical_field_provenance",
+        "source_records", "source_record_versions", "review_decisions", "audit_events",
+    )
+    before = _pg_w07_table_counts(engine, registry_tables)
+
+    listing = client.get("/api/canonical/entities?limit=1&offset=0", headers=auditor_headers)
+    assert listing.status_code == 200, listing.text
+    listing_body = listing.json()
+    assert listing_body["total"] == 4
+    assert len(listing_body["entities"]) == 1
+    page = client.get("/api/canonical/entities?limit=2&offset=1", headers=auditor_headers)
+    assert page.status_code == 200 and len(page.json()["entities"]) == 2
+    blank_status = client.get("/api/canonical/entities?status=&limit=2&offset=0", headers=auditor_headers)
+    assert blank_status.status_code == 200
+    assert blank_status.json()["total"] == listing_body["total"]
+    assert restricted_entity_id not in str(listing_body) + str(page.json())
+    assert restricted_code not in str(listing_body) + str(page.json())
+
+    by_id = client.get(f"/api/canonical/entities/{entity_ids[0]}", headers=auditor_headers)
+    by_code = client.get(f"/api/canonical/entities/by-code/{public_code}", headers=auditor_headers)
+    assert by_id.status_code == 200 and by_code.status_code == 200
+    assert by_code.json()["id"] == public_id
+    assert restricted_entity_id not in str(by_code.json())
+    assert restricted_code not in str(by_code.json())
+    assert by_code.json()["redirect_info"]["target_canonical_code"] is None
+
+    by_record = client.get(f"/api/canonical/mappings?source_record_id={source_id}", headers=auditor_headers)
+    by_tuple = client.get(
+        f"/api/canonical/mappings?source_system_code=CRM_A&entity_type=ACCOUNT&source_key={source_key}",
+        headers=auditor_headers,
+    )
+    assert by_record.status_code == 200 and by_tuple.status_code == 200
+    assert by_record.json()["mapping_status"] == "ACTIVE_MAPPED"
+    assert by_tuple.json()["active_canonical_entity"]["canonical_entity_id"] == str(entity_ids[0])
+
+    links = client.get(
+        f"/api/canonical/source-records/{source_id}/links?include_historical=true&limit=10&offset=0",
+        headers=auditor_headers,
+    )
+    assert links.status_code == 200
+    assert links.json()["active_link"]["pinned_version"]["version_id"] == str(version.id)
+    assert links.json()["total"] == 2
+
+    provenance = client.get(
+        f"/api/canonical/entities/{entity_ids[0]}/provenance?field_name=legal_name",
+        headers=auditor_headers,
+    )
+    assert provenance.status_code == 200
+    provenance_body = provenance.json()
+    assert provenance_body["total_fields"] == 1
+    assert provenance_body["field_provenance"][0]["provenance_sources"][0]["source_record_id"] == str(source_id)
+    assert "SYNTHETIC_SECRET" not in str(provenance_body)
+
+    restricted_read = client.get(
+        f"/api/canonical/source-records/{restricted_source_id}/links",
+        headers=admin_headers,
+    )
+    assert restricted_read.status_code == 403
+    assert "SYNTHETIC_SECRET_RESTRICTED_SOURCE" not in restricted_read.text
+    assert "target_canonical_code" not in by_code.json()["redirect_info"] or (
+        by_code.json()["redirect_info"]["target_canonical_code"] is None
+    )
+    assert _pg_w07_table_counts(engine, registry_tables) == before
+
+
+def test_w07_postgresql_explicit_activation_maker_checker(w07_pg_api):
+    """Approval is inert; the separate explicit POST creates the supported pair identity links."""
+    _engine, sessions, client = w07_pg_api
+    actors = _pg_w07_actor_bundle(sessions, uuid4().hex[:8])
+    pair = _pg_w07_approve_pair(client, sessions, actors, f"PG-ACT-{uuid4().hex[:8]}")
+    assert pair["approval"]["status"] == "APPROVED"
+    assert pair["approval"]["is_active"] is False
+    assert pair["approval"]["identity_link_activated"] is False
+    assert _pg_w07_activation_counts(sessions) == {
+        "entities": 0, "memberships": 0, "active_memberships": 0, "activation_audits": 0,
+    }
+    with sessions() as session:
+        before_sources = {
+            str(row.id): row.record_payload
+            for row in session.query(SourceRecord).filter(
+                SourceRecord.id.in_([UUID(value) for value in pair["record_ids"]]),
+            )
+        }
+        before_versions = {
+            str(row.id): (
+                row.raw_payload, row.checksum, row.version_number, row.is_current,
+                row.effective_from, row.effective_to,
+            )
+            for row in session.query(SourceRecordVersion).filter(
+                SourceRecordVersion.source_record_id.in_([UUID(value) for value in pair["record_ids"]]),
+            )
+        }
+
+    response = client.post(
+        f"/api/canonical/decisions/{pair['decision_id']}/activate",
+        headers=actors["approver_headers"],
+        json={
+            "expected_task_id": pair["task_id"],
+            "expected_candidate_version": pair["candidate_version"],
+            "expected_snapshot_fingerprint": pair["snapshot_fingerprint"],
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["activation_status"] == "ACTIVATED"
+    assert body["review_decision_is_active"] is False
+    assert len(body["activated_entities"]) == 1
+    entity = body["activated_entities"][0]
+    assert entity["action_taken"] == "CREATED"
+    assert set(entity["member_record_ids"]) == set(pair["record_ids"])
+    assert len(entity["membership_ids"]) == 2 and entity["audit_event_id"]
+    with sessions() as session:
+        decision = session.get(ReviewDecision, UUID(pair["decision_id"]))
+        assert decision.proposed_by == actors["steward"].id
+        assert decision.approved_by == actors["approver"].id
+        assert decision.proposed_by != decision.approved_by
+        assert decision.is_active is False
+        assert session.query(CanonicalEntity).count() == 1
+        assert session.query(CanonicalMembership).filter_by(
+            review_decision_id=decision.id,
+            status="USABLE",
+            valid_to=None,
+        ).count() == 2
+        assert session.query(AuditEvent).filter_by(event_type="CANONICAL_ACTIVATION").count() == 1
+        after_sources = {
+            str(row.id): row.record_payload
+            for row in session.query(SourceRecord).filter(
+                SourceRecord.id.in_([UUID(value) for value in pair["record_ids"]]),
+            )
+        }
+        after_versions = {
+            str(row.id): (
+                row.raw_payload, row.checksum, row.version_number, row.is_current,
+                row.effective_from, row.effective_to,
+            )
+            for row in session.query(SourceRecordVersion).filter(
+                SourceRecordVersion.source_record_id.in_([UUID(value) for value in pair["record_ids"]]),
+            )
+        }
+        assert set(after_versions) == set(pair["version_ids"])
+        assert after_sources == before_sources
+        assert after_versions == before_versions
+
+
+def test_w07_postgresql_concurrent_activation_same_decision(w07_pg_api):
+    """Independent HTTP sessions serialize the same decision to ACTIVATED and REUSED."""
+    _engine, sessions, _client = w07_pg_api
+    actors = _pg_w07_actor_bundle(sessions, uuid4().hex[:8])
+    pair = _pg_w07_approve_pair(_client, sessions, actors, f"PG-SAME-{uuid4().hex[:8]}")
+    barrier = Barrier(2)
+
+    def activate():
+        barrier.wait(timeout=10)
+        return _pg_w07_activation_request(pair["decision_id"], actors["approver_headers"])
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        responses = [workers.submit(activate) for _ in range(2)]
+        responses = [future.result(timeout=35) for future in responses]
+    assert [response.status_code for response in responses] == [200, 200], [response.text for response in responses]
+    assert sorted(response.json()["activation_status"] for response in responses) == ["ACTIVATED", "REUSED"]
+    assert len({response.json()["activated_entities"][0]["canonical_entity_id"] for response in responses}) == 1
+    assert _pg_w07_activation_counts(sessions) == {
+        "entities": 1, "memberships": 2, "active_memberships": 2, "activation_audits": 1,
+    }
+    with sessions() as session:
+        current = session.query(CanonicalMembership).filter(
+            CanonicalMembership.source_record_id.in_([UUID(value) for value in pair["record_ids"]]),
+            CanonicalMembership.status == "USABLE",
+            CanonicalMembership.valid_to.is_(None),
+        ).all()
+        assert {str(row.source_record_id) for row in current} == set(pair["record_ids"])
+        assert len({str(row.canonical_entity_id) for row in current}) == 1
+        assert session.query(AuditEvent).filter_by(event_type="CANONICAL_ACTIVATION").count() == 1
+
+
+def test_w07_postgresql_concurrent_activation_overlapping_records(w07_pg_api):
+    """Two approved pairs share a source row; bounded concurrent requests leave one consistent entity."""
+    _engine, sessions, client = w07_pg_api
+    actors = _pg_w07_actor_bundle(sessions, uuid4().hex[:8])
+    pair_ab = _pg_w07_approve_pair(client, sessions, actors, f"PG-OVERLAP-AB-{uuid4().hex[:6]}")
+    with sessions() as session:
+        source_a = session.get(SourceRecord, UUID(pair_ab["record_ids"][0]))
+        source_b = session.get(SourceRecord, UUID(pair_ab["record_ids"][1]))
+        source_c, _pair_bc, task_bc = _pg_w07_add_shared_pair(
+            session, source_a, source_b, tag=f"OVERLAP-{uuid4().hex[:6]}",
+        )
+        record_c_id, task_bc_id = str(source_c.id), str(task_bc.id)
+    _proposal_bc, approval_bc = _w07_propose_and_approve(
+        client,
+        steward_hdr=actors["steward_headers"],
+        approver_hdr=actors["approver_headers"],
+        task_id=task_bc_id,
+    )
+    decision_ids = [pair_ab["decision_id"], approval_bc["decision_id"]]
+    barrier = Barrier(2)
+
+    def activate(decision_id):
+        barrier.wait(timeout=10)
+        return _pg_w07_activation_request(decision_id, actors["approver_headers"])
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        futures = [workers.submit(activate, decision_id) for decision_id in decision_ids]
+        responses = [future.result(timeout=35) for future in futures]
+
+    assert all(response.status_code in (200, 409) for response in responses), [
+        (response.status_code, _pg_w07_error_code(response)) for response in responses
+    ]
+    assert all(response.status_code != 409 or response.json()["detail"]["code"] in {
+        "CONCURRENT_ACTIVATION_BUSY", "CONCURRENT_ACTIVATION_CONFLICT", "SOURCE_SNAPSHOT_BUSY",
+    } for response in responses)
+    for decision_id, response in zip(decision_ids, responses):
+        if response.status_code == 409:
+            retry = _pg_w07_activation_request(decision_id, actors["approver_headers"])
+            assert retry.status_code == 200, retry.text
+            assert retry.json()["activation_status"] in {"ACTIVATED", "REUSED"}
+
+    target_ids = {UUID(value) for value in (*pair_ab["record_ids"], record_c_id)}
+    with sessions() as session:
+        active = session.query(CanonicalMembership).filter(
+            CanonicalMembership.source_record_id.in_(target_ids),
+            CanonicalMembership.status == "USABLE",
+            CanonicalMembership.valid_to.is_(None),
+        ).all()
+        assert len(active) == 3
+        assert {row.source_record_id for row in active} == target_ids
+        assert len({row.canonical_entity_id for row in active}) == 1
+        assert session.query(CanonicalEntity).count() == 1
+        assert session.query(AuditEvent).filter_by(event_type="CANONICAL_ACTIVATION").count() == 2
+        superseded_decisions = [
+            row.review_decision_id
+            for row in session.query(CanonicalMembership).filter(
+                CanonicalMembership.review_decision_id.in_([UUID(value) for value in decision_ids]),
+                CanonicalMembership.status == "SUPERSEDED",
+            )
+        ]
+        assert superseded_decisions
+        for row in active:
+            overlaps = session.query(CanonicalMembership).filter(
+                CanonicalMembership.source_record_id == row.source_record_id,
+                CanonicalMembership.id != row.id,
+                CanonicalMembership.valid_from < (row.valid_to or datetime.max.replace(tzinfo=timezone.utc)),
+                (CanonicalMembership.valid_to.is_(None) | (CanonicalMembership.valid_to > row.valid_from)),
+            ).count()
+            assert overlaps == 0
+    before_retry = _pg_w07_activation_counts(sessions)
+    superseded_retry = _pg_w07_activation_request(
+        str(superseded_decisions[0]), actors["approver_headers"],
+    )
+    assert superseded_retry.status_code == 409
+    assert _pg_w07_activation_counts(sessions) == before_retry
+
+
+def test_w07_postgresql_activation_idempotency_and_retry(w07_pg_api):
+    """A successful pair activation retries as REUSED without another entity, membership, or audit."""
+    _engine, sessions, client = w07_pg_api
+    actors = _pg_w07_actor_bundle(sessions, uuid4().hex[:8])
+    pair = _pg_w07_approve_pair(client, sessions, actors, f"PG-RETRY-{uuid4().hex[:8]}")
+    first = client.post(
+        f"/api/canonical/decisions/{pair['decision_id']}/activate",
+        headers=actors["approver_headers"],
+        json={},
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["activation_status"] == "ACTIVATED"
+    before_retry = _pg_w07_activation_counts(sessions)
+    retry = client.post(
+        f"/api/canonical/decisions/{pair['decision_id']}/activate",
+        headers=actors["approver_headers"],
+        json={},
+    )
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["activation_status"] == "REUSED"
+    assert retry.json()["activated_entities"][0]["action_taken"] == "REUSED"
+    assert retry.json()["activated_entities"][0]["audit_event_id"] is None
+    assert _pg_w07_activation_counts(sessions) == before_retry == {
+        "entities": 1, "memberships": 2, "active_memberships": 2, "activation_audits": 1,
+    }
+
+
+def test_w07_postgresql_activation_rejects_partial_state(w07_pg_api):
+    """A one-sided decision membership is rejected and remains unchanged on PostgreSQL."""
+    _engine, sessions, client = w07_pg_api
+    actors = _pg_w07_actor_bundle(sessions, uuid4().hex[:8])
+    pair = _pg_w07_approve_pair(client, sessions, actors, f"PG-PARTIAL-{uuid4().hex[:8]}")
+    with sessions() as session:
+        decision_id = UUID(pair["decision_id"])
+        record_id = UUID(pair["record_ids"][0])
+        version_id = UUID(pair["version_ids"][0])
+        entity = CanonicalEntity(
+            canonical_code=f"CAN-ACC-PG-PARTIAL-{uuid4().hex[:10]}",
+            entity_type="ACCOUNT",
+            status="ACTIVE",
+        )
+        session.add(entity)
+        session.flush()
+        partial = CanonicalMembership(
+            canonical_entity_id=entity.id,
+            source_record_id=record_id,
+            source_record_version_id=version_id,
+            entity_type="ACCOUNT",
+            valid_from=datetime.now(timezone.utc),
+            status="USABLE",
+            review_decision_id=decision_id,
+        )
+        session.add(partial)
+        session.commit()
+        before_memberships = {
+            str(row.id): (str(row.canonical_entity_id), str(row.source_record_id), row.status, row.valid_to)
+            for row in session.query(CanonicalMembership).filter_by(review_decision_id=decision_id)
+        }
+        before_entities = session.query(CanonicalEntity).count()
+        before_audits = session.query(AuditEvent).filter_by(event_type="CANONICAL_ACTIVATION").count()
+    response = client.post(
+        f"/api/canonical/decisions/{pair['decision_id']}/activate",
+        headers=actors["approver_headers"],
+        json={},
+    )
+    assert response.status_code == 409
+    with sessions() as independent:
+        after_memberships = {
+            str(row.id): (str(row.canonical_entity_id), str(row.source_record_id), row.status, row.valid_to)
+            for row in independent.query(CanonicalMembership).filter_by(
+                review_decision_id=UUID(pair["decision_id"]),
+            )
+        }
+        assert after_memberships == before_memberships
+        assert independent.query(CanonicalEntity).count() == before_entities
+        assert independent.query(AuditEvent).filter_by(event_type="CANONICAL_ACTIVATION").count() == before_audits
+
+
+def test_w07_postgresql_activation_atomic_rollback(w07_pg_api, monkeypatch):
+    """Test-only audit-boundary failure rolls back entity, membership, and audit writes."""
+    _engine, sessions, client = w07_pg_api
+    actors = _pg_w07_actor_bundle(sessions, uuid4().hex[:8])
+    pair = _pg_w07_approve_pair(client, sessions, actors, f"PG-ROLLBACK-{uuid4().hex[:8]}")
+    before = _pg_w07_activation_counts(sessions)
+
+    def fail_audit(*_args, **_kwargs):
+        raise RuntimeError("Synthetic PostgreSQL activation audit fault.")
+
+    monkeypatch.setattr(CanonicalActivationService, "_log_audit_event", fail_audit)
+    response = _pg_w07_activation_request(
+        pair["decision_id"], actors["approver_headers"], raise_server_exceptions=False,
+    )
+    assert response.status_code == 500
+    assert response.json()["detail"]["code"] == "CANONICAL_ACTIVATION_INTERNAL_ERROR"
+    assert _pg_w07_activation_counts(sessions) == before == {
+        "entities": 0, "memberships": 0, "active_memberships": 0, "activation_audits": 0,
+    }
+    with sessions() as independent:
+        decision = independent.get(ReviewDecision, UUID(pair["decision_id"]))
+        assert decision.status == "APPROVED" and decision.is_active is False
+        assert independent.query(CanonicalMembership).filter(
+            CanonicalMembership.source_record_id.in_([UUID(value) for value in pair["record_ids"]]),
+        ).count() == 0
+
+
+def test_w07_postgresql_activation_stale_evidence_and_conflicts(w07_pg_api):
+    """Stale candidate/source evidence and persisted PAIR-002 blockers reject without partial writes."""
+    _engine, sessions, client = w07_pg_api
+    actors = _pg_w07_actor_bundle(sessions, uuid4().hex[:8])
+
+    stale_candidate = _pg_w07_approve_pair(client, sessions, actors, f"PG-STALE-CAND-{uuid4().hex[:6]}")
+    with sessions() as session:
+        candidate = session.get(CandidatePair, UUID(stale_candidate["pair_id"]))
+        candidate.version += 1
+        session.commit()
+    response = client.post(
+        f"/api/canonical/decisions/{stale_candidate['decision_id']}/activate",
+        headers=actors["approver_headers"],
+        json={},
+    )
+    assert response.status_code == 409, response.text
+    assert _pg_w07_activation_counts(sessions)["entities"] == 0
+    assert _pg_w07_activation_counts(sessions)["memberships"] == 0
+    assert _pg_w07_activation_counts(sessions)["activation_audits"] == 0
+
+    stale_source = _pg_w07_approve_pair(client, sessions, actors, f"PG-STALE-SOURCE-{uuid4().hex[:6]}")
+    with sessions() as session:
+        source = session.get(SourceRecord, UUID(stale_source["record_ids"][0]))
+        changed_payload = {**source.record_payload, "legal_name": "Synthetic changed after review"}
+        save_version(
+            session,
+            source,
+            batch_id=source.import_batch_id,
+            payload=changed_payload,
+            checksum=payload_checksum(changed_payload),
+            row_anchor_hash=payload_checksum(changed_payload),
+        )
+        session.commit()
+    response = client.post(
+        f"/api/canonical/decisions/{stale_source['decision_id']}/activate",
+        headers=actors["approver_headers"],
+        json={},
+    )
+    assert response.status_code == 409, response.text
+    assert _pg_w07_activation_counts(sessions)["entities"] == 0
+    assert _pg_w07_activation_counts(sessions)["memberships"] == 0
+    assert _pg_w07_activation_counts(sessions)["activation_audits"] == 0
+
+    # Approval rejects a known blocker. Introduce it after approval and verify
+    # the changed evidence is rejected before activation can write partial state.
+    blocked_pair = _pg_w07_approve_pair(
+        client, sessions, actors, f"PG-PAIR002-{uuid4().hex[:6]}",
+    )
+    with sessions() as session:
+        candidate = session.get(CandidatePair, UUID(blocked_pair["pair_id"]))
+        candidate.same_entity_blocked = True
+        session.commit()
+    response = client.post(
+        f"/api/canonical/decisions/{blocked_pair['decision_id']}/activate",
+        headers=actors["approver_headers"],
+        json={},
+    )
+    assert response.status_code == 409, response.text
+    assert _pg_w07_activation_counts(sessions)["entities"] == 0
+    assert _pg_w07_activation_counts(sessions)["memberships"] == 0
+    assert _pg_w07_activation_counts(sessions)["activation_audits"] == 0
+
+    constrained = _pg_w07_approve_pair(client, sessions, actors, f"PG-CONSTRAINT-{uuid4().hex[:6]}")
+    record_a, record_b = sorted(UUID(value) for value in constrained["record_ids"])
+    with sessions() as session:
+        blocker = PairDecisionConstraint(
+            source_record_a_id=record_a,
+            source_record_b_id=record_b,
+            constraint_type="MUST_NOT_MERGE",
+            review_decision_id=UUID(constrained["decision_id"]),
+            is_active=True,
+        )
+        session.add(blocker)
+        session.commit()
+        blocker_id = blocker.id
+    before_conflict = _pg_w07_activation_counts(sessions)
+    response = client.post(
+        f"/api/canonical/decisions/{constrained['decision_id']}/activate",
+        headers=actors["approver_headers"],
+        json={},
+    )
+    assert response.status_code == 409, response.text
+    assert _pg_w07_activation_counts(sessions) == before_conflict
+
+    with sessions() as session:
+        session.execute(delete(PairDecisionConstraint).where(PairDecisionConstraint.id == blocker_id))
+        session.commit()
+    first = client.post(
+        f"/api/canonical/decisions/{constrained['decision_id']}/activate",
+        headers=actors["approver_headers"],
+        json={},
+    )
+    assert first.status_code == 200, first.text
+    after_first = _pg_w07_activation_counts(sessions)
+    with sessions() as session:
+        session.add(PairDecisionConstraint(
+            source_record_a_id=record_a,
+            source_record_b_id=record_b,
+            constraint_type="MUST_NOT_MERGE",
+            review_decision_id=UUID(constrained["decision_id"]),
+            is_active=True,
+        ))
+        session.commit()
+    retry = client.post(
+        f"/api/canonical/decisions/{constrained['decision_id']}/activate",
+        headers=actors["approver_headers"],
+        json={},
+    )
+    assert retry.status_code == 409, retry.text
+    assert _pg_w07_activation_counts(sessions) == after_first == {
+        "entities": 1, "memberships": 2, "active_memberships": 2, "activation_audits": 1,
+    }
+
+
+def test_w07_postgresql_activation_rbac_maker_checker_and_labels(w07_pg_api):
+    """Live PostgreSQL identity, grants, maker separation, and access labels remain fail closed."""
+    _engine, sessions, client = w07_pg_api
+    actors = _pg_w07_actor_bundle(sessions, uuid4().hex[:8])
+    pair = _pg_w07_approve_pair(client, sessions, actors, f"PG-RBAC-{uuid4().hex[:6]}")
+    path = f"/api/canonical/decisions/{pair['decision_id']}/activate"
+    assert client.post(path, json={}).status_code == 401
+    assert client.post(path, headers={"Authorization": "Bearer invalid.synthetic.token"}, json={}).status_code == 401
+
+    with sessions() as session:
+        inactive = _w07_make_user(
+            session, f"pg_inactive_{uuid4().hex[:8]}", [actors["roles"]["APPROVER"]], active=False,
+        )
+        inactive_headers = _w07_hdr(inactive, ["APPROVER"], ["CANONICAL_MERGE"])
+        stale_grant_user = _w07_make_user(
+            session, f"pg_stale_grant_{uuid4().hex[:8]}", [actors["roles"]["APPROVER"]],
+        )
+        stale_grant_id = stale_grant_user.id
+        stale_grant_headers = _w07_hdr(stale_grant_user, ["APPROVER"], ["CANONICAL_MERGE"])
+        session.commit()
+    assert _pg_w07_activation_request(pair["decision_id"], inactive_headers).status_code == 403
+    with sessions() as session:
+        session.execute(delete(UserRole).where(UserRole.user_id == stale_grant_id))
+        session.commit()
+    assert _pg_w07_activation_request(pair["decision_id"], stale_grant_headers).status_code == 403
+
+    with sessions() as session:
+        maker = _w07_make_user(
+            session,
+            f"pg_dual_role_maker_{uuid4().hex[:8]}",
+            [actors["roles"]["DATA_STEWARD"], actors["roles"]["APPROVER"]],
+        )
+        session.commit()
+        maker_headers = _w07_hdr(maker, ["DATA_STEWARD", "APPROVER"], ["CANONICAL_MERGE"])
+        record_a, record_b, _va, _vb, _candidate, task = _w07_make_source_pair_task(
+            session, tag=f"PG-SELF-{uuid4().hex[:6]}",
+        )
+        task_id = str(task.id)
+    _proposal, self_approved = _w07_propose_and_approve(
+        client,
+        steward_hdr=maker_headers,
+        approver_hdr=actors["approver_headers"],
+        task_id=task_id,
+    )
+    self_response = client.post(
+        f"/api/canonical/decisions/{self_approved['decision_id']}/activate",
+        headers=maker_headers,
+        json={},
+    )
+    assert self_response.status_code == 403
+    assert str(record_a.id) not in self_response.text and str(record_b.id) not in self_response.text
+
+    restricted = _pg_w07_approve_pair(
+        client,
+        sessions,
+        actors,
+        f"PG-LABEL-{uuid4().hex[:6]}",
+        access_label_a="restricted_vip",
+    )
+    restricted_response = client.post(
+        f"/api/canonical/decisions/{restricted['decision_id']}/activate",
+        headers=actors["admin_headers"],
+        json={},
+    )
+    assert restricted_response.status_code == 403
+    assert "restricted_vip" not in restricted_response.text
+    assert all(record_id not in restricted_response.text for record_id in restricted["record_ids"])
+
+    with sessions() as session:
+        grant = session.query(RolePermission).filter_by(
+            role_id=actors["roles"]["APPROVER"].id,
+            permission_id=actors["permissions"]["CANONICAL_MERGE"].id,
+        ).one()
+        session.delete(grant)
+        session.commit()
+    role_only_response = _pg_w07_activation_request(pair["decision_id"], actors["approver_headers"])
+    assert role_only_response.status_code == 403
+    assert _pg_w07_activation_counts(sessions) == {
+        "entities": 0, "memberships": 0, "active_memberships": 0, "activation_audits": 0,
+    }
+
+
+def _admin_grants(db):
+    return set(db.scalars(text(
+        "SELECT p.permission_code FROM role_permissions rp "
+        "JOIN roles r ON r.id=rp.role_id JOIN permissions p ON p.id=rp.permission_id "
+        "WHERE r.role_code='ADMINISTRATOR'"
+    )))
+
+
+def test_pg28_upgrade_and_guard(postgres):
+    from test_rfp_db_compliance_0015 import _retention_rows, _seed_populated_extension_tables
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0014")
+        source, entities = _seed_w07_membership_fixture(engine)
+        start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        with Session(engine) as db:
+            db.add(_w07_membership(source, entities[0], start, None))
+            db.commit()
+        history = _w07_membership_snapshot(engine, source)
+        with engine.begin() as db:
+            db.execute(text(
+                "DELETE FROM role_permissions WHERE role_id=(SELECT id FROM roles WHERE role_code='ADMINISTRATOR') "
+                "AND permission_id=(SELECT id FROM permissions WHERE permission_code='CANONICAL_SPLIT')"
+            ))
+            before = _admin_grants(db)
+            assert "CANONICAL_SPLIT" not in before and "DECISION_APPROVE" in before
+            db.execute(text(
+                "INSERT INTO retention_policies "
+                "(id, policy_name, target_table, retention_days, action_on_expiry, is_active, created_at) "
+                "VALUES (:id, 'EXPORT_JOBS_RETENTION', 'export_jobs', 47, 'ARCHIVE', TRUE, CURRENT_TIMESTAMP)"
+            ), {"id": uuid4()})
+            original = set(_retention_rows(db))
+        postgres.migrate(engine)
+        assert _revision(engine) == "0015"
+        assert VERSION_TRIGGER in _trigger_events(engine)
+        assert _w07_membership_snapshot(engine, source) == history
+        with Session(engine) as db:
+            with pytest.raises(IntegrityError) as exc, db.begin_nested():
+                db.add(_w07_membership(source, entities[1], start, start + timedelta(days=2)))
+                db.flush()
+            assert exc.value.orig.pgcode == "23P01"
+            _seed_populated_extension_tables(db)
+        with engine.connect() as db:
+            grants = _admin_grants(db)
+            assert grants == before - {"DECISION_PROPOSE", "DECISION_APPROVE", "RECORD_EDIT", "CANONICAL_MERGE"}
+            policies = set(_retention_rows(db))
+            assert original <= policies
+            assert len(policies - original) == 4 and all(row[6] is False for row in policies - original)
+        with pytest.raises(RuntimeError, match="ADMINISTRATOR") as rejected:
+            postgres.migrate(engine, "0014", downgrade=True)
+        assert _revision(engine) == "0015"
+        with engine.connect() as db:
+            assert _admin_grants(db) == grants and set(_retention_rows(db)) == policies
+            for table in ("user_access_scopes", "user_security_states", "legal_holds", "deletion_erasure_metadata"):
+                assert table in str(rejected.value)
+                assert db.scalar(text(f"SELECT COUNT(*) FROM {table}")) == 1
+
+
+def test_pg28_duplicate_preflight(postgres):
+    from test_rfp_db_compliance_0015 import _seed_duplicate_runs, _retention_rows
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0014")
+        with Session(engine) as db:
+            _seed_duplicate_runs(db)
+        def snapshot():
+            with engine.connect() as db:
+                return (inspect(db).get_table_names(), _admin_grants(db), _retention_rows(db),
+                        db.execute(text("SELECT * FROM run_sources ORDER BY id")).all())
+        before = snapshot()
+        with pytest.raises(RuntimeError, match="uq_run_source_per_system"):
+            postgres.migrate(engine)
+        assert _revision(engine) == "0014" and snapshot() == before
+
+
+def test_pg28_scope_defaults_and_history(postgres):
+    from test_rfp_db_compliance_0015 import _check_scope_keys, _check_ledger_defaults, _check_unlink_history
+
+    with postgres.database() as engine:
+        postgres.migrate(engine)
+        with Session(engine) as db:
+            _check_scope_keys(db)
+            _check_ledger_defaults(db)
+            _check_unlink_history(db)
+        with pytest.raises(RuntimeError, match="uq_pair_constraint_endpoints"):
+            postgres.migrate(engine, "0014", downgrade=True)
+        assert _revision(engine) == "0015"
+
+
+def test_pg28_registry_activation(postgres):
+    from backend.models.access_control import Role
+
+    with _pg_api_at(postgres, "0015") as (engine, sessions, client):
+        # The historical API helper reseeds Administrator grants. Use real 0015 grants here.
+        actors = {}
+        with sessions() as db:
+            assert "CANONICAL_MERGE" not in _admin_grants(db)
+            for code, key in (("DATA_STEWARD", "steward"), ("APPROVER", "approver"), ("ADMINISTRATOR", "admin")):
+                role = db.query(Role).filter_by(role_code=code).one()
+                actors[key] = _w07_make_user(db, "pg28_" + key, [role])
+                actors[key + "_headers"] = _w07_hdr(actors[key], [code])
+            db.commit()
+        pair = _pg_w07_approve_pair(client, sessions, actors, "PG28")
+        path = f"/api/canonical/decisions/{pair['decision_id']}/activate"
+        payload = dict(expected_task_id=pair["task_id"], expected_candidate_version=pair["candidate_version"],
+                       expected_snapshot_fingerprint=pair["snapshot_fingerprint"])
+        assert client.post(path, headers=actors["admin_headers"], json=payload).status_code == 403
+        assert _pg_w07_activation_counts(sessions)["entities"] == 0
+        result = client.post(path, headers=actors["approver_headers"], json=payload)
+        assert result.status_code == 200 and result.json()["activation_status"] == "ACTIVATED"
+        assert _pg_w07_activation_counts(sessions)["active_memberships"] == 2
+        listing = client.get("/api/canonical/entities", headers=actors["approver_headers"])
+        assert listing.status_code == 200 and len(listing.json()["entities"]) == 1
+
+
+def test_pg28_non_admin_roundtrip(postgres):
+    """Separate synthetic no-admin baseline. Standard seeded rollback must refuse."""
+    from test_rfp_db_compliance_0015 import _remove_administrator_role, _retention_rows
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0014")
+        with engine.begin() as db:
+            _remove_administrator_role(db)
+            original = set(_retention_rows(db))
+        postgres.migrate(engine)
+        with engine.begin() as db:
+            seeded = set(_retention_rows(db)) - original
+            assert len(seeded) == 5 and all(row[6] is False for row in seeded)
+            assert db.execute(text(
+                "UPDATE retention_policies SET retention_days=120 "
+                "WHERE target_table='normalized_features' AND entity_type IS NULL"
+            )).rowcount == 1
+            policies = _retention_rows(db)
+        for target in ("0014", "0015"):
+            postgres.migrate(engine, target, downgrade=(target == "0014"))
+            assert _revision(engine) == target
+            assert VERSION_TRIGGER in _trigger_events(engine)
+            assert _w07_pg_constraint_exists(engine, "excl_canonical_membership_no_overlap")
+            with engine.connect() as db:
+                assert _retention_rows(db) == policies

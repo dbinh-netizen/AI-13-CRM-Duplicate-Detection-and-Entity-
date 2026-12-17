@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import Column, Integer, String, Boolean, Text, ForeignKey, CheckConstraint, UniqueConstraint, PrimaryKeyConstraint
+from sqlalchemy import Index, text, Column, Integer, String, Boolean, Text, ForeignKey, CheckConstraint, UniqueConstraint, PrimaryKeyConstraint
 from backend.models.base import Base, GUIDType, ISOUtcDateTime
 
 class User(Base):
@@ -61,6 +61,19 @@ class RolePermission(Base):
     granted_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
 
 
+def _nullable_scope_indexes():
+    # The original UNIQUE constraint covers the fully populated key.
+    dims = ("source_system_id", "entity_type", "access_label")
+    for mask in range(1, 8):
+        missing = {name for bit, name in enumerate(dims) if mask & (1 << bit)}
+        keys = [name for name in dims if name not in missing]
+        predicate = text(" AND ".join(
+            f"{name} IS NULL" if name in missing else f"{name} IS NOT NULL" for name in dims
+        ))
+        yield Index(f"uq_scope_null_mask_{mask}", "user_id", *keys, unique=True,
+                    sqlite_where=predicate, postgresql_where=predicate)
+
+
 class UserAccessScope(Base):
     """SEC 01 & SEC 03: Scopes user visibility by source system, entity type, and access_label."""
     __tablename__ = "user_access_scopes"
@@ -69,6 +82,7 @@ class UserAccessScope(Base):
             "user_id", "source_system_id", "entity_type", "access_label",
             name="uq_user_access_scope",
         ),
+        *_nullable_scope_indexes(),
         CheckConstraint(
             "entity_type IS NULL OR entity_type IN ('ACCOUNT', 'CONTACT')",
             name="chk_user_scope_entity_type",

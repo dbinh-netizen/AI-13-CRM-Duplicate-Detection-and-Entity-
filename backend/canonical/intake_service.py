@@ -37,6 +37,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, and_
 from sqlalchemy.orm import Session
 
+from backend.canonical.name_utils import first_valid_name
 from backend.models.intake import BatchRowResult, ImportBatch, SourceRecord, SourceSystem
 from backend.services.intake_processor import (
     CSV_ROW_COLUMN_COUNT_MISMATCH,
@@ -312,18 +313,26 @@ class IntakeService:
             else:
                 seen_keys_in_batch.add(source_key)
 
-                # Entity-specific validation checks
+                # Entity-specific validation checks (W07 BUG-01 Backend policy)
                 if entity_pool == "ACCOUNT":
-                    company_name = clean_row.get("company_name") or clean_row.get("legal_name") or clean_row.get("primary_name")
+                    company_name = first_valid_name(
+                        clean_row.get("company_name"),
+                        clean_row.get("legal_name"),
+                        clean_row.get("primary_name"),
+                    )
                     if not company_name:
                         row_status = "QUARANTINED"
-                        row_errors.append("Missing essential account field 'company_name' / 'legal_name'.")
+                        row_errors.append("NAME_MISSING: Missing essential account field 'company_name' / 'legal_name'.")
                         total_quarantined += 1
                 elif entity_pool == "CONTACT":
-                    contact_name = clean_row.get("contact_name") or clean_row.get("full_name") or clean_row.get("name")
+                    contact_name = first_valid_name(
+                        clean_row.get("contact_name"),
+                        clean_row.get("full_name"),
+                        clean_row.get("name"),
+                    )
                     if not contact_name:
                         row_status = "QUARANTINED"
-                        row_errors.append("Missing essential contact field 'contact_name' / 'full_name'.")
+                        row_errors.append("NAME_MISSING: Missing essential contact field 'contact_name' / 'full_name'.")
                         total_quarantined += 1
 
             source_record_id = None

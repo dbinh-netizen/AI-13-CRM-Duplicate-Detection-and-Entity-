@@ -1,7 +1,7 @@
 """W07 Canonical Entity Registry, Temporal Entity Link & DB/API Reconciliation Test Suite.
 
 Milestone: [W07][DB] Xác minh nền tảng Database & phát triển Canonical Entity Registry
-1. Fresh migration <base> -> 0014 (head), 37 tables, 8 total triggers,
+1. Historical migration <base> -> 0014 (37-table snapshot), 8 total triggers,
    uq_active_canonical_membership partial unique index, chk_canonical_no_self_redirect,
    and 0014 -> 0013 -> 0014 reversibility.
 2. Canonical ID stability (independent of mutable attributes) + Entity Link temporal history,

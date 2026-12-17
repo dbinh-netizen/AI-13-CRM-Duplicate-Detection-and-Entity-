@@ -59,7 +59,7 @@ class DeletionLedger(Base):
     deletion_reason = Column(Text, nullable=False)
     authorized_by = Column(GUIDType, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
     requested_by = Column(String(100), nullable=False)
-    compliance_regulation = Column(String(100), nullable=False, default="VN_PDPL_91_2025_QH15")
+    compliance_regulation = Column(String(100), nullable=False, default="GDPR_RTBF")
     tombstone_payload = Column(JSON, nullable=True)
     deleted_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
 

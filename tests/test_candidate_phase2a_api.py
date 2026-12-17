@@ -38,7 +38,10 @@ def auth_users(db_session):
     perm_view = Permission(permission_code="RECORD_VIEW", module="intake")
     db_session.add_all([steward_role, auditor_role, guest_role, perm_view])
     db_session.flush()
-    db_session.add(RolePermission(role_id=steward_role.id, permission_id=perm_view.id))
+    db_session.add_all([
+        RolePermission(role_id=steward_role.id, permission_id=perm_view.id),
+        RolePermission(role_id=auditor_role.id, permission_id=perm_view.id),
+    ])
 
     steward = User(
         username="p2a_steward",

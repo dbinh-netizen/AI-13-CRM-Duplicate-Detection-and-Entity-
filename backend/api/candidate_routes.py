@@ -16,7 +16,6 @@ from backend.api.candidate_schemas import (
 )
 from backend.database import get_db
 from backend.models import MatchingRun, SourceRecord
-from backend.models.access_control import Permission, Role, RolePermission, User, UserRole
 from backend.models.intake import SourceRecordVersion, SourceSystem
 from backend.models.matching import (
     CandidateBlockingPath,
@@ -24,7 +23,7 @@ from backend.models.matching import (
     CandidatePairEvidence,
 )
 from backend.models.review import PairDecisionConstraint, ReviewTask
-from backend.review.evidence_snapshot import extract_matching_version_provenance
+from backend.review.evidence_snapshot import extract_matching_version_provenance, verify_active_db_user
 from backend.review.security import UserContext, get_current_user
 
 router = APIRouter(tags=["Candidate Pairs API"])
@@ -34,7 +33,7 @@ DEFAULT_SCOPE_NOTE = (
     "(temporary W05-compatible behavior pending BA/FE confirmation)."
 )
 ALLOWED_CANDIDATE_READ_ROLES = {"DATA_STEWARD", "APPROVER", "AUDITOR", "ADMINISTRATOR"}
-ALLOWED_CANDIDATE_READ_PERMISSIONS = {"RECORD_VIEW", "ADMIN_ALL"}
+ALLOWED_CANDIDATE_READ_PERMISSIONS = {"RECORD_VIEW", "AUDIT_VIEW"}
 REVIEW_STATE_KEYS = ("UNREVIEWED", "OPEN", "IN_PROGRESS", "RESOLVED", "ESCALATED", "DEFERRED", "CANCELLED")
 
 
@@ -42,53 +41,19 @@ def verify_candidate_read_access(
     user: UserContext = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> UserContext:
-    """Server-side RBAC check using confirmed 0009 roles/permissions and active user status."""
+    """Server-side DB RBAC check requiring active user, allowed role, and RECORD_VIEW/AUDIT_VIEW."""
     try:
-        user_uuid = UUID(str(user.user_id))
-    except ValueError:
+        verify_active_db_user(
+            session=db,
+            user_id=user.user_id,
+            required_roles=ALLOWED_CANDIDATE_READ_ROLES,
+            required_permissions=ALLOWED_CANDIDATE_READ_PERMISSIONS,
+        )
+    except PermissionError as exc:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access denied: Invalid user identifier.",
+            detail=str(exc),
         )
-
-    db_user = db.query(User).filter(User.id == user_uuid).first()
-    if db_user is None or not db_user.is_active or db_user.status != "ACTIVE":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access denied: User is not active or not found in database.",
-        )
-
-    db_roles = {
-        row[0].upper()
-        for row in (
-            db.query(Role.role_code)
-            .join(UserRole, Role.id == UserRole.role_id)
-            .filter(UserRole.user_id == db_user.id)
-            .all()
-        )
-        if row[0]
-    }
-    db_perms = {
-        row[0].upper()
-        for row in (
-            db.query(Permission.permission_code)
-            .join(RolePermission, Permission.id == RolePermission.permission_id)
-            .join(UserRole, RolePermission.role_id == UserRole.role_id)
-            .filter(UserRole.user_id == db_user.id)
-            .all()
-        )
-        if row[0]
-    }
-
-    if not (
-        (db_perms & ALLOWED_CANDIDATE_READ_PERMISSIONS)
-        or (db_roles & ALLOWED_CANDIDATE_READ_ROLES)
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access denied: RECORD_VIEW permission or authorized review role is required.",
-        )
-
     return user
 
 

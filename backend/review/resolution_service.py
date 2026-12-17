@@ -116,6 +116,7 @@ class ResolutionService:
             session=session,
             user_id=a_uuid,
             required_roles={"APPROVER", "ADMINISTRATOR"},
+            required_permissions={"CANONICAL_SPLIT"},
         )
 
         cluster = session.execute(
@@ -264,6 +265,7 @@ class ResolutionService:
             session=session,
             user_id=a_uuid,
             required_roles={"APPROVER", "ADMINISTRATOR"},
+            required_permissions={"DECISION_APPROVE"},
         )
 
         if id_a == id_b:
@@ -279,6 +281,7 @@ class ResolutionService:
                 and_(
                     PairDecisionConstraint.source_record_a_id == src_a,
                     PairDecisionConstraint.source_record_b_id == src_b,
+                    PairDecisionConstraint.is_active.is_(True),
                 )
             )
         ).scalar_one_or_none()

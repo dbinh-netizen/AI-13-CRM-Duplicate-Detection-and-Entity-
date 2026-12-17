@@ -40,6 +40,7 @@ from backend.canonical.constants import (
     RelationshipTypeEnum,
 )
 from backend.canonical.snapshot_transactions import reserve_sqlite_writer
+from backend.canonical.name_utils import first_valid_name
 from backend.matching.blocking_engine import (
     clean_phone_number,
     clean_tax_id,
@@ -168,7 +169,7 @@ class ContactAccountResolver:
             for r in records:
                 p = r.record_payload or {}
                 member_dicts.append(p)
-                raw_name = p.get("legal_name") or p.get("company_name") or p.get("primary_name") or ""
+                raw_name = first_valid_name(p.get("legal_name"), p.get("company_name"), p.get("primary_name"))
                 clean_name = clean_vietnamese_company_name(raw_name)
                 if clean_name:
                     norm_names.append(clean_name)

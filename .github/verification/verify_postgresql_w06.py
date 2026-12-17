@@ -30,18 +30,31 @@ W06 = "tests/test_w06_review_persistence.py"
 NATIVE = ".github/verification/test_postgresql_w06.py"
 DATABASE_PLUGIN = "w06_postgresql_databases"
 PLAN = {
-    f"{NATIVE}::test_fresh_database": ("PG-MIG-01", "PG-MIG-13", "PG-MIG-14"),
+    f"{NATIVE}::test_fresh_database": ("PG-MIG-01", "PG-MIG-13", "PG-MIG-14", "PG27-01"),
     f"{NATIVE}::test_populated_upgrade_and_reupgrade": (
         "PG-MIG-02", "PG-MIG-03", "PG-MIG-04", "PG-MIG-05", "PG-MIG-06", "PG-MIG-07",
         "PG-MIG-08", "PG-MIG-09", "PG-MIG-10", "PG-MIG-13", "PG-MIG-14", "PG-MIG-15",
     ),
     f"{NATIVE}::test_downgrade_rejects_w06_history": ("PG-MIG-11",),
     f"{NATIVE}::test_upgrade_ddl_rolls_back": ("PG-MIG-12",),
-    f"{NATIVE}::test_w07_postgresql_migration_roundtrip_and_history": ("PG-W07-MIGRATION",),
-    f"{NATIVE}::test_w07_postgresql_half_open_interval_integrity": ("PG-W07-INTERVALS",),
-    f"{NATIVE}::test_w07_postgresql_concurrent_overlapping_inserts": ("PG-W07-CONCURRENCY",),
-    f"{NATIVE}::test_w07_postgresql_existing_data_preflight[overlap]": ("PG-W07-PREFLIGHT-OVERLAP",),
-    f"{NATIVE}::test_w07_postgresql_existing_data_preflight[self_redirect]": ("PG-W07-PREFLIGHT-SELF-REDIRECT",),
+    f"{NATIVE}::test_w07_postgresql_migration_roundtrip_and_history": ("PG-W07-MIGRATION", "PG27-01", "PG27-07"),
+    f"{NATIVE}::test_w07_postgresql_half_open_interval_integrity": ("PG-W07-INTERVALS", "PG27-07"),
+    f"{NATIVE}::test_w07_postgresql_concurrent_overlapping_inserts": ("PG-W07-CONCURRENCY", "PG27-07"),
+    f"{NATIVE}::test_w07_postgresql_existing_data_preflight[overlap]": ("PG-W07-PREFLIGHT-OVERLAP", "PG27-07"),
+    f"{NATIVE}::test_w07_postgresql_existing_data_preflight[self_redirect]": (
+        "PG-W07-PREFLIGHT-SELF-REDIRECT", "PG27-07",
+    ),
+    f"{NATIVE}::test_w07_postgresql_registry_api_populated_readonly": ("PG27-01", "PG27-09"),
+    f"{NATIVE}::test_w07_postgresql_explicit_activation_maker_checker": ("PG27-02",),
+    f"{NATIVE}::test_w07_postgresql_concurrent_activation_same_decision": ("PG27-03", "PG27-05"),
+    f"{NATIVE}::test_w07_postgresql_concurrent_activation_overlapping_records": (
+        "PG27-04", "PG27-05", "PG27-07",
+    ),
+    f"{NATIVE}::test_w07_postgresql_activation_idempotency_and_retry": ("PG27-05",),
+    f"{NATIVE}::test_w07_postgresql_activation_rejects_partial_state": ("PG27-05",),
+    f"{NATIVE}::test_w07_postgresql_activation_atomic_rollback": ("PG27-06",),
+    f"{NATIVE}::test_w07_postgresql_activation_stale_evidence_and_conflicts": ("PG27-08", "PG27-05"),
+    f"{NATIVE}::test_w07_postgresql_activation_rbac_maker_checker_and_labels": ("PG27-09",),
     f"{NATIVE}::test_preserves_pr14_triggers_and_rollback": ("PG-TRG-PR14", "PG-MIG-14"),
     f"{NATIVE}::test_historical_source_version_protects_raw_payload": ("PG-TRG-VERSION",),
     f"{NATIVE}::test_historical_f2_upgrade_postgresql": ("PG-F2-HIST",),
@@ -50,7 +63,9 @@ PLAN = {
     f"{W06}::test_match_snap_03": ("PG-SNAP-02",),
     f"{W06}::test_match_snap_08": ("PG-SNAP-03",),
     f"{NATIVE}::test_source_advances_between_proposal_and_approval": ("PG-SNAP-04", "PG-SNAP-06"),
-    f"{W06}::test_http_def_18_activation_rejects_snapshot_that_became_stale": ("PG-SNAP-05", "PG-SNAP-06"),
+    f"{W06}::test_http_def_18_activation_rejects_snapshot_that_became_stale": (
+        "PG-SNAP-05", "PG-SNAP-06", "PG27-08",
+    ),
     f"{W06}::test_act_snap_01": ("PG-SNAP-07",),
     f"{NATIVE}::test_activation_blocks_intake_until_commit": ("PG-SNAP-07", "PG-SNAP-08", "PG-SNAP-09"),
     f"{NATIVE}::test_intake_lock_rejects_activation_with_nowait": (
@@ -94,10 +109,22 @@ PLAN = {
     },
     f"{W06}::test_exp_unverified_attempts_leave_jobs_and_artifacts_intact": ("PG-EXP-GUARD",),
 }
+for _node_id, _case_list in tuple(PLAN.items()):
+    PLAN[_node_id] = tuple(dict.fromkeys((*_case_list, "PG27-10")))
+PLAN.update({
+    f"{NATIVE}::test_pg28_upgrade_and_guard": ("PG28-01",),
+    f"{NATIVE}::test_pg28_duplicate_preflight": ("PG28-02",),
+    f"{NATIVE}::test_pg28_scope_defaults_and_history": ("PG28-03",),
+    f"{NATIVE}::test_pg28_registry_activation": ("PG28-04",),
+    f"{NATIVE}::test_pg28_non_admin_roundtrip": ("PG28-05",),
+})
 CASE_IDS = sorted({case for cases in PLAN.values() for case in cases})
 IDENTITY_SQL = (
     "SELECT current_database(), current_user, inet_server_port(), "
     "current_setting('data_directory'), current_setting('server_version_num')"
+)
+SAFE_HTTP_RESULTS = re.compile(
+    r"\[(?:\(\d{3}, (?:None|'[A-Z][A-Z0-9_]*')\)(?:, )?)+\]"
 )
 
 
@@ -228,6 +255,19 @@ class Results:
             if call.excinfo is not None:
                 error = call.excinfo.value
                 entry["error_type"] = type(error).__name__
+                for frame in reversed(call.excinfo.traceback):
+                    try:
+                        frame_path = Path(str(frame.path)).resolve()
+                        relative_path = frame_path.relative_to(REPO).as_posix()
+                    except (OSError, ValueError):
+                        continue
+                    entry["failure_location"] = f"{relative_path}:{frame.lineno + 1}"
+                    break
+                # Retain only the overlap test's compact HTTP status/code tuple;
+                # arbitrary assertion text and response bodies may contain data.
+                assertion_details = str(error)
+                if SAFE_HTTP_RESULTS.fullmatch(assertion_details):
+                    entry["safe_assertion_details"] = assertion_details
                 while error is not None:
                     state = getattr(getattr(error, "orig", error), "pgcode", None)
                     if isinstance(state, str) and re.fullmatch(r"[A-Z0-9]{5}", state):

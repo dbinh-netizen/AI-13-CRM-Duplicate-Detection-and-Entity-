@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.models.access_control import Role, User, UserRole
+from backend.models.access_control import Permission, Role, RolePermission, User, UserRole
 from backend.models.governance import AuditEvent
 from backend.models.intake import BatchRowResult, ImportBatch, SourceRecord
 from backend.models.matching import CandidatePair, CandidatePairEvidence
@@ -19,6 +19,28 @@ def intake_actors(db_session):
     auditor_role = Role(role_code="AUDITOR", role_name="Auditor")
     approver_role = Role(role_code="APPROVER", role_name="Approver")
     db_session.add_all([steward_role, auditor_role, approver_role])
+    db_session.flush()
+
+    perm_objs = {}
+    for p_code, mod in (
+        ("RECORD_VIEW", "intake"),
+        ("TASK_REVIEW", "review"),
+        ("DECISION_PROPOSE", "review"),
+        ("DECISION_APPROVE", "review"),
+        ("AUDIT_VIEW", "governance"),
+    ):
+        p = Permission(permission_code=p_code, module=mod)
+        db_session.add(p)
+        db_session.flush()
+        perm_objs[p_code] = p
+
+    for role_obj, codes in (
+        (steward_role, ("RECORD_VIEW", "TASK_REVIEW", "DECISION_PROPOSE")),
+        (approver_role, ("RECORD_VIEW", "TASK_REVIEW", "DECISION_APPROVE")),
+        (auditor_role, ("RECORD_VIEW", "AUDIT_VIEW")),
+    ):
+        for code in codes:
+            db_session.add(RolePermission(role_id=role_obj.id, permission_id=perm_objs[code].id))
     db_session.flush()
 
     steward = User(
@@ -282,6 +304,7 @@ def test_blk01_upload_row_reconciliation_path_sanitization_pool_mismatch_and_rol
     # 3. /api/canonical/ingest missing file inside allowed data/ returns sanitized FILE_NOT_FOUND
     r_missing = client.post(
         "/api/canonical/ingest",
+        headers=hdr,
         json={"file_path": "data/sample_csv/nonexistent_qa_missing.csv", "source_code": "CRM_QA_A", "entity_pool": "ACCOUNT"},
     )
     assert r_missing.status_code == 400
@@ -310,8 +333,9 @@ def test_blk01_upload_row_reconciliation_path_sanitization_pool_mismatch_and_rol
     assert db_session.query(SourceRecord).count() == before_recs
 
 
-def test_blk01_legacy_ingest_path_restriction_and_traversal_blocked(client, tmp_path, monkeypatch):
+def test_blk01_legacy_ingest_path_restriction_and_traversal_blocked(client, intake_actors, tmp_path, monkeypatch):
     """Final Review: POST /api/canonical/ingest must reject arbitrary/traversal paths and non-.csv files."""
+    hdr = intake_actors["steward"]
     for bad_path, expected_code in (
         ("../.env", "INVALID_FILE_TYPE"),
         ("../../etc/passwd", "INVALID_FILE_TYPE"),
@@ -322,6 +346,7 @@ def test_blk01_legacy_ingest_path_restriction_and_traversal_blocked(client, tmp_
     ):
         r = client.post(
             "/api/canonical/ingest",
+            headers=hdr,
             json={"file_path": bad_path, "source_code": "CRM_A", "entity_pool": "ACCOUNT"},
         )
         assert r.status_code == 400, f"Expected 400 for {bad_path}, got {r.status_code}: {r.text}"
@@ -334,6 +359,7 @@ def test_blk01_legacy_ingest_path_restriction_and_traversal_blocked(client, tmp_
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     r_prod = client.post(
         "/api/canonical/ingest",
+        headers=hdr,
         json={"file_path": str(outside_csv), "source_code": "CRM_A", "entity_pool": "ACCOUNT"},
     )
     assert r_prod.status_code == 400
@@ -342,11 +368,12 @@ def test_blk01_legacy_ingest_path_restriction_and_traversal_blocked(client, tmp_
 
 def test_bug01_legal_name_technical_vs_business_differences_documented(db_session):
     """
-    BUG-01:
-    1) Ghi nhận khác biệt giữa IntakeService (quarantine empty legal_name) và
-       run_intake_pipeline/intake_processor (giữ optional, norm_name_exact == "").
-    2) Placeholders 'N/A', '---', 'null' chưa bị chặn cứng vì BA/Data chưa chốt rule.
-    3) Không tạo bằng chứng khớp tên từ chuỗi rỗng/whitespace.
+    BUG-01 (updated for W07 3B.2 Backend BA Policy):
+    1) IntakeService quarantines empty/whitespace AND unambiguous placeholder names
+       ('N/A', '---', 'NULL', etc.) with NAME_MISSING while keeping raw_row_data untouched.
+    2) run_intake_pipeline/intake_processor keeps all 3 valid with norm_name_exact == "" for A1
+       (legacy pipeline divergence preserved explicitly).
+    3) Không tạo bằng chứng khớp tên từ chuỗi rỗng/whitespace/placeholder.
     """
     from backend.canonical.intake_service import IntakeService
 
@@ -363,9 +390,13 @@ def test_bug01_legal_name_technical_vs_business_differences_documented(db_sessio
     by_key = {r["stable_key"]: r for r in proc_res["normalized_records"]}
     assert by_key["A1"]["norm_name_exact"] == ""
 
-    # IntakeService quarantines A1 (empty legal_name) while accepting A2/A3 placeholders pending BA rule
+    # IntakeService quarantines A1 (empty), A2 ('N/A'), and A3 ('---') under W07 NAME_MISSING policy
     svc = IntakeService()
     rep = svc.ingest_csv_file(db_session, csv_acc, source_code="CRM_A", entity_pool="ACCOUNT")
     assert rep.total_rows_received == 3
-    assert rep.total_rows_quarantined == 1
-    assert rep.total_rows_valid == 2
+    assert rep.total_rows_quarantined == 3
+    assert rep.total_rows_valid == 0
+    assert all(
+        r.row_status == "QUARANTINED" and any("NAME_MISSING" in err for err in r.validation_errors)
+        for r in rep.row_results
+    )

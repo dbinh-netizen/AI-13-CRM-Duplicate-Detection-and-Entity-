@@ -2,7 +2,7 @@
 
 Milestone: [W06][DB] Khắc phục sai lệch phiên bản Database và hoàn thiện Review Decision Persistence
 Covers:
-1. BLK-PM-02: Fresh Alembic migration from <base> to head, 33 core + 3 legacy tables and immutability triggers.
+1. BLK-PM-02: Fresh Alembic migration from <base> to current head 0015, 37 core + 3 legacy + alembic_version tables (41 total), and immutability triggers.
 2. PAIR-002: Same source_key across different SourceSystems remains distinct; uq_source_entity_key & CandidatePair mapping.
 3. BLK-02: 3-record cluster fixture with candidate edges, conflict evidence (TAX_ID), and BR-01 enforcement.
 4. Review Decision Persistence across simulated application restart (dispose engine & re-query) + raw immutability.

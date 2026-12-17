@@ -4,7 +4,7 @@ Revision ID: 0015
 Revises: 0014
 Create Date: 2026-12-16
 
-Aligns database schema and governance seed data with SongNhat RFP while preserving
+Aligns database schema and proposed governance defaults with SongNhat RFP while preserving
 100% column compatibility for historical 0012/0013/0014 ORM migration tests:
 1. SEC 01 (Admin no-write): Revoke direct production write permissions
    (RECORD_EDIT, DECISION_PROPOSE, DECISION_APPROVE, CANONICAL_MERGE, CANONICAL_SPLIT)
@@ -23,7 +23,7 @@ Aligns database schema and governance seed data with SongNhat RFP while preservi
    - `audit_events`: expand `chk_audit_action` with DEFER, HOLD, UNLINK, SUPERSEDE, REVOKE, BREAK_GLASS
    - Create 1:1 `deletion_erasure_metadata` (`erasure_category`, `reapplied_at`, VN PDPL default)
    - Create `legal_holds` table with `hold_owner_id` & `review_date`
-   - Seed Annex C default retention policies (90 days raw/features, 365 days approved/decisions/exports).
+   - Seed inactive Annex C retention proposals (90 days raw/features, 365 days approved/decisions/exports).
 """
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -54,6 +54,13 @@ ADMIN_REVOKED_PERMS = (
     "DECISION_APPROVE",
     "CANONICAL_MERGE",
     "CANONICAL_SPLIT",
+)
+
+DOWNGRADE_EXTENSION_TABLES = (
+    "user_access_scopes",
+    "user_security_states",
+    "deletion_erasure_metadata",
+    "legal_holds",
 )
 
 ANNEX_C_RETENTION_POLICIES = (
@@ -119,6 +126,8 @@ def upgrade() -> None:
 
 
 def _upgrade_schema(bind, dialect: str) -> None:
+    _preflight_run_source_uniqueness(bind)
+
     false_default = sa.text("0") if dialect == "sqlite" else sa.text("false")
     true_default = sa.text("1") if dialect == "sqlite" else sa.text("true")
 
@@ -144,6 +153,17 @@ def _upgrade_schema(bind, dialect: str) -> None:
             name="chk_user_scope_entity_type",
         ),
     )
+
+    # Partition the nullable keys without reserving any sentinel values.
+    dims = ("source_system_id", "entity_type", "access_label")
+    for mask in range(1, 8):
+        missing = {name for bit, name in enumerate(dims) if mask & (1 << bit)}
+        keys = [name for name in dims if name not in missing]
+        predicate = text(" AND ".join(
+            f"{name} IS NULL" if name in missing else f"{name} IS NOT NULL" for name in dims
+        ))
+        op.create_index(f"uq_scope_null_mask_{mask}", "user_access_scopes", ["user_id", *keys],
+                        unique=True, sqlite_where=predicate, postgresql_where=predicate)
 
     # 2. user_security_states (SEC 02: immediate JWT revocation)
     op.create_table(
@@ -245,9 +265,9 @@ def _upgrade_schema(bind, dialect: str) -> None:
                     {"rid": admin_id, "pid": str(perm_row[0])},
                 )
 
-    # 10. Annex C default retention policies
+    # 10. Inactive Annex C retention proposals; activation requires separate approval.
     now_iso = datetime.now(timezone.utc).isoformat()
-    active_val = 1 if dialect == "sqlite" else True
+    inactive_val = 0 if dialect == "sqlite" else False
     for pol_name, target_tbl, ent_type, days, action in ANNEX_C_RETENTION_POLICIES:
         exists = bind.execute(
             text(
@@ -270,10 +290,51 @@ def _upgrade_schema(bind, dialect: str) -> None:
                     "etype": ent_type,
                     "days": days,
                     "action": action,
-                    "active": active_val,
+                    "active": inactive_val,
                     "now": now_iso,
                 },
             )
+
+
+def _preflight_run_source_uniqueness(bind) -> None:
+    """Reject legacy duplicates before revision 0015 changes schema or seed data."""
+    duplicate_group_count = bind.execute(
+        text(
+            "SELECT COUNT(*) FROM ("
+            "SELECT matching_run_id, source_system_id FROM run_sources "
+            "GROUP BY matching_run_id, source_system_id HAVING COUNT(*) > 1"
+            ") AS duplicate_run_sources"
+        )
+    ).scalar_one()
+    if not duplicate_group_count:
+        return
+
+    limit = 20
+    duplicates = bind.execute(
+        text(
+            "SELECT matching_run_id, source_system_id, COUNT(*) AS row_count "
+            "FROM run_sources "
+            "GROUP BY matching_run_id, source_system_id "
+            "HAVING COUNT(*) > 1 "
+            "ORDER BY matching_run_id, source_system_id "
+            "LIMIT :limit"
+        ),
+        {"limit": limit},
+    ).fetchall()
+    details = "; ".join(
+        f"matching_run_id={row.matching_run_id}, "
+        f"source_system_id={row.source_system_id}, rows={row.row_count}"
+        for row in duplicates
+    )
+    omitted = duplicate_group_count - len(duplicates)
+    if omitted:
+        details += f"; additional conflicting pairs omitted={omitted}"
+
+    raise RuntimeError(
+        "Revision 0015 preflight rejected existing run_sources duplicates for "
+        "uq_run_source_per_system (matching_run_id, source_system_id). "
+        f"Resolve these rows explicitly before retrying: {details}"
+    )
 
 
 def downgrade() -> None:
@@ -290,35 +351,7 @@ def downgrade() -> None:
 
 
 def _downgrade_schema(bind) -> None:
-    now_iso = datetime.now(timezone.utc).isoformat()
-
-    for pol_name, _, _, _, _ in ANNEX_C_RETENTION_POLICIES:
-        bind.execute(
-            text("DELETE FROM retention_policies WHERE policy_name = :name"),
-            {"name": pol_name},
-        )
-
-    admin_row = bind.execute(
-        text("SELECT id FROM roles WHERE role_code = 'ADMINISTRATOR'")
-    ).fetchone()
-    if admin_row is not None:
-        admin_id = str(admin_row[0])
-        for perm_code in ADMIN_REVOKED_PERMS:
-            perm_row = bind.execute(
-                text("SELECT id FROM permissions WHERE permission_code = :code"),
-                {"code": perm_code},
-            ).fetchone()
-            if perm_row is not None:
-                pid = str(perm_row[0])
-                exists = bind.execute(
-                    text("SELECT role_id FROM role_permissions WHERE role_id = :rid AND permission_id = :pid"),
-                    {"rid": admin_id, "pid": pid},
-                ).fetchone()
-                if not exists:
-                    bind.execute(
-                        text("INSERT INTO role_permissions (role_id, permission_id, granted_at) VALUES (:rid, :pid, :now)"),
-                        {"rid": admin_id, "pid": pid, "now": now_iso},
-                    )
+    _preflight_downgrade(bind)
 
     op.drop_table("legal_holds")
     op.drop_table("deletion_erasure_metadata")
@@ -350,3 +383,67 @@ def _downgrade_schema(bind) -> None:
 
     op.drop_table("user_security_states")
     op.drop_table("user_access_scopes")
+
+
+def _preflight_downgrade(bind) -> None:
+    """Refuse downgrade before mutation when it could lose or invent persisted state."""
+    blockers = []
+
+    admin_exists = bind.execute(
+        text("SELECT 1 FROM roles WHERE role_code = 'ADMINISTRATOR' LIMIT 1")
+    ).first()
+    if admin_exists is not None:
+        blockers.append(
+            "role ADMINISTRATOR exists, but revision 0015 did not persist which of its "
+            "five write grants it removed; exact restoration cannot be established"
+        )
+
+    for table in DOWNGRADE_EXTENSION_TABLES:
+        row_count = bind.execute(text(f"SELECT COUNT(*) FROM {table}")).scalar_one()
+        if row_count:
+            blockers.append(
+                f"extension table {table} contains {row_count} row(s) and would be dropped"
+            )
+
+    duplicate_pair_groups = bind.execute(
+        text(
+            "SELECT COUNT(*) FROM ("
+            "SELECT source_record_a_id, source_record_b_id "
+            "FROM pair_decision_constraints "
+            "GROUP BY source_record_a_id, source_record_b_id HAVING COUNT(*) > 1"
+            ") AS duplicate_pair_constraints"
+        )
+    ).scalar_one()
+    if duplicate_pair_groups:
+        blockers.append(
+            "pair_decision_constraints has "
+            f"{duplicate_pair_groups} duplicate endpoint group(s), incompatible with "
+            "restored uq_pair_constraint_endpoints"
+        )
+
+    held_runs = bind.execute(
+        text("SELECT COUNT(*) FROM matching_runs WHERE status = 'HELD'")
+    ).scalar_one()
+    if held_runs:
+        blockers.append(
+            f"matching_runs contains {held_runs} HELD row(s), unsupported by revision 0014"
+        )
+
+    post_0014_audit_actions = bind.execute(
+        text(
+            "SELECT COUNT(*) FROM audit_events WHERE action IN "
+            "('DEFER', 'HOLD', 'UNLINK', 'SUPERSEDE', 'REVOKE', 'BREAK_GLASS')"
+        )
+    ).scalar_one()
+    if post_0014_audit_actions:
+        blockers.append(
+            "audit_events contains "
+            f"{post_0014_audit_actions} row(s) with actions unsupported by revision 0014"
+        )
+
+    if blockers:
+        raise RuntimeError(
+            "Revision 0015 downgrade preflight rejected unsafe downgrade: "
+            + "; ".join(blockers)
+            + ". Preserve the data or resolve the compatibility state explicitly before retrying."
+        )

@@ -222,7 +222,18 @@ def test_bug01_official_matching_engine_treats_empty_name_as_missing_neutral(
 )
 def test_bug01_ingest_request_pydantic_validation_returns_422(client, payload):
     """BUG-01: Technical Pydantic schema validation trên POST /api/canonical/ingest."""
-    response = client.post("/api/canonical/ingest", json=payload)
+    from backend.review.security import create_access_token
+
+    token = create_access_token(
+        user_id="00000000-0000-4000-8000-000000000022",
+        username="steward_ingest_validation",
+        roles=["DATA_STEWARD"],
+    )
+    response = client.post(
+        "/api/canonical/ingest",
+        headers={"Authorization": f"Bearer {token}"},
+        json=payload,
+    )
     assert response.status_code == 422, response.text
 def test_bug01_proposal_rationale_whitespace_returns_422(client):
     """BUG-01: ProposalSubmissionRequest từ chối rationale chỉ gồm khoảng trắng."""
