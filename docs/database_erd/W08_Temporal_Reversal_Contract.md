@@ -1,16 +1,27 @@
 # W08 Temporal Reversal Contract
 
 **Module:** `backend/canonical/reversal_persistence.py`  
-**Schema Revision:** `0016` (`changed_mapping_manifests` + Lifecycle/History Triggers)
+**Schema Revision:** `0016` (`changed_mapping_manifests` + 12 SQLite / 9 PostgreSQL Lifecycle & History Triggers)
 
 ## 1. Bất biến nghiệp vụ & dữ liệu (Invariants)
-1. **Không xóa vật lý lịch sử (`NO_PHYSICAL_DELETE`):** Mọi bản ghi `canonical_memberships` và `canonical_entities` bị khóa `BEFORE DELETE` ở tầng CSDL. Correction luôn đóng `valid_to = effective_at`, chuyển `status` sang `SUPERSEDED` (hoặc `HELD`) và chèn bản ghi mới (nếu có).
+1. **Không xóa vật lý lịch sử (`NO_PHYSICAL_DELETE`):** Mọi bản ghi `canonical_memberships`, `canonical_entities` và `entity_relationships` bị khóa `BEFORE DELETE` ở tầng CSDL. Correction luôn đóng `valid_to = effective_at`, chuyển `status` sang `SUPERSEDED`/`HELD`/`TERMINATED` và tạo bản ghi mới (nếu có).
 2. **Khoảng thời gian nửa mở (`[valid_from, valid_to)`):** Mọi `effective_at` phải thỏa `effective_at > old_membership.valid_from`. Bản ghi mới bắt đầu đúng tại `valid_from = effective_at, valid_to = NULL`, đảm bảo liền kề không chồng lấn.
-3. **Bắt buộc quyết định đã phê duyệt độc lập (`REV 03`):** `ReviewDecision.status == 'APPROVED'`, `approved_by IS NOT NULL`, `proposed_by <> approved_by`.
-4. **Không tự ý chọn Canonical ID sống sót:** Với `SPLIT`/`SUPERSEDE`, caller **bắt buộc** truyền tường minh `target_canonical_entity_id` (đang `ACTIVE` cùng pool) HOẶC `create_new_canonical_code`. Nếu bỏ trống cả hai hoặc truyền cả hai → `ReversalValidationError`.
-5. **Chống kích hoạt trùng lặp (Idempotency):** Gọi lại cùng `(source_record_id, review_decision_id, change_type)` trả về `TemporalCorrectionResult(idempotent_replay=True)` mà không tạo thêm membership, manifest hay audit event mới.
-6. **Vô hiệu hóa Export phụ thuộc (`REV 07`):** Mọi `ExportManifestItem` tham chiếu `old_membership_id` được đánh dấu `is_superseded = TRUE`, `ExportJob.status` chuyển sang `SUPERSEDED`, và sinh dòng `ChangedMappingManifest`.
-7. **Bảo toàn Audit & Provenance:** Mỗi correction ghi 1 `AuditEvent` append-only có hash chain (`previous_event_hash` → `event_hash`) lưu đầy đủ `review_decision_id`, `review_task_id`, `proposed_by`, `approved_by`, `decision_rationale`, `source_record_version_id`, `old/new_canonical_entity_id`, `old/new_membership_id`.
+3. **Maker-Checker & Emergency Hold (`REV 03`, `REV 06`, Annex A Figure 3):**
+   - `SPLIT`, `UNLINK`, `SUPERSEDE` **bắt buộc** có `ReviewDecision` ở trạng thái `APPROVED`, `approved_by IS NOT NULL`, `proposed_by <> approved_by`, và người thực thi `actor_user_id <> decision.proposed_by`.
+   - Riêng `HOLD` khẩn cấp (khi dữ liệu nguồn thay đổi trọng yếu, tombstone hoặc yêu cầu xóa PDPL) cho phép `review_decision_id = None` để đóng băng ngay lập tức trước khi chuyển về hàng đợi review.
+4. **Phân quyền RBAC, Thu hồi tức thì & Nhãn truy cập toàn cụm (`SEC 01`, `SEC 02`, `SEC 03`):**
+   - Kiểm tra `users.status == 'ACTIVE'`, `user_security_states.revoked_at IS NULL`, và quyền ghi thực tế trong DB (`CANONICAL_SPLIT`/`CANONICAL_MERGE`; `ADMINISTRATOR` không có quyền ghi).
+   - Kiểm tra `access_label` và `user_access_scopes` trên **toàn bộ bản ghi thành viên đang active** của cả thực thể cũ và thực thể đích (fail-closed với mọi nhãn ngoài `internal_sales` nếu chưa được cấp scope tường minh).
+5. **Không tự ý chọn Canonical ID sống sót & Kiểm tra xung đột cụm đích (`REV 05`, `MAT 05–07`):**
+   - Với `SPLIT`/`SUPERSEDE`, caller **bắt buộc** truyền tường minh `target_canonical_entity_id` (đang `ACTIVE` cùng pool) HOẶC `create_new_canonical_code`.
+   - Khi chuyển vào `target_canonical_entity_id` sẵn có, tầng DB tự động kiểm tra chéo với toàn bộ thành viên hiện hữu của cụm đích: từ chối nếu tồn tại `PairDecisionConstraint` (`MUST_NOT_MERGE` đang active) hoặc `CandidatePair` có xung đột định danh (`same_entity_blocked` / `blocks_same_entity`).
+   - Hỗ trợ `persist_must_not_merge=True` khi `SPLIT`/`UNLINK` để tự động lưu ràng buộc `MUST_NOT_MERGE` với các thành viên còn lại của cụm cũ.
+6. **Vô hiệu hóa `CanonicalField` theo Provenance & Đóng thực thể rỗng (`REV 04`, `REV 05`, `Annex C`):**
+   - Mọi `CanonicalField` (`is_current = TRUE`) trên thực thể cũ có nguồn gốc (`CanonicalFieldProvenance`) từ bản ghi vừa rời cụm được tự động chuyển `is_current = FALSE, valid_to = effective_at` (vẫn giữ nguyên lịch sử field).
+   - Nếu thực thể cũ không còn thành viên `USABLE` nào sau `SPLIT`/`UNLINK`/`SUPERSEDE`, thực thể đó tự động chuyển sang `SPLIT` hoặc `RETIRED` để mã Canonical ID không bao giờ bị tái sử dụng ngầm.
+7. **Chống kích hoạt trùng lặp (Idempotency) & Vô hiệu hóa Export phụ thuộc (`REV 07`):**
+   - Gọi lại cùng lệnh correction trả về `idempotent_replay=True` không sinh dữ liệu trùng.
+   - Tự động đánh dấu `ExportManifestItem.is_superseded = TRUE`, `ExportJob.status = 'SUPERSEDED'` và ghi `ChangedMappingManifest` + `AuditEvent` hash-chained.
 
 ## 2. Cấu trúc Command & Result
 
@@ -18,19 +29,19 @@
 | Trường | Kiểu | Bắt buộc | Mô tả |
 |---|---|---|---|
 | `source_record_id` | `UUID \| str` | Có | Bản ghi nguồn cần đảo ngược/điều chỉnh |
-| `review_decision_id` | `UUID \| str` | Có | Quyết định `APPROVED` (Maker-Checker) |
 | `expected_active_membership_id` | `UUID \| str` | Có | Khóa lạc quan chống stale mapping |
 | `change_type` | `str` | Có | `SPLIT`, `UNLINK`, `HOLD`, `SUPERSEDE` |
 | `reason` | `str` | Có | Lý do nghiệp vụ |
-| `actor_user_id`, `actor_username` | `UUID \| str`, `str` | Có | Người thực thi ghi vào `audit_events` |
+| `actor_user_id`, `actor_username` | `UUID \| str`, `str` | Có | Người thực thi được kiểm tra RBAC/revocation/scope |
+| `review_decision_id` | `UUID \| str \| None` | Bắt buộc trừ `HOLD` | Quyết định `APPROVED` (Maker-Checker) |
 | `effective_at` | `datetime \| None` | Không | Mặc định `UTC now()`, phải `> old.valid_from` |
 | `expected_source_record_version_id` | `UUID \| str \| None` | Khuyến nghị | Khóa chống stale source version |
-| `target_canonical_entity_id` | `UUID \| str \| None` | Khi `SPLIT`/`SUPERSEDE` | ID thực thể đích đã được duyệt |
+| `target_canonical_entity_id` | `UUID \| str \| None` | Khi `SPLIT`/`SUPERSEDE` | ID thực thể đích `ACTIVE` đã được duyệt |
 | `create_new_canonical_code` | `str \| None` | Khi `SPLIT`/`SUPERSEDE` | Mã thực thể mới khi tách cụm |
+| `persist_must_not_merge` | `bool` | Không (`False`) | Tạo `PairDecisionConstraint(MUST_NOT_MERGE)` với thành viên còn lại khi `SPLIT`/`UNLINK` |
 
-### `TemporalCorrectionResult`
-Trả về `source_record_id`, `change_type`, `old_canonical_entity_id`, `new_canonical_entity_id`, `old_membership_id`, `new_membership_id`, `manifest_ids`, `superseded_export_job_ids`, `audit_event_id`, `idempotent_replay`.
-
-## 3. Hợp đồng truy vấn lịch sử
-- `query_membership_as_of(session, source_record_id, as_of) -> HistoricalSnapshot`: Trả về liên kết hợp lệ tại thời điểm `as_of` theo điều kiện `valid_from <= as_of AND (valid_to IS NULL OR as_of < valid_to)`.
-- `query_entity_history(session, canonical_entity_id) -> dict`: Trả về đầy đủ `canonical_entity`, `memberships`, `canonical_fields`, `changed_mapping_manifests`, `audit_events`.
+## 3. Hợp đồng Quan hệ & Truy vấn lịch sử
+- `reverse_entity_relationship(session, *, relationship_id, change_type, reason, actor_user_id, actor_username, review_decision_id=None, effective_at=None) -> RelationshipReversalResult`: Đóng hiệu lực `EntityRelationship` (`HOLD` → `HELD`, `UNLINK` → `TERMINATED`, `SUPERSEDE` → `SUPERSEDED`) không xóa vật lý.
+- `set_canonical_redirect(session, *, source_canonical_entity_id, target_canonical_entity_id, retirement_reason, actor_user_id, actor_username, retire_status='RETIRED') -> CanonicalRedirectResult`: Chỉ cho phép redirect khi thực thể nguồn không còn thành viên `USABLE` đang mở và không tạo vòng lặp.
+- `query_membership_as_of(session, source_record_id, as_of, *, usable_only=True) -> HistoricalSnapshot`: Tra cứu đúng thời điểm `as_of`; mặc định `usable_only=True` loại trừ các liên kết `RETRACTED` hoặc đang mở ở trạng thái `HELD` theo đúng `Annex C`.
+- `query_entity_history(session, canonical_entity_id) -> dict`: Trả về đầy đủ `canonical_entity`, `memberships`, `canonical_fields`, `entity_relationships`, `changed_mapping_manifests`, `audit_events`.

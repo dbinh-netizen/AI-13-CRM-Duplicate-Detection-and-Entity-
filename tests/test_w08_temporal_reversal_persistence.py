@@ -1,19 +1,27 @@
-"""W08 Temporal Reversal Persistence, Canonical ID Lifecycle & Concurrency Test Suite.
+"""W08 Temporal Reversal Persistence, Canonical ID Lifecycle, Concurrency & RFP Governance Test Suite.
 
-Covers every required W08 verification scenario:
-1. Migration upgrade & reversibility (0014 -> 0015 -> 0016 -> 0015 -> 0016) preserving history & 13 triggers.
-2. Temporal reversal SPLIT & UNLINK: closes old membership, creates new membership, preserves history,
-   provenance & source version, invalidates dependent exports, writes ChangedMappingManifest,
-   and blocks physical deletion of membership history.
-3. Canonical ID lifecycle: uniqueness, non-reuse of RETIRED ID, no physical deletion, no self-redirect,
-   no 2-node/3-node redirect cycles, and mandatory explicit target canonical ID.
+Covers every required W08 & SongNhat RFP verification scenario:
+1. Migration upgrade & reversibility (0015 -> 0016 -> 0015 -> 0016) preserving history, 20 SQLite triggers,
+   and lossless downgrade preflight guard refusing DROP TABLE when `changed_mapping_manifests` has rows.
+2. Temporal reversal SPLIT & UNLINK: closes old membership, creates new membership, invalidates departed
+   `CanonicalField` provenance (`is_current=False`), retires/splits zero-member CanonicalEntity, invalidates
+   dependent exports, writes `ChangedMappingManifest`, and blocks physical deletion of membership history.
+3. Canonical ID lifecycle: uniqueness, immutability of `canonical_code`/`entity_type`, non-reuse of
+   RETIRED/SPLIT IDs, blocking USABLE membership attachment to non-ACTIVE entities, no physical deletion,
+   no self-redirect, no 2-node/3-node redirect cycles, and mandatory explicit target canonical ID.
 4. Concurrent correction (2 independent threads on file-backed SQLite): zero conflicting memberships.
-5. Overlapping interval rejection at DB trigger level.
+5. Overlapping interval rejection & bidirectional `DAT 03` incomplete run/source guards at DB trigger level.
 6. Duplicate activation / correction idempotency (zero duplicate changes).
 7. Transaction failure & savepoint rollback (zero orphan entities/memberships/manifests/audits).
 8. Stale mapping & stale source version guard.
-9. Historical point-in-time query (`query_membership_as_of`) & full entity/field/audit history.
-10. DAT 03 incomplete run guard (`trg_prevent_incomplete_run_complete`).
+9. Historical point-in-time query (`query_membership_as_of`, `usable_only=True/False`) & full entity history.
+10. Emergency `HOLD` without `review_decision_id` (`REV 06`, Annex A Figure 3).
+11. RBAC no-admin-write (`SEC 01`), immediate revocation via `user_security_states` (`SEC 02`),
+    combined-cluster `access_label` / `user_access_scopes` enforcement (`SEC 03`), and Maker-Checker
+    no self-execution (`REV 03`).
+12. Cluster distinctness (`MUST_NOT_MERGE`) & conflicting identifier (`same_entity_blocked`) rechecks
+    plus `persist_must_not_merge=True` (`MAT 05`, `MAT 06`, `MAT 07`).
+13. Typed `EntityRelationship` temporal reversal (`HOLD`/`UNLINK`) & physical delete trigger protection (`REV 02`).
 """
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -27,6 +35,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from backend.canonical.reversal_persistence import (
+    ReversalAuthorizationError,
     ReversalConflictError,
     ReversalStaleMappingError,
     ReversalValidationError,
@@ -38,12 +47,15 @@ from backend.models import (
     CandidatePair,
     CanonicalEntity,
     CanonicalField,
+    CanonicalFieldProvenance,
     CanonicalMembership,
     ChangedMappingManifest,
+    EntityRelationship,
     ExportJob,
     ExportManifestItem,
     ImportBatch,
     MatchingRun,
+    PairDecisionConstraint,
     ReviewDecision,
     ReviewTask,
     Role,
@@ -52,7 +64,9 @@ from backend.models import (
     SourceRecordVersion,
     SourceSystem,
     User,
+    UserAccessScope,
     UserRole,
+    UserSecurityState,
 )
 
 
@@ -154,11 +168,21 @@ def _seed_baseline_active_mapping(session, suffix="01"):
         effective_from=t0,
         is_current=True,
     )
+    ver_peer = SourceRecordVersion(
+        source_record_id=rec_peer.id,
+        version_number=1,
+        import_batch_id=batch.id,
+        row_anchor_hash=f"anchor-peer-{suffix}",
+        raw_payload=dict(rec_peer.record_payload),
+        checksum=f"sum-peer-{suffix}",
+        effective_from=t0,
+        is_current=True,
+    )
     run = MatchingRun(run_code=f"W08-RUN-{suffix}", entity_pool="ACCOUNT", status="COMPLETED")
-    session.add_all([ver, run])
+    session.add_all([ver, ver_peer, run])
     session.flush()
 
-    left_id, right_id = sorted([rec.id, rec_peer.id])
+    left_id, right_id = sorted([rec.id, rec_peer.id], key=str)
     pair = CandidatePair(
         matching_run_id=run.id,
         left_source_record_id=left_id,
@@ -224,6 +248,16 @@ def _seed_baseline_active_mapping(session, suffix="01"):
     session.add_all([mem, field])
     session.flush()
 
+    prov = CanonicalFieldProvenance(
+        canonical_field_id=field.id,
+        source_record_id=rec.id,
+        source_record_version_id=ver.id,
+        source_field_name="legal_name",
+        provenance_type="DIRECT_SOURCE",
+    )
+    session.add(prov)
+    session.flush()
+
     export_job = ExportJob(
         job_code=f"EXP-W08-{suffix}",
         export_type="CROSSWALK_CSV",
@@ -251,17 +285,25 @@ def _seed_baseline_active_mapping(session, suffix="01"):
         "approver": approver,
         "batch": batch,
         "record": rec,
+        "peer_record": rec_peer,
         "version": ver,
+        "peer_version": ver_peer,
+        "run": run,
+        "pair": pair,
         "decision": dec_corr,
         "canonical": canon,
         "membership": mem,
+        "field": field,
+        "provenance": prov,
         "export_job": export_job,
         "export_item": export_item,
     }
 
 
-def test_w08_01_migration_0016_roundtrip_preserves_history_and_triggers(tmp_path, sqlite_migrate):
-    """Migration upgrade 0014 -> 0015 -> 0016 -> 0015 -> 0016 preserves rows and all 13 SQLite triggers."""
+def test_w08_01_migration_0016_roundtrip_preserves_history_triggers_and_downgrade_guard(
+    tmp_path, sqlite_migrate
+):
+    """0015 -> 0016 -> 0015 -> 0016 preserves all 20 SQLite triggers and refuses lossy downgrade."""
     db_path = tmp_path / "w08_mig.db"
     sqlite_migrate(db_path, "0015", foreign_keys=True)
     sqlite_migrate(db_path, "0016", foreign_keys=True)
@@ -269,6 +311,7 @@ def test_w08_01_migration_0016_roundtrip_preserves_history_and_triggers(tmp_path
     sqlite_migrate(db_path, "0016", foreign_keys=True)
 
     eng = _sqlite_engine(db_path)
+    Session = sessionmaker(autocommit=False, autoflush=False, bind=eng)
     try:
         with eng.connect() as conn:
             assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0016"
@@ -285,21 +328,54 @@ def test_w08_01_migration_0016_roundtrip_preserves_history_and_triggers(tmp_path
                 "trg_prevent_membership_temporal_overlap_insert",
                 "trg_prevent_membership_temporal_overlap_update",
                 "trg_prevent_canonical_entity_delete",
+                "trg_prevent_canonical_id_mutation",
                 "trg_prevent_canonical_id_reactivation",
                 "trg_prevent_canonical_redirect_cycle",
+                "trg_prevent_usable_membership_on_inactive_canonical_insert",
+                "trg_prevent_usable_membership_on_inactive_canonical_update",
                 "trg_prevent_membership_physical_delete",
+                "trg_prevent_relationship_physical_delete",
                 "trg_prevent_incomplete_run_complete",
+                "trg_prevent_incomplete_run_complete_insert",
+                "trg_prevent_incomplete_source_on_completed_run_insert",
+                "trg_prevent_incomplete_source_on_completed_run_update",
             }
             assert expected.issubset(triggers)
             assert "changed_mapping_manifests" in {
                 r[0] for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))
             }
+
+        # Populate a manifest row and verify downgrade preflight refuses dropping history
+        with Session() as s:
+            fx = _seed_baseline_active_mapping(s, suffix="DG")
+            TemporalReversalPersistence().apply_temporal_correction(
+                s,
+                TemporalCorrectionCommand(
+                    source_record_id=fx["record"].id,
+                    expected_active_membership_id=fx["membership"].id,
+                    change_type="HOLD",
+                    reason="Material evidence changed during re-ingest",
+                    actor_user_id=fx["steward"].id,
+                    actor_username=fx["steward"].username,
+                    effective_at=datetime(2026, 2, 1, tzinfo=timezone.utc),
+                ),
+            )
+            s.commit()
+
+        eng.dispose()
+        with pytest.raises(RuntimeError, match="changed_mapping_manifests contains 1 row"):
+            sqlite_migrate(db_path, "0015", downgrade=True, foreign_keys=True)
+
+        eng = _sqlite_engine(db_path)
+        with eng.connect() as conn:
+            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0016"
+            assert conn.execute(text("SELECT COUNT(*) FROM changed_mapping_manifests")).scalar_one() == 1
     finally:
         eng.dispose()
 
 
-def test_w08_02_temporal_split_preserves_history_provenance_audit_and_supersedes_export(w08_db):
-    """SPLIT closes old membership, creates new membership, marks export SUPERSEDED, logs audit & blocks physical delete."""
+def test_w08_02_temporal_split_preserves_history_invalidates_field_and_supersedes_export(w08_db):
+    """SPLIT closes old membership, creates new membership, invalidates departed CanonicalField, retires empty old entity & supersedes export."""
     _, _, session = w08_db
     fx = _seed_baseline_active_mapping(session, suffix="SPLIT")
     svc = TemporalReversalPersistence()
@@ -342,6 +418,8 @@ def test_w08_02_temporal_split_preserves_history_provenance_audit_and_supersedes
     assert res.new_canonical_entity_id is not None
     assert res.new_membership_id is not None
     assert str(fx["export_job"].id) in res.superseded_export_job_ids
+    assert str(fx["field"].id) in res.invalidated_canonical_field_ids
+    assert res.old_canonical_entity_status == "SPLIT"
     assert res.audit_event_id is not None
 
     # Verify old membership closed (not deleted!) & new membership open with exact provenance
@@ -354,6 +432,16 @@ def test_w08_02_temporal_split_preserves_history_provenance_audit_and_supersedes
     assert new_mem.valid_to is None
     assert new_mem.source_record_version_id == fx["version"].id
     assert new_mem.review_decision_id == fx["decision"].id
+
+    # Verify departed record's CanonicalField marked non-current while preserving history (REV 04)
+    session.refresh(fx["field"])
+    assert fx["field"].is_current is False
+    assert fx["field"].valid_to.replace(tzinfo=timezone.utc) == t_split
+
+    # Verify emptied old CanonicalEntity transitioned to SPLIT so its ID cannot be reused (REV 05)
+    session.refresh(fx["canonical"])
+    assert fx["canonical"].status == "SPLIT"
+    assert fx["canonical"].retired_at.replace(tzinfo=timezone.utc) == t_split
 
     # Verify dependent export invalidated
     session.refresh(fx["export_job"])
@@ -501,8 +589,8 @@ def test_w08_05_transaction_failure_rolls_back_completely(w08_db, monkeypatch):
     assert session.get(CanonicalMembership, fx["membership"].id).status == "USABLE"
 
 
-def test_w08_06_canonical_id_non_reuse_and_redirect_cycle_prevention(w08_db):
-    """Blocks retired ID reactivation, physical delete, self-redirect, and 2-node/3-node redirect cycles."""
+def test_w08_06_canonical_id_non_reuse_immutability_and_redirect_cycle_prevention(w08_db):
+    """Blocks retired ID reactivation, canonical_code mutation, USABLE link on retired ID, delete & cycles."""
     _, _, session = w08_db
     fx = _seed_baseline_active_mapping(session, suffix="CYC")
     svc = TemporalReversalPersistence()
@@ -512,6 +600,17 @@ def test_w08_06_canonical_id_non_reuse_and_redirect_cycle_prevention(w08_db):
     e3 = CanonicalEntity(canonical_code="CAN-ACC-CYC-3", entity_type="ACCOUNT", status="ACTIVE")
     session.add_all([e1, e2, e3])
     session.commit()
+
+    # Cannot retire/redirect an entity that still has open active USABLE memberships
+    with pytest.raises(ReversalConflictError, match="active USABLE membership"):
+        svc.set_canonical_redirect(
+            session,
+            source_canonical_entity_id=fx["canonical"].id,
+            target_canonical_entity_id=e1.id,
+            retirement_reason="Premature redirect attempt",
+            actor_user_id=fx["approver"].id,
+            actor_username=fx["approver"].username,
+        )
 
     # e1 -> e2 -> e3 valid
     svc.set_canonical_redirect(
@@ -559,6 +658,30 @@ def test_w08_06_canonical_id_non_reuse_and_redirect_cycle_prevention(w08_db):
         )
     session.rollback()
 
+    # canonical_code is immutable (DB trigger)
+    with pytest.raises(IntegrityError):
+        session.execute(
+            text("UPDATE canonical_entities SET canonical_code = 'CAN-ACC-MUTATED' WHERE id = :id"),
+            {"id": str(e3.id)},
+        )
+    session.rollback()
+
+    # Attaching a USABLE membership onto RETIRED e1 is blocked directly at DB trigger level
+    session.add(
+        CanonicalMembership(
+            canonical_entity_id=e1.id,
+            source_record_id=fx["peer_record"].id,
+            source_record_version_id=fx["peer_version"].id,
+            entity_type="ACCOUNT",
+            valid_from=fx["t0"],
+            valid_to=None,
+            status="USABLE",
+        )
+    )
+    with pytest.raises(IntegrityError):
+        session.flush()
+    session.rollback()
+
     # Canonical entity row cannot be physically deleted (DB trigger)
     with pytest.raises(IntegrityError):
         session.execute(
@@ -573,7 +696,6 @@ def test_w08_07_concurrent_correction_produces_no_conflicting_memberships(w08_db
     db_path, _, session = w08_db
     fx = _seed_baseline_active_mapping(session, suffix="CONC")
 
-    # Create a second approved decision so both threads race with distinct decisions
     sys_a = session.query(SourceSystem).filter_by(source_code="CRM_A").first()
     rec_x = SourceRecord(
         source_system_id=sys_a.id,
@@ -584,10 +706,9 @@ def test_w08_07_concurrent_correction_produces_no_conflicting_memberships(w08_db
     )
     session.add(rec_x)
     session.flush()
-    run = session.query(MatchingRun).filter_by(run_code="W08-RUN-CONC").first()
-    left_id, right_id = sorted([fx["record"].id, rec_x.id])
+    left_id, right_id = sorted([fx["record"].id, rec_x.id], key=str)
     pair2 = CandidatePair(
-        matching_run_id=run.id,
+        matching_run_id=fx["run"].id,
         left_source_record_id=left_id,
         right_source_record_id=right_id,
         entity_type="ACCOUNT",
@@ -658,15 +779,14 @@ def test_w08_07_concurrent_correction_produces_no_conflicting_memberships(w08_db
     assert outcomes.count("committed") == 1
     assert len([o for o in outcomes if o != "committed"]) == 1
 
-    # Exactly 1 active USABLE membership remains for rec_id
     active = session.query(CanonicalMembership).filter_by(
         source_record_id=rec_id, status="USABLE", valid_to=None
     ).all()
     assert len(active) == 1
 
 
-def test_w08_08_overlapping_interval_and_incomplete_run_blocked_by_db_triggers(w08_db):
-    """Overlapping USABLE interval and completing a MatchingRun with incomplete RunSource are blocked."""
+def test_w08_08_overlapping_interval_and_incomplete_run_blocked_bidirectionally(w08_db):
+    """Overlapping USABLE interval and incomplete MatchingRun/RunSource combinations are blocked."""
     _, _, session = w08_db
     fx = _seed_baseline_active_mapping(session, suffix="OVL")
 
@@ -709,5 +829,377 @@ def test_w08_08_overlapping_interval_and_incomplete_run_blocked_by_db_triggers(w
         session.execute(
             text("UPDATE matching_runs SET status = 'COMPLETED' WHERE id = :id"),
             {"id": str(run.id)},
+        )
+    session.rollback()
+
+    # 3. Attaching an incomplete RunSource onto an already-COMPLETED MatchingRun is ALSO blocked
+    session.add(
+        RunSource(
+            matching_run_id=fx["run"].id,
+            import_batch_id=fx["batch"].id,
+            source_system_id=sys_a.id,
+            snapshot_cutoff=fx["t0"],
+            is_complete=False,
+        )
+    )
+    with pytest.raises(IntegrityError):
+        session.flush()
+    session.rollback()
+
+
+def test_w08_09_emergency_hold_without_decision_and_usable_only_historical_query(w08_db):
+    """REV 06 & Annex C: Emergency HOLD works without ReviewDecision and HELD mappings are excluded from usable lookup."""
+    _, _, session = w08_db
+    fx = _seed_baseline_active_mapping(session, suffix="HOLD")
+    svc = TemporalReversalPersistence()
+    t_hold = datetime(2026, 4, 1, tzinfo=timezone.utc)
+
+    # Non-HOLD without review_decision_id is rejected
+    with pytest.raises(ReversalValidationError, match="DECISION_REQUIRED|mandatory"):
+        svc.apply_temporal_correction(
+            session,
+            TemporalCorrectionCommand(
+                source_record_id=fx["record"].id,
+                expected_active_membership_id=fx["membership"].id,
+                change_type="UNLINK",
+                reason="Missing decision test",
+                actor_user_id=fx["approver"].id,
+                actor_username=fx["approver"].username,
+                effective_at=t_hold,
+            ),
+        )
+
+    # Emergency HOLD without review_decision_id succeeds and is idempotent
+    cmd_hold = TemporalCorrectionCommand(
+        source_record_id=fx["record"].id,
+        expected_active_membership_id=fx["membership"].id,
+        change_type="HOLD",
+        reason="Source tombstone / conflicting identifier arrived in incremental batch",
+        actor_user_id=fx["steward"].id,
+        actor_username=fx["steward"].username,
+        effective_at=t_hold,
+    )
+    res1 = svc.apply_temporal_correction(session, cmd_hold)
+    session.commit()
+    res2 = svc.apply_temporal_correction(session, cmd_hold)
+    session.commit()
+
+    assert not res1.idempotent_replay
+    assert res2.idempotent_replay
+    assert session.get(CanonicalEntity, fx["canonical"].id).status == "ACTIVE"
+
+    # Before hold -> active; at/after hold -> None
+    assert svc.query_membership_as_of(session, fx["record"].id, datetime(2026, 2, 1, tzinfo=timezone.utc)).membership_id == str(fx["membership"].id)
+    assert svc.query_membership_as_of(session, fx["record"].id, datetime(2026, 5, 1, tzinfo=timezone.utc)).membership_id is None
+
+    # Open-ended HELD membership excluded when usable_only=True, visible when usable_only=False
+    open_held = CanonicalMembership(
+        canonical_entity_id=fx["canonical"].id,
+        source_record_id=fx["peer_record"].id,
+        source_record_version_id=fx["peer_version"].id,
+        entity_type="ACCOUNT",
+        valid_from=fx["t0"],
+        valid_to=None,
+        status="HELD",
+    )
+    session.add(open_held)
+    session.commit()
+
+    assert svc.query_membership_as_of(
+        session, fx["peer_record"].id, datetime(2026, 5, 1, tzinfo=timezone.utc), usable_only=True
+    ).membership_id is None
+    assert svc.query_membership_as_of(
+        session, fx["peer_record"].id, datetime(2026, 5, 1, tzinfo=timezone.utc), usable_only=False
+    ).membership_id == str(open_held.id)
+
+
+def test_w08_10_rbac_revocation_self_execution_and_access_label_scoping(w08_db):
+    """SEC 01, SEC 02, SEC 03 & REV 03: Admin no-write, immediate revocation, no self-execution, and combined-cluster access_label."""
+    _, _, session = w08_db
+    fx = _seed_baseline_active_mapping(session, suffix="SEC")
+    svc = TemporalReversalPersistence()
+    t_eff = datetime(2026, 6, 1, tzinfo=timezone.utc)
+
+    admin_role = session.query(Role).filter_by(role_code="ADMINISTRATOR").first()
+    approver_role = session.query(Role).filter_by(role_code="APPROVER").first()
+    admin_user = User(
+        username="admin_w08_sec",
+        email="admin_w08_sec@songnhat.vn",
+        password_hash="hash",
+        full_name="Admin W08",
+    )
+    session.add(admin_user)
+    session.flush()
+    session.add(UserRole(user_id=admin_user.id, role_id=admin_role.id))
+    session.commit()
+
+    # 1. SEC 01: ADMINISTRATOR cannot execute canonical reversal
+    with pytest.raises(ReversalAuthorizationError, match="lacks required DB write permission"):
+        svc.apply_temporal_correction(
+            session,
+            TemporalCorrectionCommand(
+                source_record_id=fx["record"].id,
+                review_decision_id=fx["decision"].id,
+                expected_active_membership_id=fx["membership"].id,
+                change_type="UNLINK",
+                reason="Admin bypass attempt",
+                actor_user_id=admin_user.id,
+                actor_username=admin_user.username,
+                effective_at=t_eff,
+            ),
+        )
+
+    # 2. REV 03: Proposal author cannot execute reversal even if granted APPROVER role
+    session.add(UserRole(user_id=fx["steward"].id, role_id=approver_role.id))
+    session.commit()
+    with pytest.raises(ReversalAuthorizationError, match="Maker-Checker|proposal author"):
+        svc.apply_temporal_correction(
+            session,
+            TemporalCorrectionCommand(
+                source_record_id=fx["record"].id,
+                review_decision_id=fx["decision"].id,
+                expected_active_membership_id=fx["membership"].id,
+                change_type="UNLINK",
+                reason="Proposer self-execution attempt",
+                actor_user_id=fx["steward"].id,
+                actor_username=fx["steward"].username,
+                effective_at=t_eff,
+            ),
+        )
+
+    # 3. SEC 02: Revoked approver in user_security_states is blocked immediately
+    sec_state = UserSecurityState(
+        user_id=fx["approver"].id,
+        token_version=2,
+        revoked_at=datetime(2026, 5, 1, tzinfo=timezone.utc),
+        revocation_reason="Immediate session revocation test",
+    )
+    session.add(sec_state)
+    session.commit()
+    with pytest.raises(ReversalAuthorizationError, match="revoked"):
+        svc.apply_temporal_correction(
+            session,
+            TemporalCorrectionCommand(
+                source_record_id=fx["record"].id,
+                review_decision_id=fx["decision"].id,
+                expected_active_membership_id=fx["membership"].id,
+                change_type="UNLINK",
+                reason="Revoked actor attempt",
+                actor_user_id=fx["approver"].id,
+                actor_username=fx["approver"].username,
+                effective_at=t_eff,
+            ),
+        )
+    sec_state.revoked_at = None
+    session.commit()
+
+    # 4. SEC 03: Restricted access_label on ANY combined cluster member fails closed until UserAccessScope granted
+    fx["peer_record"].access_label = "legal_restricted"
+    session.add(
+        CanonicalMembership(
+            canonical_entity_id=fx["canonical"].id,
+            source_record_id=fx["peer_record"].id,
+            source_record_version_id=fx["peer_version"].id,
+            entity_type="ACCOUNT",
+            valid_from=fx["t0"],
+            valid_to=None,
+            status="USABLE",
+            review_decision_id=fx["decision"].id,
+        )
+    )
+    session.commit()
+
+    with pytest.raises(ReversalAuthorizationError, match="legal_restricted"):
+        svc.apply_temporal_correction(
+            session,
+            TemporalCorrectionCommand(
+                source_record_id=fx["record"].id,
+                review_decision_id=fx["decision"].id,
+                expected_active_membership_id=fx["membership"].id,
+                change_type="UNLINK",
+                reason="Restricted peer scope test",
+                actor_user_id=fx["approver"].id,
+                actor_username=fx["approver"].username,
+                effective_at=t_eff,
+            ),
+        )
+
+    # Grant explicit scopes for internal_sales + legal_restricted -> succeeds
+    session.add_all([
+        UserAccessScope(user_id=fx["approver"].id, entity_type="ACCOUNT", access_label="internal_sales", is_active=True),
+        UserAccessScope(user_id=fx["approver"].id, entity_type="ACCOUNT", access_label="legal_restricted", is_active=True),
+    ])
+    session.commit()
+
+    ok = svc.apply_temporal_correction(
+        session,
+        TemporalCorrectionCommand(
+            source_record_id=fx["record"].id,
+            review_decision_id=fx["decision"].id,
+            expected_active_membership_id=fx["membership"].id,
+            change_type="UNLINK",
+            reason="Authorized scoped unlink",
+            actor_user_id=fx["approver"].id,
+            actor_username=fx["approver"].username,
+            effective_at=t_eff,
+        ),
+    )
+    session.commit()
+    assert not ok.idempotent_replay
+
+
+def test_w08_11_cluster_distinctness_must_not_merge_and_conflicting_identifier_recheck(w08_db):
+    """MAT 05, MAT 06 & MAT 07: persist_must_not_merge=True creates constraint and blocks re-merging into cluster."""
+    _, _, session = w08_db
+    fx = _seed_baseline_active_mapping(session, suffix="MNM")
+    svc = TemporalReversalPersistence()
+
+    # Attach peer_record as a second active member on fx["canonical"]
+    session.add(
+        CanonicalMembership(
+            canonical_entity_id=fx["canonical"].id,
+            source_record_id=fx["peer_record"].id,
+            source_record_version_id=fx["peer_version"].id,
+            entity_type="ACCOUNT",
+            valid_from=fx["t0"],
+            valid_to=None,
+            status="USABLE",
+            review_decision_id=fx["decision"].id,
+        )
+    )
+    session.commit()
+
+    # Split fx["record"] out with persist_must_not_merge=True
+    split_res = svc.apply_temporal_correction(
+        session,
+        TemporalCorrectionCommand(
+            source_record_id=fx["record"].id,
+            review_decision_id=fx["decision"].id,
+            expected_active_membership_id=fx["membership"].id,
+            change_type="SPLIT",
+            reason="Distinct subsidiary tax ID; must not merge with parent",
+            actor_user_id=fx["approver"].id,
+            actor_username=fx["approver"].username,
+            effective_at=datetime(2026, 5, 1, tzinfo=timezone.utc),
+            create_new_canonical_code="CAN-ACC-MNM-SPLIT",
+            persist_must_not_merge=True,
+        ),
+    )
+    session.commit()
+
+    assert len(split_res.created_constraint_ids) == 1
+    assert split_res.old_canonical_entity_status == "ACTIVE"  # peer_record still active on old entity
+
+    # Create a second approved decision attempting to move fx["record"] back into fx["canonical"]
+    task2 = ReviewTask(
+        task_code="W08-TASK-MNM-2",
+        task_type="PAIR_REVIEW",
+        candidate_pair_id=fx["pair"].id,
+        status="RESOLVED",
+    )
+    session.add(task2)
+    session.flush()
+    dec2 = ReviewDecision(
+        review_task_id=task2.id,
+        decision_type="MERGE",
+        proposed_by=fx["steward"].id,
+        approved_by=fx["approver"].id,
+        proposed_at=fx["t0"],
+        approved_at=fx["t0"] + timedelta(minutes=15),
+        status="APPROVED",
+        decision_rationale="Attempted re-merge violating MUST_NOT_MERGE",
+    )
+    session.add(dec2)
+    session.commit()
+
+    # Blocked by active MUST_NOT_MERGE constraint against peer_record
+    with pytest.raises(ReversalConflictError, match="MUST_NOT_MERGE"):
+        svc.apply_temporal_correction(
+            session,
+            TemporalCorrectionCommand(
+                source_record_id=fx["record"].id,
+                review_decision_id=dec2.id,
+                expected_active_membership_id=split_res.new_membership_id,
+                change_type="SUPERSEDE",
+                reason="Re-merge attempt",
+                actor_user_id=fx["approver"].id,
+                actor_username=fx["approver"].username,
+                effective_at=datetime(2026, 7, 1, tzinfo=timezone.utc),
+                target_canonical_entity_id=fx["canonical"].id,
+            ),
+        )
+
+    # Deactivate MUST_NOT_MERGE constraint, mark CandidatePair same_entity_blocked=True -> still blocked by MAT 05/06!
+    c_row = session.get(PairDecisionConstraint, uuid.UUID(split_res.created_constraint_ids[0]))
+    c_row.is_active = False
+    fx["pair"].same_entity_blocked = True
+    session.commit()
+
+    with pytest.raises(ReversalConflictError, match="conflicting identifier"):
+        svc.apply_temporal_correction(
+            session,
+            TemporalCorrectionCommand(
+                source_record_id=fx["record"].id,
+                review_decision_id=dec2.id,
+                expected_active_membership_id=split_res.new_membership_id,
+                change_type="SUPERSEDE",
+                reason="Conflicting tax ID re-merge attempt",
+                actor_user_id=fx["approver"].id,
+                actor_username=fx["approver"].username,
+                effective_at=datetime(2026, 7, 1, tzinfo=timezone.utc),
+                target_canonical_entity_id=fx["canonical"].id,
+            ),
+        )
+
+
+def test_w08_12_typed_entity_relationship_reversal_and_physical_delete_protection(w08_db):
+    """REV 02 & REV 06: Typed EntityRelationship supports temporal HOLD/UNLINK and blocks physical DELETE."""
+    _, _, session = w08_db
+    fx = _seed_baseline_active_mapping(session, suffix="REL")
+    svc = TemporalReversalPersistence()
+
+    contact_canon = CanonicalEntity(
+        canonical_code="CAN-CON-W08-REL",
+        entity_type="CONTACT",
+        status="ACTIVE",
+        created_by=fx["approver"].id,
+    )
+    session.add(contact_canon)
+    session.flush()
+
+    rel = EntityRelationship(
+        from_canonical_id=contact_canon.id,
+        to_canonical_id=fx["canonical"].id,
+        relationship_type="PRIMARY_EMPLOYER",
+        valid_from=fx["t0"],
+        valid_to=None,
+        status="ACTIVE",
+    )
+    session.add(rel)
+    session.commit()
+
+    t_hold = datetime(2026, 5, 1, tzinfo=timezone.utc)
+    rel_res = svc.reverse_entity_relationship(
+        session,
+        relationship_id=rel.id,
+        change_type="HOLD",
+        reason="Employer domain mismatch detected on new contact version",
+        actor_user_id=fx["steward"].id,
+        actor_username=fx["steward"].username,
+        effective_at=t_hold,
+    )
+    session.commit()
+
+    assert not rel_res.idempotent_replay
+    assert rel_res.new_status == "HELD"
+    session.refresh(rel)
+    assert rel.status == "HELD"
+    assert rel.valid_to.replace(tzinfo=timezone.utc) == t_hold
+
+    # Physical deletion of entity_relationships is blocked by 0016 DB trigger
+    with pytest.raises(IntegrityError):
+        session.execute(
+            text("DELETE FROM entity_relationships WHERE id = :id"),
+            {"id": str(rel.id)},
         )
     session.rollback()
