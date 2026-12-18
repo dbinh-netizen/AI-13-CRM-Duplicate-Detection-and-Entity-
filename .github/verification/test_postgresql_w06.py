@@ -1848,7 +1848,7 @@ def test_pg28_non_admin_roundtrip(postgres):
         with engine.begin() as db:
             _remove_administrator_role(db)
             original = set(_retention_rows(db))
-        postgres.migrate(engine)
+        postgres.migrate(engine, "0015")
         with engine.begin() as db:
             seeded = set(_retention_rows(db)) - original
             assert len(seeded) == 5 and all(row[6] is False for row in seeded)
@@ -1864,3 +1864,49 @@ def test_pg28_non_admin_roundtrip(postgres):
             assert _w07_pg_constraint_exists(engine, "excl_canonical_membership_no_overlap")
             with engine.connect() as db:
                 assert _retention_rows(db) == policies
+
+
+def test_w08_postgresql_0016_reversal_and_lifecycle_triggers(postgres):
+    """Verify migration 0016 on PostgreSQL 15: roundtrip, redirect cycle, non-reuse & physical delete guards."""
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0016")
+        assert _revision(engine) == "0016"
+        assert "changed_mapping_manifests" in set(inspect(engine).get_table_names())
+
+        with Session(engine) as session:
+            e1 = CanonicalEntity(canonical_code="CAN-ACC-PG16-1", entity_type="ACCOUNT", status="ACTIVE")
+            e2 = CanonicalEntity(canonical_code="CAN-ACC-PG16-2", entity_type="ACCOUNT", status="ACTIVE")
+            session.add_all([e1, e2])
+            session.commit()
+
+            e1.status = "RETIRED"
+            e1.redirect_to_canonical_id = e2.id
+            session.commit()
+
+            # Redirect cycle e2 -> e1 blocked by 0016 PostgreSQL trigger
+            e2.redirect_to_canonical_id = e1.id
+            with pytest.raises(DBAPIError, match="CANONICAL_REDIRECT_CYCLE"):
+                session.flush()
+            session.rollback()
+
+            # Reactivating RETIRED canonical entity blocked by 0016 PostgreSQL trigger
+            with pytest.raises(DBAPIError, match="CANONICAL_ID_NON_REUSE"):
+                session.execute(
+                    text("UPDATE canonical_entities SET status = 'ACTIVE' WHERE id = :id"),
+                    {"id": e1.id},
+                )
+            session.rollback()
+
+            # Physical delete of canonical_entities blocked by 0016 PostgreSQL trigger
+            with pytest.raises(DBAPIError, match="CANONICAL_ID_NON_REUSE"):
+                session.execute(
+                    text("DELETE FROM canonical_entities WHERE id = :id"),
+                    {"id": e1.id},
+                )
+            session.rollback()
+
+        postgres.migrate(engine, "0015", downgrade=True)
+        assert _revision(engine) == "0015"
+        assert "changed_mapping_manifests" not in set(inspect(engine).get_table_names())
+        postgres.migrate(engine, "0016")
+        assert _revision(engine) == "0016"
