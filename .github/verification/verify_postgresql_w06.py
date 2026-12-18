@@ -117,6 +117,8 @@ PLAN.update({
     f"{NATIVE}::test_pg28_scope_defaults_and_history": ("PG28-03",),
     f"{NATIVE}::test_pg28_registry_activation": ("PG28-04",),
     f"{NATIVE}::test_pg28_non_admin_roundtrip": ("PG28-05",),
+    f"{NATIVE}::test_w08_postgresql_0016_reversal_and_lifecycle_triggers": ("PG-W08-01",),
+    f"{NATIVE}::test_w08_postgresql_0016_temporal_reversal_and_downgrade_guard": ("PG-W08-02",),
 })
 CASE_IDS = sorted({case for cases in PLAN.values() for case in cases})
 IDENTITY_SQL = (
