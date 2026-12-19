@@ -1,0 +1,449 @@
+{
+  "schema_version": "w08-reversible-resolution-1.0",
+  "task_id": "KAN-83",
+  "generated_at_utc": "2026-12-20T00:00:00Z",
+  "scenario_count": 12,
+  "approved_rules_count": 9,
+  "proposed_w08_rules_count": 2,
+  "pending_business_rules_count": 1,
+  "expected_results": [
+    {
+      "scenario_id": "DATA-W08-01",
+      "business_rule_status": "APPROVED",
+      "valid_decision_outcome": {
+        "decision_status": "APPROVED",
+        "affected_canonical_entities": [
+          {
+            "canonical_code": "CAN-ACC-W08-001",
+            "status": "SPLIT"
+          },
+          {
+            "canonical_code": "CAN-ACC-W08-001A",
+            "status": "ACTIVE"
+          },
+          {
+            "canonical_code": "CAN-ACC-W08-001B",
+            "status": "ACTIVE"
+          }
+        ],
+        "memberships_after": [
+          {
+            "membership_code": "MEM-W08-01A",
+            "canonical_code": "CAN-ACC-W08-001",
+            "status": "SUPERSEDED",
+            "valid_to": "2026-12-11T09:15:00Z"
+          },
+          {
+            "membership_code": "MEM-W08-01B",
+            "canonical_code": "CAN-ACC-W08-001",
+            "status": "SUPERSEDED",
+            "valid_to": "2026-12-11T09:15:00Z"
+          },
+          {
+            "membership_code": "MEM-W08-01A-NEW",
+            "canonical_code": "CAN-ACC-W08-001A",
+            "source_key": "ACC-W08-101",
+            "status": "USABLE",
+            "valid_from": "2026-12-11T09:15:00Z",
+            "valid_to": null
+          },
+          {
+            "membership_code": "MEM-W08-01B-NEW",
+            "canonical_code": "CAN-ACC-W08-001B",
+            "source_key": "ACC-W08-201",
+            "status": "USABLE",
+            "valid_from": "2026-12-11T09:15:00Z",
+            "valid_to": null
+          }
+        ],
+        "created_constraints": [
+          {
+            "source_key_a": "ACC-W08-101",
+            "source_key_b": "ACC-W08-201",
+            "constraint_type": "MUST_NOT_MERGE",
+            "is_active": true
+          }
+        ],
+        "preserved_provenance": [
+          "accounts_w08_source_a.csv:line_2",
+          "accounts_w08_source_b.csv:line_2"
+        ]
+      },
+      "rejected_or_invalid_outcome": {
+        "decision_status": "REJECTED",
+        "mutation_count": 0,
+        "canonical_entities_unchanged": [
+          "CAN-ACC-W08-001 (ACTIVE)"
+        ],
+        "memberships_unchanged": [
+          "MEM-W08-01A (USABLE)",
+          "MEM-W08-01B (USABLE)"
+        ]
+      }
+    },
+    {
+      "scenario_id": "DATA-W08-02",
+      "business_rule_status": "APPROVED",
+      "valid_decision_outcome": {
+        "decision_status": "APPROVED",
+        "affected_canonical_entities": [
+          {
+            "canonical_code": "CAN-ACC-W08-002",
+            "status": "ACTIVE"
+          },
+          {
+            "canonical_code": "CAN-ACC-W08-002-UNLINKED-206",
+            "status": "ACTIVE"
+          }
+        ],
+        "memberships_after": [
+          {
+            "membership_code": "MEM-W08-02A",
+            "canonical_code": "CAN-ACC-W08-002",
+            "status": "USABLE",
+            "valid_to": null
+          },
+          {
+            "membership_code": "MEM-W08-02B",
+            "canonical_code": "CAN-ACC-W08-002",
+            "status": "USABLE",
+            "valid_to": null
+          },
+          {
+            "membership_code": "MEM-W08-02C",
+            "canonical_code": "CAN-ACC-W08-002",
+            "status": "RETRACTED",
+            "valid_to": "2026-12-11T10:20:00Z"
+          },
+          {
+            "membership_code": "MEM-W08-02C-NEW",
+            "canonical_code": "CAN-ACC-W08-002-UNLINKED-206",
+            "source_key": "ACC-W08-206",
+            "status": "USABLE",
+            "valid_from": "2026-12-11T10:20:00Z",
+            "valid_to": null
+          }
+        ],
+        "created_constraints": [
+          {
+            "source_key_a": "ACC-W08-102",
+            "source_key_b": "ACC-W08-206",
+            "constraint_type": "MUST_NOT_MERGE",
+            "is_active": true
+          },
+          {
+            "source_key_a": "ACC-W08-202",
+            "source_key_b": "ACC-W08-206",
+            "constraint_type": "MUST_NOT_MERGE",
+            "is_active": true
+          }
+        ],
+        "preserved_provenance": [
+          "accounts_w08_source_b.csv:line_7"
+        ]
+      },
+      "rejected_or_invalid_outcome": {
+        "decision_status": "REJECTED",
+        "mutation_count": 0,
+        "memberships_unchanged": [
+          "MEM-W08-02A",
+          "MEM-W08-02B",
+          "MEM-W08-02C"
+        ]
+      }
+    },
+    {
+      "scenario_id": "DATA-W08-03",
+      "business_rule_status": "PROPOSED_W08",
+      "pending_rule_note": "Quy trinh Correction remap can API W08 rieng; hien tai W07 BR-ACT-12 khoa cross-entity remap fail-closed 409 cho den khi W08 Backend/DB phe duyet.",
+      "valid_decision_outcome": {
+        "decision_status": "APPROVED",
+        "affected_canonical_entities": [
+          {
+            "canonical_code": "CAN-ACC-W08-002",
+            "status": "ACTIVE"
+          },
+          {
+            "canonical_code": "CAN-ACC-W08-006",
+            "status": "ACTIVE"
+          }
+        ],
+        "memberships_after": [
+          {
+            "membership_code": "MEM-W08-03A",
+            "canonical_code": "CAN-ACC-W08-002",
+            "status": "SUPERSEDED",
+            "valid_to": "2026-12-11T11:10:00Z"
+          },
+          {
+            "membership_code": "MEM-W08-03B",
+            "canonical_code": "CAN-ACC-W08-006",
+            "status": "USABLE",
+            "valid_to": null
+          },
+          {
+            "membership_code": "MEM-W08-03C",
+            "canonical_code": "CAN-ACC-W08-006",
+            "source_key": "ACC-W08-206",
+            "status": "USABLE",
+            "valid_from": "2026-12-11T11:10:00Z",
+            "valid_to": null
+          }
+        ],
+        "preserved_provenance": [
+          "accounts_w08_source_a.csv:line_7",
+          "accounts_w08_source_b.csv:line_7"
+        ]
+      },
+      "rejected_or_invalid_outcome": {
+        "decision_status": "REJECTED",
+        "mutation_count": 0,
+        "memberships_unchanged": [
+          "MEM-W08-03A (CAN-ACC-W08-002)"
+        ]
+      }
+    },
+    {
+      "scenario_id": "DATA-W08-04",
+      "business_rule_status": "APPROVED",
+      "valid_decision_outcome": {
+        "decision_status": "BLOCKED_STALE_EVIDENCE",
+        "http_status": 409,
+        "error_code": "STALE_SOURCE_RECORD_VERSION",
+        "requires_reproposal_on_version": 2,
+        "preserved_provenance": [
+          "accounts_w08_source_a.csv:line_5",
+          "accounts_w08_source_a_v2.csv:line_2"
+        ]
+      },
+      "rejected_or_invalid_outcome": {
+        "decision_status": "SUPERSEDED",
+        "mutation_count": 0,
+        "memberships_unchanged": [
+          "MEM-W08-04A (pinned version_number=1)"
+        ]
+      }
+    },
+    {
+      "scenario_id": "DATA-W08-05",
+      "business_rule_status": "APPROVED",
+      "valid_decision_outcome": {
+        "decision_status": "BLOCKED_STALE_MEMBERSHIP",
+        "http_status": 409,
+        "error_code": "CANONICAL_MEMBERSHIP_NOT_USABLE",
+        "preserved_provenance": [
+          "accounts_w08_source_b.csv:line_4"
+        ]
+      },
+      "rejected_or_invalid_outcome": {
+        "decision_status": "REJECTED",
+        "mutation_count": 0,
+        "memberships_unchanged": [
+          "MEM-W08-05A (SUPERSEDED)"
+        ]
+      }
+    },
+    {
+      "scenario_id": "DATA-W08-06",
+      "business_rule_status": "APPROVED",
+      "valid_decision_outcome": {
+        "winner_proposal_id": "PROP-W08-06A",
+        "winner_status": "APPROVED",
+        "loser_proposal_id": "PROP-W08-06B",
+        "loser_status": "SUPERSEDED",
+        "loser_http_status": 409,
+        "loser_error_code": "CONCURRENT_MEMBERSHIP_MUTATION_CONFLICT",
+        "preserved_provenance": [
+          "accounts_w08_source_b.csv:line_6"
+        ]
+      },
+      "rejected_or_invalid_outcome": {
+        "decision_status": "CONFLICT_409",
+        "mutation_count_from_loser": 0
+      }
+    },
+    {
+      "scenario_id": "DATA-W08-07",
+      "business_rule_status": "APPROVED",
+      "valid_decision_outcome": {
+        "decision_status": "BLOCKED_TRANSITIVE_CONFLICT",
+        "http_status": 409,
+        "error_code": "CANONICAL_MEMBERSHIP_CONFLICT",
+        "conflicting_pair": [
+          "ACC-W08-107",
+          "ACC-W08-108"
+        ],
+        "preserved_provenance": [
+          "accounts_w08_source_a.csv:line_8",
+          "accounts_w08_source_b.csv:line_8",
+          "accounts_w08_source_a.csv:line_9"
+        ]
+      },
+      "rejected_or_invalid_outcome": {
+        "decision_status": "REJECTED",
+        "mutation_count": 0
+      }
+    },
+    {
+      "scenario_id": "DATA-W08-08",
+      "business_rule_status": "APPROVED",
+      "valid_decision_outcome": {
+        "decision_status": "SUPPRESSED_BY_CONSTRAINT",
+        "constraint_applied": "MUST_NOT_MERGE",
+        "error_code": "MERGE_SAFETY_BLOCKED",
+        "new_review_task_created": false,
+        "preserved_provenance": [
+          "accounts_w08_source_a.csv:line_2",
+          "accounts_w08_source_b.csv:line_2"
+        ]
+      },
+      "rejected_or_invalid_outcome": {
+        "decision_status": "BLOCKED_409_IF_FORCED",
+        "mutation_count": 0
+      }
+    },
+    {
+      "scenario_id": "DATA-W08-09",
+      "business_rule_status": "PENDING_BUSINESS_RULE",
+      "pending_rule_note": "Cho xac nhan chinh sach: tu dong recompute survivorship hay giu STEWARD_OVERRIDE khi gia tri cu do Steward khoa tay.",
+      "valid_decision_outcome": {
+        "decision_status": "APPROVED",
+        "field_history": [
+          {
+            "field_name": "phone",
+            "field_value": "02839119999",
+            "is_current": false,
+            "valid_to": "2026-12-13T09:00:00Z"
+          },
+          {
+            "field_name": "phone",
+            "field_value": "02839110002",
+            "is_current": true,
+            "valid_from": "2026-12-13T09:00:00Z",
+            "valid_to": null,
+            "winning_source_key": "ACC-W08-102"
+          }
+        ],
+        "preserved_provenance": [
+          "accounts_w08_source_a.csv:line_3",
+          "accounts_w08_source_b.csv:line_3"
+        ]
+      },
+      "rejected_or_invalid_outcome": {
+        "decision_status": "REJECTED",
+        "mutation_count": 0,
+        "current_phone_unchanged": "02839119999"
+      }
+    },
+    {
+      "scenario_id": "DATA-W08-10",
+      "business_rule_status": "PROPOSED_W08",
+      "pending_rule_note": "W07 BR-ACT-12 khoa cross-entity merge 409 CROSS_ENTITY_MERGE_REQUIRES_REDIRECT_POLICY; chinh sach RETIRED + redirect_to_canonical_id mo khoa o W08.",
+      "valid_decision_outcome": {
+        "decision_status": "APPROVED",
+        "affected_canonical_entities": [
+          {
+            "canonical_code": "CAN-CON-W08-001",
+            "status": "ACTIVE",
+            "redirect_to_canonical_id": null
+          },
+          {
+            "canonical_code": "CAN-CON-W08-002",
+            "status": "RETIRED",
+            "redirect_to_canonical_code": "CAN-CON-W08-001",
+            "retired_at": "2026-12-13T10:00:00Z"
+          }
+        ],
+        "memberships_after": [
+          {
+            "membership_code": "MEM-W08-10A",
+            "canonical_code": "CAN-CON-W08-001",
+            "status": "USABLE",
+            "valid_to": null
+          },
+          {
+            "membership_code": "MEM-W08-10B",
+            "canonical_code": "CAN-CON-W08-002",
+            "status": "SUPERSEDED",
+            "valid_to": "2026-12-13T10:00:00Z"
+          },
+          {
+            "membership_code": "MEM-W08-10B-NEW",
+            "canonical_code": "CAN-CON-W08-001",
+            "source_key": "CON-W08-302",
+            "status": "USABLE",
+            "valid_from": "2026-12-13T10:00:00Z",
+            "valid_to": null
+          }
+        ],
+        "lookup_behavior": {
+          "direct_lookup_CAN_CON_W08_002": "Returns status=RETIRED + redirect_to_canonical_code=CAN-CON-W08-001 (auto_followed=False)"
+        },
+        "preserved_provenance": [
+          "contacts_w08_source.csv:line_2",
+          "contacts_w08_source.csv:line_3"
+        ]
+      },
+      "rejected_or_invalid_outcome": {
+        "decision_status": "REJECTED",
+        "mutation_count": 0
+      }
+    },
+    {
+      "scenario_id": "DATA-W08-11",
+      "business_rule_status": "APPROVED",
+      "valid_decision_outcome": {
+        "as_of_results": {
+          "T1_2026-12-11T08:00:00Z": {
+            "canonical_code": "CAN-ACC-W08-002",
+            "membership_code": "MEM-W08-03A",
+            "status_at_t": "USABLE"
+          },
+          "T2_2026-12-11T11:10:00Z": {
+            "canonical_code": "CAN-ACC-W08-006",
+            "membership_code": "MEM-W08-03C",
+            "status_at_t": "USABLE"
+          },
+          "T3_2026-12-13T12:00:00Z": {
+            "canonical_code": "CAN-ACC-W08-006",
+            "membership_code": "MEM-W08-03C",
+            "status_at_t": "USABLE"
+          }
+        },
+        "active_membership_count_at_any_t": 1,
+        "preserved_provenance": [
+          "accounts_w08_source_b.csv:line_7"
+        ]
+      },
+      "rejected_or_invalid_outcome": {
+        "invalid_timestamp_before_creation": "Returns empty active membership list"
+      }
+    },
+    {
+      "scenario_id": "DATA-W08-12",
+      "business_rule_status": "APPROVED",
+      "valid_decision_outcome": {
+        "transaction_status": "ROLLED_BACK",
+        "http_status": 409,
+        "error_code": "ENTITY_POOL_OR_MEMBERSHIP_INVARIANT_VIOLATION",
+        "database_state_after": {
+          "canonical_entities": [
+            "CAN-ACC-W08-003 (ACTIVE)"
+          ],
+          "memberships": [
+            "MEM-W08-12A (CAN-ACC-W08-003, USABLE, valid_to=None)"
+          ],
+          "orphan_records": 0,
+          "partial_writes": 0
+        },
+        "preserved_provenance": [
+          "accounts_w08_source_a.csv:line_4"
+        ]
+      },
+      "rejected_or_invalid_outcome": {
+        "transaction_status": "ROLLED_BACK",
+        "mutation_count": 0
+      }
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+source_key,source_system,entity_type,legal_name,tax_code,phone,email,address
+ACC-W08-101,CRM_A,COMPANY,Cong ty Co phan Cong nghe Sao Viet,0316001101,02839110001,contact@saoviet-tech.vn,"12 Nguyen Hue, Quan 1, TP HCM"
+ACC-W08-102,CRM_A,COMPANY,Cong ty TNHH Thuong mai Minh Long,0316001102,02839110002,info@minhlong.vn,"45 Le Loi, Quan 1, TP HCM"
+ACC-W08-103,CRM_A,COMPANY,Cong ty TNHH Van tai Bien Dong,0316001103,02839110003,ops@biendong-logistics.vn,"90 Ton Duc Thang, Quan 1, TP HCM"
+ACC-W08-104,CRM_A,COMPANY,Cong ty CP Xay dung Hoa Binh Nam,0316001104,02839110004,admin@hoabinhnam.vn,"102 Vo Van Tan, Quan 3, TP HCM"
+ACC-W08-105,CRM_A,COMPANY,Cong ty TNHH Thuc pham An Khang,0316001105,02839110005,sales@ankhangfood.vn,"250 Dien Bien Phu, Binh Thanh, TP HCM"
+ACC-W08-106,CRM_A,COMPANY,Cong ty CP Duoc pham Tam Duc,0316001106,02839110006,info@tamducpharma.vn,"77 Cach Mang Thang Tam, Quan 3, TP HCM"
+ACC-W08-107,CRM_A,COMPANY,Cong ty TNHH Dien tu Tan Tien,0316001107,02839110007,support@tantien-elec.vn,"18 Ly Thuong Kiet, Quan 10, TP HCM"
+ACC-W08-108,CRM_A,COMPANY,Cong ty TNHH Noi that Gia Phuc,0316001108,02839110008,hello@giaphucdecor.vn,"310 Hai Ba Trung, Quan 1, TP HCM"
