@@ -1,0 +1,108 @@
+{
+  "manifest_version": "w08-manifest-1.0",
+  "task_id": "KAN-83",
+  "generated_at_utc": "2026-12-20T00:00:00Z",
+  "generator_script": "scripts/generate_w08_reversible_dataset.py",
+  "reproduce_command": "python scripts/generate_w08_reversible_dataset.py",
+  "privacy_compliance": "100% synthetic test fixtures; zero production CRM data used.",
+  "schema_compatibility": {
+    "alembic_migrations": [
+      "0014_canonical_entity_registry_integrity",
+      "0015_rfp_compliance_hardening"
+    ],
+    "models": [
+      "CanonicalEntity",
+      "CanonicalMembership",
+      "CanonicalField",
+      "CanonicalFieldProvenance",
+      "PairDecisionConstraint",
+      "ReviewDecision"
+    ]
+  },
+  "artifacts": {
+    "source_csv_files": {
+      "accounts_w08_source_a.csv": {
+        "relative_path": "data/fixtures/w08_reversible_resolution/accounts_w08_source_a.csv",
+        "source_system": "CRM_A",
+        "entity_type": "ACCOUNT",
+        "batch_id": "BATCH_W08_ACC_A_V1",
+        "row_count": 8,
+        "headers": [
+          "source_key",
+          "source_system",
+          "entity_type",
+          "legal_name",
+          "tax_code",
+          "phone",
+          "email",
+          "address"
+        ],
+        "sha256": "9098408054b99c9ebf38dc09a3981d1ba57d52670d095d05e051a6807282647c"
+      },
+      "accounts_w08_source_a_v2.csv": {
+        "relative_path": "data/fixtures/w08_reversible_resolution/accounts_w08_source_a_v2.csv",
+        "source_system": "CRM_A",
+        "entity_type": "ACCOUNT",
+        "batch_id": "BATCH_W08_ACC_A_V2",
+        "row_count": 1,
+        "headers": [
+          "source_key",
+          "source_system",
+          "entity_type",
+          "legal_name",
+          "tax_code",
+          "phone",
+          "email",
+          "address"
+        ],
+        "sha256": "3add36280580a01b2436253eaa228d556b5125c56d016e2fad324670e5c06b8b"
+      },
+      "accounts_w08_source_b.csv": {
+        "relative_path": "data/fixtures/w08_reversible_resolution/accounts_w08_source_b.csv",
+        "source_system": "CRM_B",
+        "entity_type": "ACCOUNT",
+        "batch_id": "BATCH_W08_ACC_B_V1",
+        "row_count": 7,
+        "headers": [
+          "source_key",
+          "source_system",
+          "entity_type",
+          "legal_name",
+          "tax_code",
+          "phone",
+          "email",
+          "address"
+        ],
+        "sha256": "d77441d5352ca85cc161a2f7e5f8f285814057f51b091addea8cca1339b9b16a"
+      },
+      "contacts_w08_source.csv": {
+        "relative_path": "data/fixtures/w08_reversible_resolution/contacts_w08_source.csv",
+        "source_system": "WEB_LEAD",
+        "entity_type": "CONTACT",
+        "batch_id": "BATCH_W08_CON_V1",
+        "row_count": 4,
+        "headers": [
+          "source_key",
+          "source_system",
+          "entity_type",
+          "full_name",
+          "phone",
+          "email",
+          "company_name",
+          "affiliation_dates"
+        ],
+        "sha256": "bf2c09e747734a0235ed8305f71971da03b94910916b590fbb50a78d74e1b118"
+      }
+    },
+    "dataset_json": {
+      "relative_path": "data/fixtures/w08_reversible_resolution/W08_Reversible_Resolution_Test_Dataset.json",
+      "scenario_count": 12,
+      "sha256": "dd34a0e9d2ed97476038d82577112ecaeca03ebcde0a5600b8e0bff8814d9fc7"
+    },
+    "expected_results_json": {
+      "relative_path": "data/fixtures/w08_reversible_resolution/W08_Expected_Results.json",
+      "scenario_count": 12,
+      "sha256": "4ed72e972f38a2a0cb4d2b202a2375fdb4b4fb22e80bc716e4369d1d8a97b09a"
+    }
+  }
+}
