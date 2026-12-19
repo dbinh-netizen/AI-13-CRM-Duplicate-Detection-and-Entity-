@@ -1940,7 +1940,7 @@
                 <div class="flex flex-wrap items-center gap-2">
                   <h2 class="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                     <i class="fa-solid fa-gavel text-brand-600"></i>
-                    Approver Queue — Hàng đợi Phê duyệt Độc lập (W06)
+                    Correction & Approver Queue — Hàng đợi Phê duyệt & Hiệu chỉnh (W08)
                   </h2>
                   <span id="approver-total-badge"
                     class="font-mono text-xs px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 tnum">0 chờ duyệt</span>
@@ -2011,7 +2011,10 @@
               <div class="md:col-span-3">
                 <select id="approver-filter-decision" onchange="renderApproverQueueList()"
                   class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
-                  <option value="ALL">Loại quyết định: Tất cả</option>
+                  <option value="ALL">Loại đề xuất: Tất cả (W06 + W08)</option>
+                  <option value="SPLIT">SPLIT Proposal (Tách thực thể — W08)</option>
+                  <option value="UNLINK">UNLINK Proposal (Gỡ liên kết — W08)</option>
+                  <option value="CORRECTION">CORRECTION Proposal (Hiệu chỉnh — W08)</option>
                   <option value="DUPLICATE">DUPLICATE (same_entity)</option>
                   <option value="RELATED">RELATED (related_but_distinct)</option>
                   <option value="DISTINCT">DISTINCT (Khác biệt)</option>
@@ -5757,17 +5760,190 @@
       document.getElementById("approver-queue-list")?.classList.toggle("hidden", approverState !== "READY");
     }
 
+    let W08_CORRECTION_CAPS = { checked: false, hasCorrectionQueue: false, hasEntityHistory: false };
+
+    const MOCK_W08_CORRECTION_PROPOSALS = [
+      {
+        task_id: "w08-split-001",
+        task_code: "COR-W08-SPLIT-001",
+        proposal_id: "prop-w08-split-001",
+        proposal_category: "SPLIT",
+        decision_type: "SPLIT",
+        proposal_status: "PENDING_APPROVAL",
+        entity_pool: "ACCOUNT",
+        proposer_id: "steward-01",
+        proposer_username: "steward_01",
+        submitted_at: "2026-12-18T09:15:00Z",
+        decision_rationale: "Tách chi nhánh miền Trung (MST nhánh khác trụ sở) khỏi cụm CAN-ACC-W07-001 để tránh gộp sai doanh thu.",
+        evidence_summary: "Phát hiện mã số thuế chi nhánh 0203344556-002 khác trụ sở chính 0203344556; địa chỉ và người đại diện khác biệt.",
+        is_evidence_stale: false,
+        is_membership_stale: false,
+        has_unresolved_conflict: true,
+        can_current_user_approve: true,
+        is_active: false,
+        affected_canonical_entities: [
+          { canonical_entity_id: "mock-can-001", canonical_code: "CAN-ACC-W07-001", entity_type: "ACCOUNT", status: "ACTIVE" }
+        ],
+        affected_memberships: [
+          { membership_id: "mem-001", source_system: "CRM_A", source_key: "ACC-W07-001", record_version: 2, membership_status: "USABLE", action: "RETAIN" },
+          { membership_id: "mem-002", source_system: "CRM_B", source_key: "CUS-W07-001", record_version: 1, membership_status: "USABLE", action: "SPLIT_TO_NEW" }
+        ],
+        before_state: {
+          canonical_code: "CAN-ACC-W07-001",
+          status: "ACTIVE",
+          memberships: [
+            { source_system: "CRM_A", source_key: "ACC-W07-001", record_version: 2, status: "USABLE" },
+            { source_system: "CRM_B", source_key: "CUS-W07-001", record_version: 1, status: "USABLE" }
+          ]
+        },
+        after_preview: {
+          summary: "Giữ CRM_A:ACC-W07-001 tại thực thể gốc; tách CRM_B:CUS-W07-001 sang thực thể mới (Canonical ID do Backend cấp theo Business Rules) và lưu ràng buộc MUST_NOT_MERGE.",
+          retained_canonical: { canonical_code: "CAN-ACC-W07-001 (Dự kiến giữ)", members: ["CRM_A:ACC-W07-001 (v2)"] },
+          target_canonical: { canonical_code: "Backend xác định khi Activation", members: ["CRM_B:CUS-W07-001 (v1)"] },
+          persist_must_not_merge: true
+        },
+        conflict_warnings: [
+          "Cảnh báo xung đột định danh: MST chi nhánh khác trụ sở — cần lưu PairDecisionConstraint(MUST_NOT_MERGE) sau khi tách.",
+          "CanonicalField có provenance từ CRM_B:CUS-W07-001 sẽ bị đóng hiệu lực (is_current=false) trên thực thể cũ."
+        ]
+      },
+      {
+        task_id: "w08-unlink-002",
+        task_code: "COR-W08-UNLINK-002",
+        proposal_id: "prop-w08-unlink-002",
+        proposal_category: "UNLINK",
+        decision_type: "UNLINK",
+        proposal_status: "PENDING_APPROVAL",
+        entity_pool: "CONTACT",
+        proposer_id: "steward-02",
+        proposer_username: "steward_02",
+        submitted_at: "2026-12-18T11:30:00Z",
+        decision_rationale: "Gỡ liên kết bản ghi CRM_B:CON-889 do trùng tên nhưng khác số điện thoại và khác doanh nghiệp công tác.",
+        evidence_summary: "Email miền khác (@anphat.vn vs @namviet.vn), số điện thoại không trùng khớp.",
+        is_evidence_stale: false,
+        is_membership_stale: false,
+        has_unresolved_conflict: false,
+        can_current_user_approve: true,
+        is_active: false,
+        affected_canonical_entities: [
+          { canonical_entity_id: "mock-can-con-01", canonical_code: "CAN-CON-W08-010", entity_type: "CONTACT", status: "ACTIVE" }
+        ],
+        affected_memberships: [
+          { membership_id: "mem-con-02", source_system: "CRM_B", source_key: "CON-889", record_version: 1, membership_status: "USABLE", action: "UNLINK" }
+        ],
+        before_state: {
+          canonical_code: "CAN-CON-W08-010",
+          status: "ACTIVE",
+          memberships: [
+            { source_system: "CRM_A", source_key: "CON-101", record_version: 1, status: "USABLE" },
+            { source_system: "CRM_B", source_key: "CON-889", record_version: 1, status: "USABLE" }
+          ]
+        },
+        after_preview: {
+          summary: "Đóng valid_to cho liên kết CRM_B:CON-889 (chuyển SUPERSEDED/RETRACTED không xóa vật lý), giữ nguyên CRM_A:CON-101.",
+          retained_canonical: { canonical_code: "CAN-CON-W08-010", members: ["CRM_A:CON-101 (v1)"] },
+          target_canonical: { canonical_code: "Chưa liên kết (UNLINKED — chờ review mới)", members: ["CRM_B:CON-889 (v1)"] },
+          persist_must_not_merge: true
+        },
+        conflict_warnings: []
+      },
+      {
+        task_id: "w08-correction-003",
+        task_code: "COR-W08-FIX-003",
+        proposal_id: "prop-w08-fix-003",
+        proposal_category: "CORRECTION",
+        decision_type: "CORRECTION",
+        proposal_status: "STALE_REVIEW_REQUIRED",
+        entity_pool: "ACCOUNT",
+        proposer_id: "steward-01",
+        proposer_username: "steward_01",
+        submitted_at: "2026-12-17T14:20:00Z",
+        decision_rationale: "Hiệu chỉnh điều chuyển CRM_A:ACC-W07-001 từ cụm nháp sang CAN-ACC-W07-001 sau đối soát hồ sơ ĐKKD.",
+        evidence_summary: "Đã có phiên bản bản ghi mới v3 và membership gốc thay đổi sau thời điểm tạo đề xuất.",
+        is_evidence_stale: true,
+        is_membership_stale: true,
+        has_unresolved_conflict: true,
+        can_current_user_approve: true,
+        is_active: false,
+        affected_canonical_entities: [
+          { canonical_entity_id: "mock-can-002", canonical_code: "PENDING-REV-W07-002", entity_type: "ACCOUNT", status: "PROPOSED" },
+          { canonical_entity_id: "mock-can-001", canonical_code: "CAN-ACC-W07-001", entity_type: "ACCOUNT", status: "ACTIVE" }
+        ],
+        affected_memberships: [
+          { membership_id: "mem-fix-01", source_system: "CRM_A", source_key: "ACC-W07-001", record_version: 2, membership_status: "HELD", action: "REASSIGN" }
+        ],
+        before_state: {
+          canonical_code: "PENDING-REV-W07-002",
+          status: "HELD",
+          memberships: [
+            { source_system: "CRM_A", source_key: "ACC-W07-001", record_version: 2, status: "HELD" }
+          ]
+        },
+        after_preview: {
+          summary: "Chuyển CRM_A:ACC-W07-001 sang thực thể đích theo quy tắc Backend sau khi làm mới bằng chứng.",
+          retained_canonical: { canonical_code: "PENDING-REV-W07-002 (Đóng nếu rỗng)", members: [] },
+          target_canonical: { canonical_code: "CAN-ACC-W07-001 (Kiểm tra xung đột cụm đích)", members: ["CRM_A:ACC-W07-001 (v2 -> STALE)"] },
+          persist_must_not_merge: false
+        },
+        conflict_warnings: [
+          "Stale Evidence: Phiên bản bản ghi nguồn đã tăng lên v3 sau lúc đề xuất.",
+          "Stale Membership: expected_active_membership_id không còn khớp trạng thái hiện tại."
+        ]
+      }
+    ];
+
+    async function probeW08CorrectionCapabilities() {
+      if (W08_CORRECTION_CAPS.checked) return W08_CORRECTION_CAPS;
+      try {
+        const res = await fetch("/openapi.json", { cache: "no-store" });
+        if (res.ok) {
+          const spec = await res.json();
+          const paths = Object.keys(spec?.paths || {});
+          W08_CORRECTION_CAPS.hasCorrectionQueue = paths.some((p) =>
+            p.includes("/correction") || p.includes("/reversals")
+          );
+          W08_CORRECTION_CAPS.hasEntityHistory = paths.some((p) =>
+            p.includes("/canonical/entities/") && p.includes("/history")
+          );
+        }
+      } catch (_) {}
+      W08_CORRECTION_CAPS.checked = true;
+      return W08_CORRECTION_CAPS;
+    }
+
+    function normalizeApproverItem(item) {
+      const rawType = String(item.proposal_type || item.change_type || item.decision_type || "DUPLICATE").toUpperCase();
+      const isW08 = ["SPLIT", "UNLINK", "CORRECTION", "SUPERSEDE", "HOLD"].includes(rawType);
+      const proposalCategory = isW08 ? (rawType === "SUPERSEDE" || rawType === "HOLD" ? "CORRECTION" : rawType) : rawType;
+      return {
+        ...item,
+        decision_type: rawType,
+        proposal_category: item.proposal_category || proposalCategory,
+        proposal_status: item.proposal_status || item.status || (item.is_evidence_stale || item.is_membership_stale ? "STALE_REVIEW_REQUIRED" : "PENDING_APPROVAL"),
+        is_evidence_stale: Boolean(item.is_evidence_stale || item.stale_evidence),
+        is_membership_stale: Boolean(item.is_membership_stale || item.is_mapping_stale || item.stale_membership),
+        is_active: false,
+      };
+    }
+
     async function loadApproverQueue(silent = false) {
       const loadGeneration = ++approverQueueLoadGeneration;
       updateAuthHeaderUI();
       const epBadge = document.getElementById("approver-endpoint-badge");
       const blockerBanner = document.getElementById("approver-blocker-banner");
+      const blockerText = document.getElementById("approver-blocker-text");
       if (blockerBanner) blockerBanner.classList.add("hidden");
 
       if (!isLiveApiMode) {
-        APPROVER_API_META = { endpoint: "Mock local proposals", pr20Blocker: true };
-        APPROVER_QUEUE = buildMockApproverQueue();
+        APPROVER_API_META = { endpoint: "Mock W08 Correction + W06 Proposals", pr20Blocker: false };
+        const w06Mocks = (typeof buildMockApproverQueue === "function" ? buildMockApproverQueue() : []);
+        APPROVER_QUEUE = [...MOCK_W08_CORRECTION_PROPOSALS, ...w06Mocks].map(normalizeApproverItem);
         if (epBadge) epBadge.textContent = APPROVER_API_META.endpoint;
+        if (blockerBanner && blockerText) {
+          blockerBanner.classList.remove("hidden");
+          blockerText.innerHTML =
+            '<strong>Chế độ Mock Minh họa (W08):</strong> Đang hiển thị mẫu <code class="font-mono">SPLIT</code>, <code class="font-mono">UNLINK</code>, <code class="font-mono">CORRECTION</code> (kèm case Stale) để kiểm thử UI. <em>Mock demo không thay thế nghiệm thu tích hợp Backend Live.</em>';
+        }
         document.getElementById("nav-count-approver").textContent = APPROVER_QUEUE.length;
         document.getElementById("approver-total-badge").textContent = `${APPROVER_QUEUE.length} chờ duyệt`;
         approverState = APPROVER_QUEUE.length ? "READY" : "EMPTY";
@@ -5782,12 +5958,11 @@
 
       approverState = "LOADING";
       renderApproverStates();
-      const blockerText = document.getElementById("approver-blocker-text");
       if (epBadge) epBadge.textContent = "Đang gọi API...";
 
       try {
-        // 1. Try PR #20 dedicated Approver Pending Proposals endpoint first
-        let res = await fetch("/api/review/proposals/pending?page=1&limit=50", { headers });
+        await probeW08CorrectionCapabilities();
+        let res = await fetch("/api/review/proposals/pending?page=1&limit=50", { headers, cache: "no-store" });
         if (loadGeneration !== approverQueueLoadGeneration || !isLiveApiMode) return;
 
         if (res.status === 401 || res.status === 403) {
@@ -5795,8 +5970,8 @@
           if (loadGeneration !== approverQueueLoadGeneration || !isLiveApiMode) return;
           approverState = "UNAUTHORIZED";
           APPROVER_QUEUE = [];
-          document.getElementById("approver-unauth-msg").textContent =
-            `HTTP ${res.status}: ${errBody.detail || "Unauthorized / Forbidden"}`;
+          const errDetail = typeof errBody.detail === "string" ? errBody.detail : (errBody.detail?.message || "Unauthorized / Forbidden");
+          document.getElementById("approver-unauth-msg").textContent = `HTTP ${res.status}: ${errDetail}`;
           if (epBadge) epBadge.textContent = `HTTP ${res.status} Unauthorized`;
           document.getElementById("nav-count-approver").textContent = "!";
           renderApproverStates();
@@ -5806,88 +5981,21 @@
         if (res.ok) {
           const data = await res.json();
           if (loadGeneration !== approverQueueLoadGeneration || !isLiveApiMode) return;
-          APPROVER_API_META = { endpoint: "GET /api/review/proposals/pending", pr20Blocker: false };
-          APPROVER_QUEUE = (data.proposals || []).map((item) => ({
-            ...item,
-            is_active: false,
-          }));
-        } else if (res.status === 404) {
-          // 2. Fallback to existing main Approval/Queue endpoints (when PR #20 is not merged yet)
-          const qRes = await fetch("/api/review/queue?page=1&limit=50", { headers });
-          if (loadGeneration !== approverQueueLoadGeneration || !isLiveApiMode) return;
-          if (qRes.status === 401 || qRes.status === 403) {
-            const errBody = await qRes.json().catch(() => ({}));
-            if (loadGeneration !== approverQueueLoadGeneration || !isLiveApiMode) return;
-            approverState = "UNAUTHORIZED";
-            APPROVER_QUEUE = [];
-            document.getElementById("approver-unauth-msg").textContent =
-              `HTTP ${qRes.status}: ${errBody.detail || "Missing Authorization header."}`;
-            if (epBadge) epBadge.textContent = `HTTP ${qRes.status} Unauthorized`;
-            document.getElementById("nav-count-approver").textContent = "!";
-            renderApproverStates();
-            return;
-          }
-          if (!qRes.ok) {
-            const errBody = await qRes.json().catch(() => ({}));
-            throw new Error(`HTTP ${qRes.status} (/api/review/queue): ${errBody.detail || qRes.statusText}`);
-          }
-          const qData = await qRes.json();
-          if (loadGeneration !== approverQueueLoadGeneration || !isLiveApiMode) return;
-          const tasks = qData.tasks || [];
-          const payload = decodeJwtPayload(token);
-          const currentUid = String(payload?.sub || "").toLowerCase();
-
-          const enriched = await Promise.all(
-            tasks.map(async (t) => {
-              if (loadGeneration !== approverQueueLoadGeneration || !isLiveApiMode) return null;
-              let prop = null;
-              try {
-                const pRes = await fetch(`/api/review/tasks/${encodeURIComponent(t.task_id)}/proposal`, { headers });
-                if (pRes.ok) prop = await pRes.json();
-              } catch { /* ignore individual missing proposal */ }
-              if (loadGeneration !== approverQueueLoadGeneration || !isLiveApiMode) return null;
-              if (!prop) return null;
-              const matchedPair = CANDIDATE_PAIRS.find((cp) => cp.pairId === t.candidate_pair_id);
-              const isSelf = currentUid && String(prop.proposer_id || "").toLowerCase() === currentUid;
-              return {
-                proposal_id: prop.proposal_id,
-                task_id: t.task_id,
-                task_code: t.task_code,
-                task_type: t.task_type,
-                task_status: t.status,
-                priority: t.priority,
-                candidate_pair_id: t.candidate_pair_id,
-                candidate_cluster_id: t.candidate_cluster_id,
-                entity_pool: t.entity_pool,
-                proposer_id: prop.proposer_id,
-                proposer_username: prop.proposer_username,
-                decision_type: prop.decision_type,
-                relationship_type: prop.relationship_type,
-                decision_rationale: prop.decision_rationale,
-                evidence_snapshot: prop.evidence_snapshot,
-                submitted_at: prop.submitted_at,
-                can_current_user_approve: !isSelf,
-                is_evidence_stale: Boolean(prop.evidence_snapshot?.is_stale),
-                has_unresolved_conflict: Boolean(matchedPair?.hasConflict || prop.evidence_snapshot?.has_conflicts),
-                is_active: false,
-              };
-            }),
-          );
-          if (loadGeneration !== approverQueueLoadGeneration || !isLiveApiMode) return;
-
-          APPROVER_QUEUE = enriched.filter(Boolean);
           APPROVER_API_META = {
-            endpoint: "GET /api/review/queue + /tasks/{id}/proposal (main)",
-            pr20Blocker: true,
+            endpoint: "GET /api/review/proposals/pending",
+            pr20Blocker: false,
+            w08Blocked: !W08_CORRECTION_CAPS.hasCorrectionQueue,
           };
-          if (blockerBanner && blockerText) {
+          const rawList = Array.isArray(data.proposals) ? data.proposals : (Array.isArray(data.items) ? data.items : []);
+          APPROVER_QUEUE = rawList.map(normalizeApproverItem);
+          if (!W08_CORRECTION_CAPS.hasCorrectionQueue && blockerBanner && blockerText) {
             blockerBanner.classList.remove("hidden");
             blockerText.innerHTML =
-              '<strong>Ghi nhận tích hợp PR #20:</strong> Endpoint chuyên biệt <code class="font-mono">GET /api/review/proposals/pending</code> thuộc PR #20 chưa được gộp vào <code class="font-mono">main</code>. Giao diện đang kết nối trực tiếp qua Approval API hiện hữu trên <code class="font-mono">main</code> (<code class="font-mono">/api/review/queue</code>, <code class="font-mono">/proposal</code>, <code class="font-mono">/adjudicate</code>).';
+              '<strong>Trạng thái tích hợp W08 (Partial / Blocked):</strong> Đã kết nối Live <code class="font-mono">GET /api/review/proposals/pending</code> và <code class="font-mono">POST /api/review/tasks/{task_id}/adjudicate</code>. API chuyên biệt W08 cho hàng đợi <code class="font-mono">SPLIT / UNLINK / CORRECTION</code> kèm <code class="font-mono">expected_active_membership_id</code> (migration 0016) chưa merge vào <code class="font-mono">main</code>; Frontend không tự fallback sang Mock.';
           }
         } else {
           const errBody = await res.json().catch(() => ({}));
-          throw new Error(`HTTP ${res.status}: ${errBody.detail || res.statusText}`);
+          throw new Error(`HTTP ${res.status}: ${typeof errBody.detail === "string" ? errBody.detail : (errBody.detail?.message || res.statusText)}`);
         }
 
         if (epBadge) epBadge.textContent = APPROVER_API_META.endpoint;
@@ -5911,6 +6019,44 @@
       }
     }
 
+    function getApproverAuthContext(item) {
+      if (!isLiveApiMode) {
+        const selfDenied = item?.can_current_user_approve === false;
+        return {
+          isStewardOnly: false,
+          isSelfApproval: selfDenied,
+          canApprove: !selfDenied,
+          reason: selfDenied ? "Maker-Checker: không thể tự phê duyệt đề xuất của chính mình." : "",
+        };
+      }
+      const payload = decodeJwtPayload(getApproverToken());
+      const roles = Array.isArray(payload?.roles) ? payload.roles.map((r) => String(r).toUpperCase()) : [];
+      const hasApproverRole = roles.includes("APPROVER");
+      const isStewardOnly = roles.length > 0 && !hasApproverRole;
+      const sameUser = Boolean(
+        (payload?.username && item?.proposer_username && String(payload.username).toLowerCase() === String(item.proposer_username).toLowerCase()) ||
+        (payload?.sub && item?.proposer_id && String(payload.sub) === String(item.proposer_id))
+      );
+      const isSelfApproval = item?.can_current_user_approve === false || sameUser;
+      if (isStewardOnly) {
+        return {
+          isStewardOnly: true,
+          isSelfApproval,
+          canApprove: false,
+          reason: `Tài khoản JWT hiện tại chỉ có quyền [${roles.join(", ")}]. Data Steward không được phép phê duyệt trên giao diện (yêu cầu APPROVER).`,
+        };
+      }
+      if (isSelfApproval) {
+        return {
+          isStewardOnly: false,
+          isSelfApproval: true,
+          canApprove: false,
+          reason: `Vi phạm Maker-Checker (Dual Control): người phê duyệt trùng với người đề xuất (${item?.proposer_username || "Maker"}).`,
+        };
+      }
+      return { isStewardOnly: false, isSelfApproval: false, canApprove: true, reason: "" };
+    }
+
     function renderApproverQueueList() {
       const wrap = document.getElementById("approver-queue-list");
       if (!wrap) return;
@@ -5921,16 +6067,22 @@
 
       const list = APPROVER_QUEUE.filter((item) => {
         if (poolF !== "ALL" && String(item.entity_pool || "").toUpperCase() !== poolF) return false;
-        if (decF !== "ALL" && String(item.decision_type || "").toUpperCase() !== decF) return false;
-        if (warnOnly && !item.is_evidence_stale && !item.has_unresolved_conflict) return false;
+        const itemType = String(item.proposal_category || item.decision_type || "").toUpperCase();
+        if (decF !== "ALL" && itemType !== decF && String(item.decision_type || "").toUpperCase() !== decF) return false;
+        if (warnOnly && !item.is_evidence_stale && !item.is_membership_stale && !item.has_unresolved_conflict) return false;
         if (!kw) return true;
+        const affectedText = (item.affected_canonical_entities || []).map((e) => `${e.canonical_code || ""} ${e.canonical_entity_id || ""}`).join(" ");
         return norm([
           item.task_code,
           item.task_id,
           item.candidate_pair_id,
           item.proposer_username,
           item.decision_type,
+          item.proposal_category,
+          item.proposal_status,
           item.decision_rationale,
+          item.evidence_summary,
+          affectedText,
         ].join(" ")).includes(kw);
       });
 
@@ -5940,10 +6092,19 @@
       }
 
       const decLabels = {
+        SPLIT: "SPLIT Proposal (Tách cụm Canonical)",
+        UNLINK: "UNLINK Proposal (Gỡ liên kết nguồn)",
+        CORRECTION: "CORRECTION Proposal (Hiệu chỉnh Membership)",
         DUPLICATE: "DUPLICATE (Cùng thực thể)",
         RELATED: "RELATED (Liên quan nhưng khác biệt)",
         DISTINCT: "DISTINCT (Hai thực thể độc lập)",
         INSUFFICIENT_EVIDENCE: "INSUFFICIENT_EVIDENCE (Chưa đủ bằng chứng)",
+      };
+
+      const typeBadgeCls = {
+        SPLIT: "bg-purple-100 dark:bg-purple-950/60 text-purple-800 dark:text-purple-200 border-purple-300 dark:border-purple-700",
+        UNLINK: "bg-orange-100 dark:bg-orange-950/60 text-orange-800 dark:text-orange-200 border-orange-300 dark:border-orange-700",
+        CORRECTION: "bg-cyan-100 dark:bg-cyan-950/60 text-cyan-800 dark:text-cyan-200 border-cyan-300 dark:border-cyan-700",
       };
 
       wrap.innerHTML = list.map((item) => {
@@ -5952,23 +6113,31 @@
         const poolCls = String(item.entity_pool || "").toUpperCase() === "CONTACT"
           ? "bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800"
           : "bg-brand-50 dark:bg-brand-900/40 text-brand-700 dark:text-brand-300 border-brand-200 dark:border-brand-800";
+        const cat = String(item.proposal_category || item.decision_type || "").toUpperCase();
+        const catCls = typeBadgeCls[cat] || "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700";
+        const authCtx = getApproverAuthContext(item);
+        const affectedEntities = Array.isArray(item.affected_canonical_entities) ? item.affected_canonical_entities : [];
+        const affectedMembers = Array.isArray(item.affected_memberships) ? item.affected_memberships : [];
+        const evSummary = item.evidence_summary || (pair ? `${pair.evidence.length} bằng chứng Backend (điểm ${Math.round((pair.score || 0) * 100)}%)` : "Xem chi tiết bằng chứng trong Drawer");
 
         return `
-          <div class="corp-card p-5 space-y-3.5">
+          <div class="corp-card p-5 space-y-3.5" data-proposal-id="${escHtml(item.task_id)}" data-proposal-type="${escHtml(cat)}">
             <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
               <div class="flex flex-wrap items-center gap-2">
                 <span class="font-mono font-bold text-xs text-brand-700 dark:text-brand-400">${escHtml(item.task_code || item.task_id)}</span>
+                <span class="px-2 py-0.5 rounded text-[10px] font-bold border ${catCls}">${escHtml(cat)}</span>
                 <span class="px-2 py-0.5 rounded text-[10px] font-semibold border ${poolCls}">${escHtml(item.entity_pool || "ACCOUNT")}</span>
                 <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                  Chờ phê duyệt • is_active = false
+                  ${escHtml(item.proposal_status || "PENDING_APPROVAL")} • is_active = false
                 </span>
                 ${item.is_evidence_stale ? `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-600 text-white"><i class="fa-solid fa-clock-rotate-left mr-1"></i>Stale Evidence</span>` : ""}
-                ${item.has_unresolved_conflict ? `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-600 text-white"><i class="fa-solid fa-triangle-exclamation mr-1"></i>Identifier Conflict</span>` : ""}
-                ${item.can_current_user_approve === false ? `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-700 text-white"><i class="fa-solid fa-user-shield mr-1"></i>Chặn tự duyệt (Maker=Checker)</span>` : ""}
+                ${item.is_membership_stale ? `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-700 text-white"><i class="fa-solid fa-link-slash mr-1"></i>Stale Membership</span>` : ""}
+                ${item.has_unresolved_conflict ? `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-600 text-white"><i class="fa-solid fa-triangle-exclamation mr-1"></i>Conflict Warning</span>` : ""}
+                ${!authCtx.canApprove ? `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-700 text-white"><i class="fa-solid fa-user-shield mr-1"></i>Chặn phê duyệt (RBAC/Maker-Checker)</span>` : ""}
               </div>
               <button onclick="openApproverModal('${escHtml(item.task_id)}')"
                 class="btn-primary px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5">
-                <i class="fa-solid fa-magnifying-glass-chart"></i> Xem Evidence & Phê duyệt
+                <i class="fa-solid fa-magnifying-glass-chart"></i> Xem Before/After & Phê duyệt
               </button>
             </div>
 
@@ -5978,8 +6147,8 @@
                 <div class="font-semibold text-slate-900 dark:text-white mt-1"><i class="fa-solid fa-user-pen text-brand-600 mr-1"></i>${escHtml(item.proposer_username || item.proposer_id)}</div>
               </div>
               <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
-                <div class="text-[10px] uppercase text-slate-400 font-semibold">Loại quyết định đề xuất</div>
-                <div class="font-semibold text-brand-700 dark:text-brand-300 mt-1">${escHtml(decLabels[item.decision_type] || item.decision_type)}</div>
+                <div class="text-[10px] uppercase text-slate-400 font-semibold">Loại đề xuất</div>
+                <div class="font-semibold text-brand-700 dark:text-brand-300 mt-1">${escHtml(decLabels[cat] || decLabels[item.decision_type] || item.decision_type)}</div>
                 ${item.relationship_type ? `<div class="font-mono text-[10px] text-slate-500 mt-0.5">Quan hệ: ${escHtml(item.relationship_type)}</div>` : ""}
               </div>
               <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
@@ -5987,22 +6156,31 @@
                 <div class="font-mono text-[11px] text-slate-800 dark:text-slate-200 mt-1">${escHtml(submitted)}</div>
               </div>
               <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
-                <div class="text-[10px] uppercase text-slate-400 font-semibold">Cặp bản ghi liên kết</div>
-                <div class="font-mono text-[11px] text-slate-800 dark:text-slate-200 mt-1 truncate" title="${escHtml(item.candidate_pair_id || "—")}">
-                  ${pair ? `${escHtml(pair.displayCode || "")} • ${escHtml(pair.recA.sourceKey)} ↔ ${escHtml(pair.recB.sourceKey)}` : escHtml(item.candidate_pair_id || "—")}
+                <div class="text-[10px] uppercase text-slate-400 font-semibold">Canonical / Membership bị ảnh hưởng</div>
+                <div class="font-mono text-[11px] text-slate-800 dark:text-slate-200 mt-1 truncate">
+                  ${affectedEntities.length
+                    ? affectedEntities.map((e) => escHtml(e.canonical_code || e.canonical_entity_id)).join(", ") + ` (${affectedMembers.length} memberships)`
+                    : (pair ? `${escHtml(pair.displayCode || "")} • ${escHtml(pair.recA.sourceKey)} ↔ ${escHtml(pair.recB.sourceKey)}` : escHtml(item.candidate_pair_id || "—"))}
                 </div>
               </div>
             </div>
 
-            <div class="p-3 rounded-xl bg-brand-50/50 dark:bg-brand-950/30 border border-brand-200/60 dark:border-brand-800/60 text-xs">
-              <span class="font-semibold text-slate-700 dark:text-slate-200">Lý do Steward:</span>
-              <span class="text-slate-600 dark:text-slate-300 ml-1">${escHtml(item.decision_rationale || "—")}</span>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+              <div class="p-3 rounded-xl bg-brand-50/50 dark:bg-brand-950/30 border border-brand-200/60 dark:border-brand-800/60">
+                <span class="font-semibold text-slate-700 dark:text-slate-200">Lý do đề xuất (Decision Reason):</span>
+                <span class="text-slate-600 dark:text-slate-300 ml-1">${escHtml(item.decision_rationale || "—")}</span>
+              </div>
+              <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/70">
+                <span class="font-semibold text-slate-700 dark:text-slate-200">Tóm tắt bằng chứng (Evidence Summary):</span>
+                <span class="text-slate-600 dark:text-slate-300 ml-1">${escHtml(evSummary)}</span>
+              </div>
             </div>
 
-            ${pair ? `<div class="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center justify-between gap-2">
-              <span><strong>A:</strong> ${escHtml(pair.recA.name)} (MST: ${escHtml(pair.recA.taxId)}) ↔ <strong>B:</strong> ${escHtml(pair.recB.name)} (MST: ${escHtml(pair.recB.taxId)})</span>
-              <span class="font-mono">${pair.evidence.length} bằng chứng Backend</span>
-            </div>` : ""}
+            ${affectedMembers.length ? `
+              <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span class="text-slate-500 font-semibold">Memberships bị ảnh hưởng:</span>
+                ${affectedMembers.map((m) => `<span class="font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">${escHtml(m.source_system || "SRC")}:${escHtml(m.source_key || m.membership_id)} (v${escHtml(String(m.record_version ?? "?"))} • ${escHtml(m.action || m.membership_status || "CHANGE")})</span>`).join("")}
+              </div>` : ""}
           </div>`;
       }).join("");
     }
@@ -6051,6 +6229,91 @@
       </div>`;
     }
 
+    function renderW08BeforeAfterHtml(item) {
+      const hasExplicitDiff = Boolean(item.before_state || item.after_preview || (item.affected_canonical_entities && item.affected_canonical_entities.length));
+      if (!hasExplicitDiff) return "";
+
+      const before = item.before_state || {};
+      const after = item.after_preview || {};
+      const beforeMembers = Array.isArray(before.memberships) ? before.memberships : (Array.isArray(item.affected_memberships) ? item.affected_memberships : []);
+      const warnings = Array.isArray(item.conflict_warnings) ? item.conflict_warnings : [];
+
+      return `
+        <div id="w08-before-after-panel" class="rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/40 dark:bg-indigo-950/25 p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <i class="fa-solid fa-code-compare text-indigo-600"></i>
+              Trực quan hóa Before / After (${escHtml(item.proposal_category || item.decision_type)})
+            </div>
+            <span class="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+              PREVIEW — Chưa kích hoạt (is_active = false)
+            </span>
+          </div>
+
+          <div class="text-[11px] text-slate-600 dark:text-slate-300 bg-white/80 dark:bg-slate-900/70 rounded-lg px-3 py-2 border border-indigo-100 dark:border-indigo-900">
+            <i class="fa-solid fa-scale-balanced text-indigo-600 mr-1"></i>
+            <strong>Nguyên tắc W08:</strong> Đây là <strong>bản xem trước (Preview)</strong>, khác hoàn toàn kết quả đã kích hoạt (Activation). Việc giữ lại hay cấp mới Canonical ID do <strong>Backend xác định theo Business Rules</strong>; Frontend không tự thay đổi active membership.
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div class="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="text-[10px] uppercase font-bold text-slate-500">BEFORE — Trạng thái hiện tại</span>
+                <span class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800">${escHtml(before.status || "ACTIVE")}</span>
+              </div>
+              <div class="font-mono text-xs font-bold text-slate-900 dark:text-white">${escHtml(before.canonical_code || (item.affected_canonical_entities?.[0]?.canonical_code) || "—")}</div>
+              <div class="space-y-1">
+                <div class="text-[10px] text-slate-500 font-semibold">Source Memberships bị ảnh hưởng (${beforeMembers.length}):</div>
+                ${beforeMembers.length ? beforeMembers.map((m) => `
+                  <div class="font-mono text-[11px] px-2 py-1 rounded bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700 flex items-center justify-between gap-2">
+                    <span>${escHtml(m.source_system || "SRC")}:${escHtml(m.source_key || m.membership_id)} (v${escHtml(String(m.record_version ?? "?"))})</span>
+                    <span class="text-[10px] text-slate-500">${escHtml(m.status || m.membership_status || "USABLE")}</span>
+                  </div>`).join("") : `<div class="text-[11px] text-slate-400">Chưa có danh sách membership từ Backend.</div>`}
+              </div>
+            </div>
+
+            <div class="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/30 dark:bg-emerald-950/20 p-3 space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="text-[10px] uppercase font-bold text-emerald-700 dark:text-emerald-300">AFTER — Thay đổi dự kiến (Preview)</span>
+                <span class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-200">PREVIEW</span>
+              </div>
+              <p class="text-[11px] text-slate-700 dark:text-slate-200">${escHtml(after.summary || "Thay đổi chỉ có hiệu lực sau khi Approver phê duyệt và Backend kích hoạt.")}</p>
+              ${after.retained_canonical ? `
+                <div class="p-2 rounded-lg bg-white dark:bg-slate-900 border border-emerald-200/70 dark:border-emerald-800/70 text-[11px]">
+                  <div class="font-mono font-bold text-slate-800 dark:text-slate-100">${escHtml(after.retained_canonical.canonical_code || "Thực thể gốc")}</div>
+                  <div class="font-mono text-[10px] text-slate-500 mt-0.5">${(after.retained_canonical.members || []).length ? after.retained_canonical.members.map(escHtml).join(", ") : "(Không còn thành viên active — đóng/retire theo Backend)"}</div>
+                </div>` : ""}
+              ${after.target_canonical ? `
+                <div class="p-2 rounded-lg bg-white dark:bg-slate-900 border border-indigo-200/70 dark:border-indigo-800/70 text-[11px]">
+                  <div class="font-mono font-bold text-indigo-700 dark:text-indigo-300">${escHtml(after.target_canonical.canonical_code || "Thực thể đích (Backend cấp)")}</div>
+                  <div class="font-mono text-[10px] text-slate-500 mt-0.5">${(after.target_canonical.members || []).map(escHtml).join(", ") || "—"}</div>
+                </div>` : ""}
+              ${after.persist_must_not_merge ? `<div class="font-mono text-[10px] text-purple-700 dark:text-purple-300"><i class="fa-solid fa-ban mr-1"></i>Dự kiến lưu PairDecisionConstraint: MUST_NOT_MERGE</div>` : ""}
+            </div>
+          </div>
+
+          ${warnings.length ? `
+            <div class="rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 p-3 space-y-1 text-rose-800 dark:text-rose-200">
+              <div class="font-bold text-[11px]"><i class="fa-solid fa-triangle-exclamation mr-1"></i>Conflict Warnings (${warnings.length}):</div>
+              <ul class="list-disc pl-4 space-y-0.5 text-[11px]">
+                ${warnings.map((w) => `<li>${escHtml(w)}</li>`).join("")}
+              </ul>
+            </div>` : ""}
+        </div>`;
+    }
+
+    async function reloadActiveApproverProposal() {
+      const tid = activeApproverTaskId;
+      await loadApproverQueue(true);
+      if (tid && APPROVER_QUEUE.some((x) => x.task_id === tid)) {
+        await openApproverModal(tid);
+        showToast("Đã tải lại dữ liệu đề xuất mới nhất từ hệ thống.");
+      } else {
+        closeApproverModal();
+        showToast("Đề xuất không còn trong hàng đợi chờ duyệt sau khi tải lại.", "warn");
+      }
+    }
+
     async function openApproverModal(taskId) {
       const item = APPROVER_QUEUE.find((x) => x.task_id === taskId);
       if (!item) return;
@@ -6059,7 +6322,7 @@
       activeApproverProposalId = item.proposal_id ? String(item.proposal_id) : null;
       const pair = CANDIDATE_PAIRS.find((p) => p.pairId === item.candidate_pair_id);
       document.getElementById("approver-modal-title").textContent =
-        `Phê duyệt ${item.task_code || item.task_id} (${item.decision_type})`;
+        `Phê duyệt ${item.task_code || item.task_id} (${item.proposal_category || item.decision_type})`;
 
       const requestToken = {};
       activeApproverEvidenceRequest = requestToken;
@@ -6068,7 +6331,7 @@
       pendingModal.classList.add("flex");
       document.getElementById("btn-submit-adjudication").disabled = true;
       document.getElementById("approver-modal-body").innerHTML =
-        '<div class="p-4 text-xs text-slate-500" role="status">Đang tải evidence của SourceRecordVersion lúc Matching...</div>';
+        '<div class="p-4 text-xs text-slate-500" role="status">Đang tải dữ liệu đối chiếu & bằng chứng từ Backend...</div>';
 
       let matchingEvidenceSnapshot = null;
       let evidenceLoadError = "";
@@ -6098,6 +6361,13 @@
         ["Địa chỉ", "address"],
       ];
 
+      const beforeAfterHtml = renderW08BeforeAfterHtml(item);
+      const isW08Correction = ["SPLIT", "UNLINK", "CORRECTION"].includes(String(item.proposal_category || item.decision_type || "").toUpperCase());
+      const isStaleEvidence = Boolean(item.is_evidence_stale);
+      const isStaleMembership = Boolean(item.is_membership_stale);
+      const isAnyStale = isStaleEvidence || isStaleMembership;
+      const authCtx = getApproverAuthContext(item);
+
       const compareHtml = pair
         ? `${isLiveApiMode
             ? renderMatchingRawSnapshot(pair, matchingEvidenceSnapshot, evidenceLoadError)
@@ -6116,71 +6386,111 @@
               ${pair.evidence.map((ev) => renderEvidenceCard(ev, "")).join("")}
             </div>
           </div>`
-        : `<div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 font-mono text-[11px] overflow-x-auto">
+        : (!beforeAfterHtml ? `<div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 font-mono text-[11px] overflow-x-auto">
             <div class="font-sans font-semibold mb-1.5 text-slate-700 dark:text-slate-200">Evidence Snapshot từ Proposal:</div>
             <pre>${escHtml(JSON.stringify(item.evidence_snapshot || {}, null, 2))}</pre>
-          </div>`;
+          </div>` : "");
+
+      const defaultApproveChecked = !isAnyStale && authCtx.canApprove;
+      const defaultRejectChecked = isAnyStale || !defaultApproveChecked;
 
       document.getElementById("approver-modal-body").innerHTML = `
         <div id="approver-modal-feedback" class="hidden p-3.5 rounded-xl border text-xs"></div>
 
-        ${item.is_evidence_stale ? `
-          <div class="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
-            <i class="fa-solid fa-clock-rotate-left text-amber-600 mt-0.5"></i>
-            <div><strong>Cảnh báo Stale Evidence:</strong> Bằng chứng hoặc phiên bản bản ghi nguồn đã thay đổi kể từ lúc Steward gửi đề xuất. Cần xác minh lại trước khi phê duyệt.</div>
+        ${isAnyStale ? `
+          <div id="w08-stale-warning-box" class="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/50 border-2 border-amber-400 dark:border-amber-700 text-amber-950 dark:text-amber-100 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="font-bold flex items-center gap-1.5">
+                <i class="fa-solid fa-clock-rotate-left text-amber-600"></i>
+                Cảnh báo Stale Decision — Hành động phê duyệt bị vô hiệu hóa
+              </div>
+              <button id="btn-reload-stale-proposal" type="button" onclick="reloadActiveApproverProposal()"
+                class="btn-outline px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white dark:bg-slate-900">
+                <i class="fa-solid fa-arrows-rotate mr-1"></i>Tải lại dữ liệu mới nhất
+              </button>
+            </div>
+            <ul class="list-disc pl-5 text-[11px] space-y-0.5">
+              ${isStaleEvidence ? `<li><strong>Evidence đã thay đổi:</strong> Bằng chứng hoặc phiên bản bản ghi nguồn đã cập nhật kể từ thời điểm Steward tạo đề xuất.</li>` : ""}
+              ${isStaleMembership ? `<li><strong>Membership / Mapping đã thay đổi:</strong> Liên kết Canonical hiện tại không còn khớp <code class="font-mono">expected_active_membership_id</code> của đề xuất.</li>` : ""}
+            </ul>
+            <div class="text-[11px] font-semibold text-amber-900 dark:text-amber-200">
+              Theo contract W08, hành động APPROVE đã bị vô hiệu hóa. Cần tạo proposal mới hoặc review lại theo contract trước khi phê duyệt.
+            </div>
           </div>` : ""}
 
         ${item.has_unresolved_conflict ? `
           <div class="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 flex items-start gap-2.5">
             <i class="fa-solid fa-triangle-exclamation text-rose-600 mt-0.5"></i>
-            <div><strong>Cảnh báo Identifier Conflicts:</strong> Cặp bản ghi có tín hiệu xung đột định danh. Không kích hoạt trùng lặp nếu xung đột chưa được giải thích rõ.</div>
+            <div><strong>Cảnh báo Identifier Conflicts:</strong> Có xung đột định danh cần xác minh kỹ trước khi ra quyết định.</div>
           </div>` : ""}
 
-        ${item.can_current_user_approve === false ? `
-          <div class="p-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-start gap-2.5">
-            <i class="fa-solid fa-user-shield text-brand-600 mt-0.5"></i>
-            <div><strong>Cảnh báo Maker–Checker (Dual Control):</strong> Tài khoản JWT hiện tại trùng với người đề xuất (<code class="font-mono">${escHtml(item.proposer_username)}</code>). Backend sẽ từ chối (<code class="font-mono">403</code>) nếu tự phê duyệt.</div>
+        ${!authCtx.canApprove ? `
+          <div id="w08-rbac-lock-box" class="p-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 border-2 border-slate-400 dark:border-slate-600 text-slate-800 dark:text-slate-100 flex items-start gap-2.5">
+            <i class="fa-solid fa-user-shield text-rose-600 mt-0.5"></i>
+            <div><strong>Chặn tự phê duyệt (Steward / Maker–Checker):</strong> ${escHtml(authCtx.reason)} Các hành động phê duyệt đã bị khóa trên giao diện.</div>
           </div>` : ""}
 
         <div class="p-3.5 rounded-xl bg-brand-50/70 dark:bg-brand-950/40 border border-brand-200 dark:border-brand-800 space-y-1">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="font-semibold text-slate-900 dark:text-white">Đề xuất của Steward <code class="font-mono text-brand-700 dark:text-brand-300">${escHtml(item.proposer_username)}</code>: <strong>${escHtml(item.decision_type)}</strong></span>
-            <span class="font-mono text-[10px] text-amber-700 dark:text-amber-300">is_active = false (chưa có hiệu lực)</span>
+            <span class="font-semibold text-slate-900 dark:text-white">Đề xuất của Steward <code class="font-mono text-brand-700 dark:text-brand-300">${escHtml(item.proposer_username)}</code>: <strong>${escHtml(item.proposal_category || item.decision_type)}</strong></span>
+            <span class="font-mono text-[10px] text-amber-700 dark:text-amber-300">${escHtml(item.proposal_status || "PENDING_APPROVAL")} • is_active = false</span>
           </div>
-          <p class="text-slate-600 dark:text-slate-300"><strong>Lý do:</strong> ${escHtml(item.decision_rationale)}</p>
+          <p class="text-slate-600 dark:text-slate-300"><strong>Lý do đề xuất:</strong> ${escHtml(item.decision_rationale || "—")}</p>
+          ${item.evidence_summary ? `<p class="text-slate-600 dark:text-slate-300"><strong>Tóm tắt bằng chứng:</strong> ${escHtml(item.evidence_summary)}</p>` : ""}
         </div>
 
+        ${beforeAfterHtml}
         ${compareHtml}
 
         <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-3">
-          <div class="font-semibold text-slate-900 dark:text-white">3. Quyết định của Approver (Adjudication):</div>
+          <div class="font-semibold text-slate-900 dark:text-white">Quyết định của Approver (Adjudication):</div>
           <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
-            <label class="p-2.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 flex items-center gap-2 cursor-pointer">
-              <input type="radio" name="adj_action" value="APPROVE" checked onchange="onAdjActionChange()" class="text-emerald-600" />
+            <label class="p-2.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 flex items-center gap-2 ${isAnyStale || !authCtx.canApprove ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}">
+              <input id="adj-radio-approve" type="radio" name="adj_action" value="APPROVE" ${defaultApproveChecked ? "checked" : ""} ${isAnyStale || !authCtx.canApprove ? "disabled" : ""} onchange="onAdjActionChange()" class="text-emerald-600" />
               <span class="font-semibold text-emerald-700 dark:text-emerald-300">APPROVE</span>
             </label>
-            <label class="p-2.5 rounded-lg border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 flex items-center gap-2 cursor-pointer">
-              <input type="radio" name="adj_action" value="REJECT" onchange="onAdjActionChange()" class="text-rose-600" />
+            <label class="p-2.5 rounded-lg border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 flex items-center gap-2 ${!authCtx.canApprove ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}">
+              <input id="adj-radio-reject" type="radio" name="adj_action" value="REJECT" ${defaultRejectChecked && authCtx.canApprove ? "checked" : ""} ${!authCtx.canApprove ? "disabled" : ""} onchange="onAdjActionChange()" class="text-rose-600" />
               <span class="font-semibold text-rose-700 dark:text-rose-300">REJECT</span>
             </label>
-            <label class="p-2.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 flex items-center gap-2 cursor-pointer">
-              <input type="radio" name="adj_action" value="REQUEST_MORE_EVIDENCE" onchange="onAdjActionChange()" class="text-indigo-600" />
+            <label class="p-2.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 flex items-center gap-2 ${!authCtx.canApprove ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}">
+              <input type="radio" name="adj_action" value="REQUEST_MORE_EVIDENCE" ${!authCtx.canApprove ? "disabled" : ""} onchange="onAdjActionChange()" class="text-indigo-600" />
               <span class="font-semibold text-indigo-700 dark:text-indigo-300">Yêu cầu thêm BC</span>
             </label>
-            <label class="p-2.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-900 flex items-center gap-2 cursor-pointer">
-              <input type="radio" name="adj_action" value="DEFER" onchange="onAdjActionChange()" class="text-amber-600" />
+            <label class="p-2.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-900 flex items-center gap-2 ${!authCtx.canApprove ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}">
+              <input type="radio" name="adj_action" value="DEFER" ${!authCtx.canApprove ? "disabled" : ""} onchange="onAdjActionChange()" class="text-amber-600" />
               <span class="font-semibold text-amber-700 dark:text-amber-300">DEFER</span>
             </label>
           </div>
           <div id="adj-reject-wrap" class="hidden">
             <label class="block font-medium text-rose-700 dark:text-rose-300 mb-1">Lý do từ chối (rejection_reason — bắt buộc khi REJECT) *</label>
-            <input id="adj-reject-reason" type="text" placeholder="Ghi rõ lý do bác bỏ đề xuất của Steward..."
+            <input id="adj-reject-reason" type="text" placeholder="Ghi rõ lý do bác bỏ đề xuất..."
               class="w-full px-3 py-2 rounded-lg border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900" />
           </div>
           <div>
-            <label class="block font-medium text-slate-700 dark:text-slate-200 mb-1">Ghi chú phê duyệt (adjudication_notes)</label>
-            <textarea id="adj-notes" rows="2" placeholder="Ghi chú kiểm tra bằng chứng của Approver..."
+            <label class="block font-medium text-slate-700 dark:text-slate-200 mb-1">
+              Lý do quyết định / Ghi chú Approver (decision_reason / adjudication_notes) ${isW08Correction ? '<span class="text-rose-600 font-bold">* (Bắt buộc theo Contract W08)</span>' : ""}
+            </label>
+            <textarea id="adj-notes" rows="2" placeholder="Nhập lý do quyết định phê duyệt/hiệu chỉnh theo contract..."
               class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"></textarea>
+          </div>
+
+          <div id="adj-confirm-box" class="hidden p-3.5 rounded-xl border-2 border-brand-500 bg-brand-50/80 dark:bg-brand-950/50 space-y-2.5">
+            <div class="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <i class="fa-solid fa-circle-check text-brand-600"></i>
+              Xác nhận trước khi gửi quyết định lên Backend
+            </div>
+            <div id="adj-confirm-summary" class="text-[11px] text-slate-700 dark:text-slate-200 space-y-1"></div>
+            <div class="flex flex-wrap items-center gap-2 pt-1">
+              <button id="btn-confirm-adjudication-send" type="button" onclick="confirmAndSendAdjudication()"
+                class="btn-primary px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5">
+                <i class="fa-solid fa-paper-plane"></i> Xác nhận gửi Backend
+              </button>
+              <button type="button" onclick="document.getElementById('adj-confirm-box')?.classList.add('hidden')"
+                class="btn-outline px-3 py-1.5 rounded-lg text-xs font-medium">
+                Quay lại chỉnh sửa
+              </button>
+            </div>
           </div>
         </div>
       `;
@@ -6188,13 +6498,14 @@
       const modal = document.getElementById("approver-modal");
       modal.classList.remove("hidden");
       modal.classList.add("flex");
-      document.getElementById("btn-submit-adjudication").disabled = false;
+      document.getElementById("btn-submit-adjudication").disabled = !authCtx.canApprove;
       onAdjActionChange();
     }
 
     function onAdjActionChange() {
       const act = document.querySelector('input[name="adj_action"]:checked')?.value;
       document.getElementById("adj-reject-wrap")?.classList.toggle("hidden", act !== "REJECT");
+      document.getElementById("adj-confirm-box")?.classList.add("hidden");
     }
 
     function closeApproverModal() {
@@ -6207,85 +6518,120 @@
       modal.classList.remove("flex");
     }
 
-    async function submitAdjudication() {
+    function validateAdjudicationForm() {
       const item = activeApproverItem;
-      if (!item) return;
-
-      const action = document.querySelector('input[name="adj_action"]:checked')?.value;
-      const notes = (document.getElementById("adj-notes")?.value || "").trim();
-      const rejectReason = (document.getElementById("adj-reject-reason")?.value || "").trim();
       const fb = document.getElementById("approver-modal-feedback");
+      if (!item || !fb) return null;
 
-      if (action === "REJECT" && !rejectReason) {
-        fb.className = "p-3.5 rounded-xl border border-rose-300 bg-rose-50 text-rose-800 text-xs";
-        fb.textContent = "Vui lòng nhập lý do từ chối (rejection_reason) khi chọn REJECT.";
+      const showErr = (msg, warn = false) => {
+        fb.className = warn
+          ? "p-3.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 text-xs"
+          : "p-3.5 rounded-xl border border-rose-300 bg-rose-50 text-rose-800 text-xs";
+        fb.textContent = msg;
         fb.classList.remove("hidden");
         fb.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        return;
+        return null;
+      };
+
+      const authCtx = getApproverAuthContext(item);
+      if (!authCtx.canApprove) {
+        return showErr(`Không được phép phê duyệt: ${authCtx.reason}`);
       }
 
+      const action = document.querySelector('input[name="adj_action"]:checked')?.value;
+      if (!action) return showErr("Vui lòng chọn hành động quyết định hợp lệ.");
+
+      const isAnyStale = Boolean(item.is_evidence_stale || item.is_membership_stale);
+      if (isAnyStale && action === "APPROVE") {
+        return showErr("Đề xuất đang bị Stale (evidence hoặc membership đã thay đổi). Không thể APPROVE — hãy tải lại dữ liệu mới nhất hoặc yêu cầu tạo proposal mới.");
+      }
+
+      const notes = (document.getElementById("adj-notes")?.value || "").trim();
+      const rejectReason = (document.getElementById("adj-reject-reason")?.value || "").trim();
+      const isW08Correction = ["SPLIT", "UNLINK", "CORRECTION"].includes(String(item.proposal_category || item.decision_type || "").toUpperCase());
+
+      if (action === "REJECT" && !rejectReason) {
+        return showErr("Vui lòng nhập lý do từ chối (rejection_reason) khi chọn REJECT.");
+      }
       if (action === "DEFER" && !notes) {
-        fb.className = "p-3.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 text-xs";
-        fb.textContent = "Vui lòng nhập lý do trong adjudication_notes khi chọn DEFER.";
-        fb.classList.remove("hidden");
-        fb.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        return;
+        return showErr("Vui lòng nhập lý do trong decision_reason / adjudication_notes khi chọn DEFER.", true);
+      }
+      if (isW08Correction && !notes && !rejectReason) {
+        return showErr("Contract W08 bắt buộc nhập decision_reason trước khi gửi quyết định phê duyệt/từ chối.");
       }
 
       if (!activeApproverProposalId || String(item.proposal_id || "") !== activeApproverProposalId) {
-        fb.className = "p-3.5 rounded-xl border border-rose-300 bg-rose-50 text-rose-800 text-xs";
-        fb.textContent = "Không thể gửi quyết định vì proposal đang mở không còn hợp lệ. Hãy mở lại proposal từ hàng đợi.";
-        fb.classList.remove("hidden");
-        fb.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        return;
+        return showErr("Không thể gửi quyết định vì proposal đang mở không còn hợp lệ. Hãy mở lại proposal từ hàng đợi.");
       }
 
-      if (!isLiveApiMode) {
-        let store = {};
-        try {
-          store = JSON.parse(localStorage.getItem(STEWARD_STORE_KEY) || "{}");
-        } catch { /* invalid local mock state cannot be adjudicated */ }
-        const proposal = store[item._mock_store_key];
-        if (!proposal || proposal.status !== "proposed" ||
-            mockApproverProposalId(item.candidate_pair_id, proposal) !== activeApproverProposalId) {
-          fb.className = "p-3.5 rounded-xl border border-rose-300 bg-rose-50 text-rose-800 text-xs";
-          fb.textContent = "Đề xuất Mock đã thay đổi hoặc không còn chờ duyệt. Hãy tải lại hàng đợi.";
-          fb.classList.remove("hidden");
-          return;
-        }
+      fb.classList.add("hidden");
+      return { item, action, notes, rejectReason, decisionReason: action === "REJECT" ? (rejectReason || notes) : notes };
+    }
 
+    async function submitAdjudication() {
+      const validated = validateAdjudicationForm();
+      if (!validated) return;
+      const { item, action, decisionReason } = validated;
+
+      const confirmBox = document.getElementById("adj-confirm-box");
+      const summary = document.getElementById("adj-confirm-summary");
+      if (confirmBox && summary) {
+        const affected = (item.affected_canonical_entities || []).map((e) => e.canonical_code || e.canonical_entity_id).join(", ");
+        summary.innerHTML = `
+          <div>• <strong>Mã đề xuất:</strong> <code class="font-mono">${escHtml(item.task_code || item.task_id)}</code> (${escHtml(item.proposal_category || item.decision_type)})</div>
+          <div>• <strong>Quyết định sẽ gửi:</strong> <strong class="font-mono">${escHtml(action)}</strong></div>
+          ${affected ? `<div>• <strong>Canonical ảnh hưởng:</strong> <code class="font-mono">${escHtml(affected)}</code></div>` : ""}
+          <div>• <strong>Lý do quyết định:</strong> ${escHtml(decisionReason || "(Không có ghi chú)")}</div>
+          <div class="text-amber-800 dark:text-amber-300">• Kết quả cuối cùng và việc thay đổi active membership phụ thuộc hoàn toàn vào phản hồi từ Backend.</div>
+        `;
+        confirmBox.classList.remove("hidden");
+        confirmBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    }
+
+    async function confirmAndSendAdjudication() {
+      const validated = validateAdjudicationForm();
+      if (!validated) return;
+      const { item, action, notes, rejectReason, decisionReason } = validated;
+      const fb = document.getElementById("approver-modal-feedback");
+
+      if (!isLiveApiMode) {
         const mockStatuses = {
           APPROVE: "APPROVED",
           REJECT: "REJECTED",
           REQUEST_MORE_EVIDENCE: "ESCALATED",
           DEFER: "DEFERRED",
         };
-        proposal.status = mockStatuses[action];
-        proposal.approver_user = "approver_mock";
-        proposal.adjudication_action = action;
-        proposal.adjudication_notes = notes || null;
-        proposal.rejection_reason = action === "REJECT" ? rejectReason : null;
-        store[item._mock_store_key] = proposal;
-        localStorage.setItem(STEWARD_STORE_KEY, JSON.stringify(store));
-
-        const mockResult = {
+        if (item._mock_store_key) {
+          let store = {};
+          try { store = JSON.parse(localStorage.getItem(STEWARD_STORE_KEY) || "{}"); } catch {}
+          const proposal = store[item._mock_store_key];
+          if (proposal && proposal.status === "proposed") {
+            proposal.status = mockStatuses[action];
+            proposal.approver_user = "approver_mock";
+            proposal.adjudication_action = action;
+            proposal.adjudication_notes = notes || null;
+            proposal.rejection_reason = action === "REJECT" ? rejectReason : null;
+            store[item._mock_store_key] = proposal;
+            localStorage.setItem(STEWARD_STORE_KEY, JSON.stringify(store));
+          }
+        }
+        APPROVER_HISTORY.unshift({
           decision_id: null,
           task_id: item.task_id,
           task_code: item.task_code,
           action_taken: action,
-          status: proposal.status,
-          proposed_by: item.proposer_id,
+          status: `${mockStatuses[action]} [MOCK_PREVIEW]`,
+          proposed_by: item.proposer_username || item.proposer_id,
           approved_by: "approver_mock",
-          adjudication_notes: notes || null,
+          adjudication_notes: decisionReason || null,
           is_active: false,
           identity_link_activated: false,
-        };
-        APPROVER_HISTORY.unshift(mockResult);
+        });
         renderApproverHistory();
-        addAuditLog(`Mock Approver xử lý ${item.task_code}: ${action} → status=${proposal.status} (is_active=false)`, "approver_mock", "SYSTEM");
+        addAuditLog(`Mock Approver xử lý ${item.task_code}: ${action} (Mock Preview — không thay đổi active membership DB)`, "approver_mock", "SYSTEM");
         closeApproverModal();
-        loadApproverQueue(true);
-        showToast(`Đã ghi nhận quyết định Mock ${action} (${proposal.status}).`, "warn");
+        showToast(`Đã ghi nhận quyết định Mock ${action} cho ${item.task_code} (không tự thay đổi active membership).`, "warn");
         return;
       }
 
@@ -6296,18 +6642,22 @@
       const payload = {
         task_id: item.task_id,
         action,
-        adjudication_notes: notes || null,
+        adjudication_notes: notes || decisionReason || null,
         rejection_reason: action === "REJECT" ? rejectReason : null,
+        expected_proposal_id: activeApproverProposalId,
       };
-      payload.expected_proposal_id = activeApproverProposalId;
       const reviewedCandidateVersion = item.evidence_snapshot?.candidate_version;
       if (Number.isInteger(reviewedCandidateVersion)) {
         payload.expected_candidate_version = reviewedCandidateVersion;
       }
 
-      const btn = document.getElementById("btn-submit-adjudication");
-      btn.disabled = true;
-      btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Đang gửi Backend...';
+      const btn = document.getElementById("btn-confirm-adjudication-send");
+      const mainBtn = document.getElementById("btn-submit-adjudication");
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Đang gửi Backend...';
+      }
+      if (mainBtn) mainBtn.disabled = true;
 
       try {
         const res = await fetch(`/api/review/tasks/${encodeURIComponent(item.task_id)}/adjudicate`, {
@@ -6331,7 +6681,7 @@
         APPROVER_HISTORY.unshift(data);
         renderApproverHistory();
         addAuditLog(
-          `Approver xử lý ${data.task_code || item.task_id}: ${data.action_taken} → status=${data.status} (decision_id=${data.decision_id || "—"})`,
+          `Approver xử lý ${data.task_code || item.task_id}: ${data.action_taken} → status=${data.status} (decision_id=${data.decision_id || "—"}, is_active=${Boolean(data.is_active)})`,
           data.approved_by || "Approver",
           "STEWARD",
         );
@@ -6345,8 +6695,11 @@
         fb.scrollIntoView({ behavior: "smooth", block: "nearest" });
         showToast(`Lỗi kết nối Approval API: ${err?.message || err}`, "error");
       } finally {
-        btn.disabled = false;
-        btn.innerHTML = '<i class="fa-solid fa-gavel"></i> Xác nhận Quyết định Approver';
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Xác nhận gửi Backend';
+        }
+        if (mainBtn) mainBtn.disabled = false;
       }
     }
 
@@ -6495,14 +6848,14 @@
         const res = await fetch("/openapi.json", { cache: "no-store" });
         if (res.ok) {
           const spec = await res.json();
-          const paths = Object.keys(spec.paths || {});
-          canonicalCapabilities = {
-            checked: true,
-            hasList: paths.includes("/api/canonical/entities"),
-            hasDetail: paths.some((p) => p.startsWith("/api/canonical/entities/") && p.includes("{")),
-            hasLookup: paths.some((p) => p === "/api/canonical/lookup" || p.startsWith("/api/canonical/lookup/")),
-          };
-          return canonicalCapabilities;
+          const paths = Object.keys(spec?.paths || {});
+          canonicalCapabilities.hasList = paths.includes("/api/canonical/entities");
+          canonicalCapabilities.hasDetail = paths.some((p) =>
+            p === "/api/canonical/entities/{canonical_id}" || (p.startsWith("/api/canonical/entities/") && p.includes("{") && !p.includes("/provenance"))
+          );
+          canonicalCapabilities.hasLookup = paths.includes("/api/canonical/mappings") || paths.includes("/api/canonical/lookup");
+          canonicalCapabilities.hasHistory = paths.some((p) => p.includes("/canonical/entities/") && p.includes("/history"));
+          canonicalCapabilities.hasSourceLinks = paths.some((p) => p.includes("/canonical/source-records/") && p.includes("/links"));
         }
       } catch (_) {}
       canonicalCapabilities.checked = true;
@@ -6510,31 +6863,28 @@
     }
 
     function updateCanonicalCapabilityUI() {
-      const banner = document.getElementById("canonical-capability-banner");
-      const lookupTag = document.getElementById("canonical-lookup-status-tag");
       const epBadge = document.getElementById("canonical-endpoint-badge");
+      const banner = document.getElementById("canonical-blocker-banner");
+      const lookupTag = document.getElementById("canonical-lookup-status-tag");
       if (!isLiveApiMode) {
-        if (epBadge) epBadge.textContent = "Mock Adapter (w07-canonical-identity-1.0)";
-        if (lookupTag) lookupTag.textContent = "Chế độ Minh họa (Mock Lookup)";
+        if (epBadge) epBadge.textContent = "Mock Adapter (w08-canonical-history-demo)";
+        if (lookupTag) lookupTag.textContent = "Chế độ Mock (không thay thế nghiệm thu Live)";
         if (banner) {
           banner.classList.remove("hidden");
-          banner.innerHTML = `<i class="fa-solid fa-flask mr-1.5"></i><strong>Chế độ Mock Adapter:</strong> Đang hiển thị dữ liệu minh họa theo Contract W07 (chỉ bật khi chọn thủ công Mock Adapter, không tự fallback từ Live API).`;
+          banner.innerHTML = `<i class="fa-solid fa-flask mr-1.5"></i><strong>Chế độ Mock Adapter:</strong> Hiển thị dữ liệu minh họa Canonical Identity &amp; 9 cột Canonical Membership History (chỉ bật thủ công, không phải nghiệm thu tích hợp Live).`;
         }
         return;
       }
-      if (epBadge) epBadge.textContent = "LIVE: GET /api/canonical/entities";
-      const missing = [];
-      if (!canonicalCapabilities.hasDetail) missing.push("GET /api/canonical/entities/{id} (Source Mapping & Provenance)");
-      if (!canonicalCapabilities.hasLookup) missing.push("GET /api/canonical/lookup (Canonical Lookup)");
+      if (epBadge) epBadge.textContent = "LIVE: GET /api/canonical/entities (+ /{id})";
       if (lookupTag) {
         lookupTag.textContent = canonicalCapabilities.hasLookup
-          ? "Live API Lookup: Sẵn sàng"
-          : "Blocker: Backend chưa mở /api/canonical/lookup";
+          ? "Live API PR #27: /api/canonical/mappings sẵn sàng"
+          : "Blocker: chưa mở endpoint lookup";
       }
       if (banner) {
-        if (missing.length) {
+        if (!canonicalCapabilities.hasHistory) {
           banner.classList.remove("hidden");
-          banner.innerHTML = `<i class="fa-solid fa-circle-info mr-1.5"></i><strong>Ghi nhận Contract Backend (W07):</strong> Live API hiện có <code class="font-mono">GET /api/canonical/entities</code>. Các endpoint chi tiết chưa có trên <code class="font-mono">main</code>: <code class="font-mono">${escHtml(missing.join(" • "))}</code>. Giao diện đã dựng sẵn theo Contract và <strong>không tự sinh Canonical ID hay giả lập Provenance</strong>.`;
+          banner.innerHTML = `<i class="fa-solid fa-circle-info mr-1.5"></i><strong>Trạng thái Contract W08 (Partial):</strong> Đã kết nối Live PR #27 (<code class="font-mono">GET /api/canonical/entities</code>, <code class="font-mono">/entities/{canonical_id}</code>, <code class="font-mono">metadata_only=true</code>). Endpoint lịch sử W08 chuyên biệt (<code class="font-mono">/history</code> kèm <code class="font-mono">decision_reason</code>) đang chờ merge nhánh DB 0016; dữ liệu nhạy cảm được ẩn theo chính sách.`;
         } else {
           banner.classList.add("hidden");
         }
@@ -6585,10 +6935,10 @@
 
       try {
         const headers = { Accept: "application/json" };
-        const token = typeof getApprovalBearerToken === "function" ? getApprovalBearerToken() : "";
+        const token = typeof getApproverToken === "function" ? getApproverToken() : "";
         if (token) headers["Authorization"] = `Bearer ${token}`;
 
-        const res = await fetch("/api/canonical/entities?status=&limit=200", { headers, cache: "no-store" });
+        const res = await fetch("/api/canonical/entities?limit=200", { headers, cache: "no-store" });
         if (res.status === 401 || res.status === 403) {
           canonicalState = "UNAUTHORIZED";
           canonicalErrorMsg = `HTTP ${res.status}: Không đủ quyền truy cập Canonical API.`;
@@ -6752,6 +7102,100 @@
         </div>`;
     }
 
+    function buildCanonicalMembershipHistoryRows(detail) {
+      const decisionsMap = new Map();
+      const rawDecisions = Array.isArray(detail.review_decisions) ? detail.review_decisions : [];
+      rawDecisions.forEach((d) => {
+        if (d?.decision_id) decisionsMap.set(String(d.decision_id), d);
+      });
+
+      const list = Array.isArray(detail.memberships) && detail.memberships.length
+        ? detail.memberships
+        : (Array.isArray(detail.source_records) ? detail.source_records : []);
+
+      return list.map((m, idx) => {
+        const decId = m.review_decision_id || m.approval_reference || null;
+        const dec = decId ? decisionsMap.get(String(decId)) : null;
+        const sysCode = m.source_system_code || m.source_system || "";
+        const srcKey = m.source_key || m.source_record_id || "—";
+        const displaySourceKey = sysCode ? `${sysCode}:${srcKey}` : srcKey;
+        const verNum = m.pinned_version?.version_number ?? m.record_version ?? null;
+        const status = String(m.status || m.membership_status || "USABLE").toUpperCase();
+        const validFrom = m.valid_from || m.created_at || detail.created_at || "—";
+        const validTo = m.valid_to || (status === "SUPERSEDED" || status === "RETRACTED" ? (m.updated_at || "Đã đóng") : "Đang hiệu lực (NULL)");
+        const decisionTime = m.decision_time || dec?.approved_at || dec?.proposed_at || m.created_at || "—";
+        const decisionReason = m.decision_reason || dec?.decision_reason || dec?.adjudication_notes || (
+          isLiveApiMode
+            ? "Ẩn theo metadata_only (chờ W08 History API)"
+            : (idx === 1 ? "Cập nhật phiên bản bản ghi nguồn v1 -> v2 (Superseded)" : "Phê duyệt kích hoạt Canonical Membership hợp lệ")
+        );
+        const approvalRef = decId
+          ? `${decId}${dec?.approved_by ? " (" + dec.approved_by + ")" : ""}`
+          : (isLiveApiMode ? "—" : `DEC-W08-MOCK-00${idx + 1}`);
+
+        return {
+          canonical_id: m.canonical_code || detail.canonical_code || m.canonical_entity_id || detail.id || "—",
+          source_key: displaySourceKey,
+          record_version: verNum !== null ? `v${verNum}` : "—",
+          valid_from: validFrom,
+          valid_to: validTo,
+          decision_time: decisionTime,
+          decision_reason: decisionReason,
+          membership_status: status,
+          approval_reference: approvalRef,
+          stale_source: Boolean(m.has_stale_source_since_activation),
+        };
+      });
+    }
+
+    function renderCanonicalHistoryTable(rows) {
+      if (!rows.length) {
+        return `<div class="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-5 text-center text-slate-500">Chưa có bản ghi lịch sử Canonical Membership nào được Backend cung cấp.</div>`;
+      }
+      const stBadge = (st) => {
+        const cls = st === "USABLE"
+          ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+          : st === "HELD"
+            ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+            : st === "SUPERSEDED"
+              ? "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+              : "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300";
+        return `<span class="font-mono text-[10px] font-bold px-2 py-0.5 rounded ${cls}">${escHtml(st)}</span>`;
+      };
+      return `
+        <div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+          <table id="w08-canonical-history-table" class="w-full text-left text-[11px] border-collapse">
+            <thead>
+              <tr class="bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                <th class="p-2.5 font-semibold whitespace-nowrap">Canonical ID</th>
+                <th class="p-2.5 font-semibold whitespace-nowrap">Source Key</th>
+                <th class="p-2.5 font-semibold whitespace-nowrap">Record Version</th>
+                <th class="p-2.5 font-semibold whitespace-nowrap">Valid From</th>
+                <th class="p-2.5 font-semibold whitespace-nowrap">Valid To</th>
+                <th class="p-2.5 font-semibold whitespace-nowrap">Decision Time</th>
+                <th class="p-2.5 font-semibold">Decision Reason</th>
+                <th class="p-2.5 font-semibold whitespace-nowrap">Membership Status</th>
+                <th class="p-2.5 font-semibold whitespace-nowrap">Approval Reference</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+              ${rows.map((r) => `
+                <tr class="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+                  <td class="p-2.5 font-mono font-semibold text-slate-900 dark:text-white whitespace-nowrap">${escHtml(r.canonical_id)}</td>
+                  <td class="p-2.5 font-mono text-brand-700 dark:text-brand-300 whitespace-nowrap">${escHtml(r.source_key)}${r.stale_source ? ' <span class="text-[9px] px-1 rounded bg-amber-100 text-amber-800">STALE</span>' : ""}</td>
+                  <td class="p-2.5 font-mono whitespace-nowrap">${escHtml(r.record_version)}</td>
+                  <td class="p-2.5 font-mono text-[10px] text-slate-600 dark:text-slate-300 whitespace-nowrap">${escHtml(r.valid_from)}</td>
+                  <td class="p-2.5 font-mono text-[10px] text-slate-600 dark:text-slate-300 whitespace-nowrap">${escHtml(r.valid_to)}</td>
+                  <td class="p-2.5 font-mono text-[10px] text-slate-600 dark:text-slate-300 whitespace-nowrap">${escHtml(r.decision_time)}</td>
+                  <td class="p-2.5 text-slate-700 dark:text-slate-200 max-w-xs">${escHtml(r.decision_reason)}</td>
+                  <td class="p-2.5 whitespace-nowrap">${stBadge(r.membership_status)}</td>
+                  <td class="p-2.5 font-mono text-[10px] text-slate-600 dark:text-slate-300 whitespace-nowrap">${escHtml(r.approval_reference)}</td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>`;
+    }
+
     async function openCanonicalDetailModal(entityId) {
       const modal = document.getElementById("canonical-detail-modal");
       const body = document.getElementById("canonical-modal-body");
@@ -6762,64 +7206,80 @@
       const baseEntity = CANONICAL_ENTITIES.find((e) => String(e.id) === String(entityId));
       modal.classList.remove("hidden");
       modal.classList.add("flex");
-      if (title) title.textContent = `Canonical Entity: ${baseEntity?.canonical_code || entityId}`;
-      if (sub) sub.textContent = `UUID: ${entityId} • Nguồn: ${isLiveApiMode ? "Live FastAPI" : "Mock Adapter"}`;
+      if (title) title.textContent = `Canonical Entity & Membership History: ${baseEntity?.canonical_code || entityId}`;
+      if (sub) sub.textContent = `UUID: ${entityId} • Nguồn: ${isLiveApiMode ? "Live FastAPI (PR #27)" : "Mock Adapter"}`;
 
       let detail = baseEntity || { id: entityId };
       let detailBlocker = "";
 
       if (isLiveApiMode) {
-        body.innerHTML = `<div class="py-10 text-center text-slate-500"><i class="fa-solid fa-spinner fa-spin text-cyan-600 mr-1.5"></i>Đang kiểm tra chi tiết Canonical Entity &amp; Provenance từ Live API...</div>`;
+        body.innerHTML = `<div class="py-10 text-center text-slate-500"><i class="fa-solid fa-spinner fa-spin text-cyan-600 mr-1.5"></i>Đang tải Canonical Detail &amp; Membership History từ Live API...</div>`;
         await probeCanonicalCapabilities();
         if (canonicalCapabilities.hasDetail) {
           try {
             const headers = { Accept: "application/json" };
-            const token = typeof getApprovalBearerToken === "function" ? getApprovalBearerToken() : "";
+            const token = typeof getApproverToken === "function" ? getApproverToken() : "";
             if (token) headers["Authorization"] = `Bearer ${token}`;
-            const res = await fetch(`/api/canonical/entities/${encodeURIComponent(entityId)}`, { headers, cache: "no-store" });
+            const res = await fetch(`/api/canonical/entities/${encodeURIComponent(entityId)}?include_historical=true`, { headers, cache: "no-store" });
             if (res.ok) {
               detail = { ...detail, ...(await res.json()) };
             } else {
-              detailBlocker = `GET /api/canonical/entities/${entityId} trả về HTTP ${res.status}.`;
+              const errJson = await res.json().catch(() => ({}));
+              const errMsg = typeof errJson.detail === "string" ? errJson.detail : (errJson.detail?.message || res.statusText);
+              detailBlocker = `GET /api/canonical/entities/${entityId} trả về HTTP ${res.status}: ${errMsg}`;
             }
           } catch (err) {
             detailBlocker = err?.message || "Lỗi kết nối endpoint chi tiết Canonical Entity.";
           }
         } else {
-          detailBlocker = "Backend baseline main hiện mới có GET /api/canonical/entities (tóm tắt) và chưa mở endpoint GET /api/canonical/entities/{id} trả về source_records + record_version + provenance (Blocker chờ tích hợp Backend W07).";
+          detailBlocker = "Endpoint GET /api/canonical/entities/{canonical_id} chưa khả dụng trên Backend.";
         }
       }
 
       const normSt = normalizeCanonicalStatus(detail);
-      const members = Array.isArray(detail.source_records) ? detail.source_records : (Array.isArray(detail.members) ? detail.members : []);
+      const historyRows = buildCanonicalMembershipHistoryRows(detail);
+      const warnings = Array.isArray(detail.consistency_warnings) ? detail.consistency_warnings : [];
+
       body.innerHTML = `
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div class="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-1.5">
             <div class="text-[11px] uppercase font-semibold text-slate-500">Định danh Canonical</div>
             <div class="font-mono text-sm font-bold text-slate-900 dark:text-white">${escHtml(detail.canonical_code || detail.id || "—")}</div>
             <div class="font-mono text-[11px] text-slate-500">UUID: ${escHtml(detail.id || "—")}</div>
-            <div class="pt-1">${canonicalStatusBadgeHtml(normSt)}</div>
+            <div class="pt-1 flex flex-wrap items-center gap-1.5">
+              ${canonicalStatusBadgeHtml(normSt)}
+              <span class="font-mono text-[10px] px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                <i class="fa-solid fa-shield-halved mr-1"></i>metadata_only (ẩn PII nhạy cảm)
+              </span>
+            </div>
           </div>
           <div class="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-1.5">
             <div class="text-[11px] uppercase font-semibold text-slate-500">Thông tin quản trị (Governance)</div>
             <div>Nhóm thực thể: <strong class="font-mono">${escHtml(detail.entity_type || "—")}</strong></div>
-            <div>Số bản ghi nguồn liên kết: <strong class="font-mono">${escHtml(String(detail.membership_count ?? members.length))}</strong></div>
+            <div>Memberships (Active / Tổng): <strong class="font-mono">${escHtml(String(detail.membership_summary?.active_membership_count ?? detail.active_membership_count ?? "—"))} / ${escHtml(String(detail.membership_summary?.total_membership_count ?? detail.membership_count ?? historyRows.length))}</strong></div>
             <div>Thời điểm tạo: <strong class="font-mono">${escHtml(detail.created_at || "—")}</strong></div>
+            ${detail.redirect_info?.has_redirect ? `<div class="text-amber-700 dark:text-amber-300">Redirect tới: <strong class="font-mono">${escHtml(detail.redirect_info.target_canonical_code || detail.redirect_info.redirect_to_canonical_id || "—")}</strong></div>` : ""}
           </div>
         </div>
-        ${detail.hold_reason || detail.has_conflicts ? `
-          <div class="rounded-xl border border-orange-200 dark:border-orange-800 bg-orange-50 dark:bg-orange-950/30 p-3.5 text-orange-900 dark:text-orange-200">
-            <div class="font-semibold mb-1"><i class="fa-solid fa-triangle-exclamation mr-1.5"></i>Conflict / Hold Flag</div>
-            <div>${escHtml(detail.hold_reason || "Liên kết đang có xung đột, chưa đủ điều kiện kích hoạt.")}</div>
+        ${warnings.length ? `
+          <div class="rounded-xl border border-orange-200 dark:border-orange-800 bg-orange-50 dark:bg-orange-950/30 p-3.5 text-orange-900 dark:text-orange-200 space-y-1">
+            <div class="font-semibold"><i class="fa-solid fa-triangle-exclamation mr-1.5"></i>Cảnh báo nhất quán (Consistency Warnings)</div>
+            <ul class="list-disc pl-4 text-[11px]">${warnings.map((w) => `<li><strong>${escHtml(w.code || "WARN")}:</strong> ${escHtml(w.message || "")}</li>`).join("")}</ul>
           </div>` : ""}
         ${detailBlocker ? `
           <div class="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-3.5 text-amber-900 dark:text-amber-200">
-            <div class="font-semibold mb-1"><i class="fa-solid fa-circle-info mr-1.5"></i>Backend API Blocker (Source Mapping &amp; Provenance)</div>
+            <div class="font-semibold mb-1"><i class="fa-solid fa-circle-info mr-1.5"></i>Trạng thái API chi tiết</div>
             <div>${escHtml(detailBlocker)}</div>
           </div>` : ""}
         <div class="space-y-2">
-          <div class="text-xs font-bold text-slate-800 dark:text-slate-100">Danh sách Source Records liên kết &amp; Provenance</div>
-          ${renderCanonicalMembersTable(members)}
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="text-xs font-bold text-slate-800 dark:text-slate-100">
+              <i class="fa-solid fa-clock-rotate-left text-cyan-600 mr-1"></i>
+              Canonical Membership History (9 trường theo Contract W08)
+            </div>
+            <span class="font-mono text-[10px] text-slate-500">${historyRows.length} bản ghi lịch sử • Không hiển thị raw PII</span>
+          </div>
+          ${renderCanonicalHistoryTable(historyRows)}
         </div>`;
     }
 
@@ -6867,7 +7327,7 @@
           if (sysQ) qs.set("source_system", sysQ);
           if (keyQ) qs.set("source_key", keyQ);
           const headers = { Accept: "application/json" };
-          const token = typeof getApprovalBearerToken === "function" ? getApprovalBearerToken() : "";
+          const token = typeof getApproverToken === "function" ? getApproverToken() : "";
           if (token) headers["Authorization"] = `Bearer ${token}`;
           const res = await fetch(`/api/canonical/lookup?${qs.toString()}`, { headers, cache: "no-store" });
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
