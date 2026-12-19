@@ -39,6 +39,7 @@ from backend.matching.evidence_builder import EvidencePackage
 from backend.models.governance import AuditEvent
 from backend.models.intake import MatchingRun, SourceRecordVersion
 from backend.models.matching import CandidatePair, CandidateBlockingPath, CandidatePairEvidence
+from backend.models.review import PairDecisionConstraint
 
 logger = logging.getLogger(__name__)
 
@@ -493,6 +494,32 @@ class MatchingRunService:
                 )
                 for pkg in ordered_packages
             }
+            endpoint_pairs = {
+                (UUID(left_id), UUID(right_id))
+                for left_id, right_id in score_by_pair
+            }
+            active_constraints = []
+            if endpoint_pairs:
+                active_constraints = session.execute(
+                    select(
+                        PairDecisionConstraint.source_record_a_id,
+                        PairDecisionConstraint.source_record_b_id,
+                    ).where(
+                        and_(
+                            PairDecisionConstraint.is_active.is_(True),
+                            PairDecisionConstraint.source_record_a_id.in_(
+                                {left for left, _ in endpoint_pairs}
+                            ),
+                            PairDecisionConstraint.source_record_b_id.in_(
+                                {right for _, right in endpoint_pairs}
+                            ),
+                        )
+                    )
+                ).all()
+            constrained_pairs = {
+                (str(left_id), str(right_id))
+                for left_id, right_id in active_constraints
+            }
 
             pairs_to_insert = []
             paths_to_insert = []
@@ -514,7 +541,10 @@ class MatchingRunService:
                     pair_id_map[tuple_key] = cand_id
 
                     total_score = score_by_pair.get(tuple_key, 0.0)
-                    same_entity_blocked = blocked_by_pair.get(tuple_key, False)
+                    same_entity_blocked = (
+                        blocked_by_pair.get(tuple_key, False)
+                        or tuple_key in constrained_pairs
+                    )
                     tier = (
                         "REVIEW_REQUIRED"
                         if same_entity_blocked
@@ -531,6 +561,9 @@ class MatchingRunService:
                         if total_score >= 85.0
                         else "REVIEW"
                     )
+                    if tuple_key in constrained_pairs:
+                        tier = "REVIEW_REQUIRED"
+                        cat = "HOLD_CONFLICT"
 
                     pairs_to_insert.append(
                         {

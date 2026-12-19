@@ -35,6 +35,7 @@ from backend.models.review import (
     CandidateClusterMember,
     PairDecisionConstraint,
 )
+from backend.review.evidence_snapshot import evaluate_matching_version_freshness
 
 logger = logging.getLogger(__name__)
 
@@ -130,26 +131,28 @@ class ClusterService:
     @staticmethod
     def _component_safety_reasons(
         session: Session,
-        matching_run_id: UUID,
+        matching_run_id: Optional[UUID],
         entity_pool: str,
         member_ids: List[str],
         min_score_threshold: float,
     ) -> List[str]:
         """Require direct, conflict-free evidence for every pair before proposing a cluster."""
         member_uuids = [UUID(member_id) for member_id in member_ids]
-        pairs = session.execute(
-            select(CandidatePair).where(
-                and_(
-                    CandidatePair.matching_run_id == matching_run_id,
-                    CandidatePair.left_source_record_id.in_(member_uuids),
-                    CandidatePair.right_source_record_id.in_(member_uuids),
-                )
+        pair_query = select(CandidatePair).where(
+            and_(
+                CandidatePair.left_source_record_id.in_(member_uuids),
+                CandidatePair.right_source_record_id.in_(member_uuids),
             )
+        )
+        if matching_run_id is not None:
+            pair_query = pair_query.where(CandidatePair.matching_run_id == matching_run_id)
+        pairs = session.execute(
+            pair_query.order_by(CandidatePair.created_at.desc(), CandidatePair.id.desc())
         ).scalars().all()
-        pairs_by_key = {
-            tuple(sorted((str(pair.left_source_record_id), str(pair.right_source_record_id)))): pair
-            for pair in pairs
-        }
+        pairs_by_key: Dict[Tuple[str, str], CandidatePair] = {}
+        for pair in pairs:
+            key = tuple(sorted((str(pair.left_source_record_id), str(pair.right_source_record_id))))
+            pairs_by_key.setdefault(key, pair)
 
         pair_keys = [
             tuple(sorted((member_ids[i], member_ids[j])))
@@ -185,6 +188,17 @@ class ClusterService:
             if pair is None:
                 continue
             evidence = evidence_by_pair.get(pair.id, [])
+            freshness = evaluate_matching_version_freshness(session, pair, evidence)
+            if not freshness["is_fresh"]:
+                reason_type = (
+                    "Stale evidence"
+                    if freshness["status"] == "STALE_SOURCE_UPDATED_SINCE_MATCHING"
+                    else "Unverifiable evidence"
+                )
+                reasons.append(
+                    f"{reason_type} for {pair_key[0]} / {pair_key[1]}: "
+                    f"{'; '.join(freshness.get('reasons') or [freshness['status']])}."
+                )
             if pair.same_entity_blocked or any(item.blocks_same_entity for item in evidence):
                 reasons.append(f"Unresolved identity conflict for {pair_key[0]} / {pair_key[1]}.")
             if not any(
@@ -276,6 +290,24 @@ class ClusterService:
             .where(CandidateClusterMember.status == "ACTIVE")
         ).scalars().all()
         active_member_set = {str(m) for m in existing_active_members}
+        split_clusters = session.execute(
+            select(CandidateCluster.id).where(
+                and_(
+                    CandidateCluster.entity_pool == pool,
+                    CandidateCluster.status == "SPLIT",
+                )
+            )
+        ).scalars().all()
+        split_member_sets: List[Set[str]] = []
+        if split_clusters:
+            split_members = session.execute(
+                select(CandidateClusterMember.candidate_cluster_id, CandidateClusterMember.source_record_id)
+                .where(CandidateClusterMember.candidate_cluster_id.in_(split_clusters))
+            ).all()
+            members_by_split: Dict[UUID, Set[str]] = {}
+            for cluster_id, record_id in split_members:
+                members_by_split.setdefault(cluster_id, set()).add(str(record_id))
+            split_member_sets = list(members_by_split.values())
 
         created_clusters: List[CandidateCluster] = []
         now_dt = datetime.now(timezone.utc)
@@ -283,6 +315,13 @@ class ClusterService:
         for root, member_ids in components.items():
             # A cluster must contain at least 2 records
             if len(member_ids) < 2:
+                continue
+
+            if any(set(member_ids) & split_members for split_members in split_member_sets):
+                logger.warning(
+                    "Skipping cluster formation for component %s: records were explicitly split before.",
+                    root,
+                )
                 continue
 
             safety_reasons = self._component_safety_reasons(
@@ -431,7 +470,15 @@ class ClusterService:
                             f"Transitive Contradiction: Pair ({left_id}, {right_id}) has constraint '{c_type}'."
                         )
 
-        is_valid = len(conflicting_pairs) == 0
+        safety_reasons = self._component_safety_reasons(
+            session,
+            None,
+            cluster.entity_pool,
+            member_ids,
+            min_score_threshold=0.0,
+        )
+        reasons.extend(reason for reason in safety_reasons if reason not in reasons)
+        is_valid = not reasons
         return ClusterValidationResult(
             cluster_id=str(c_uuid),
             is_valid=is_valid,

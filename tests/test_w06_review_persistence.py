@@ -1530,6 +1530,7 @@ def _snapshot_cluster(session, *, incomplete=False):
     run = session.get(MatchingRun, pair.matching_run_id)
     endpoint = third.model_copy(update={"version_id": None}) if incomplete else third
     _snapshot_persist(session, second, endpoint, run=run)
+    _snapshot_persist(session, first, third, run=run)
     cluster = CandidateCluster(cluster_code="CLUSTER-SNAPSHOT", entity_pool="ACCOUNT",
                                matching_run_id=run.id, suggested_action="MERGE")
     session.add(cluster)
@@ -2145,8 +2146,20 @@ def _governance_token(user, role):
     return {"Authorization": "Bearer " + create_access_token(user.id, user.username, roles=[role])}
 
 
-def _new_http_review_task(session):
-    pair = _snapshot_persist(session, *_snapshot_inputs(session))
+def _new_http_review_task(session, *, distinct_pair=False):
+    if distinct_pair:
+        left_id, _ = _snapshot_intake(
+            session, "CRM_A", f"HTTP review left {uuid.uuid4().hex}", key=f"http-left-{uuid.uuid4().hex}",
+        )
+        right_id, _ = _snapshot_intake(
+            session, "CRM_B", f"HTTP review right {uuid.uuid4().hex}", key=f"http-right-{uuid.uuid4().hex}",
+        )
+        inputs = _snapshot_inputs(session)
+        left = next(item for item in inputs if item.source_record_id == str(left_id))
+        right = next(item for item in inputs if item.source_record_id == str(right_id))
+        pair = _snapshot_persist(session, left, right)
+    else:
+        pair = _snapshot_persist(session, *_snapshot_inputs(session))
     task = ReviewQueueService().create_task_for_pair(session, pair.id)
     session.commit()
     return task.id
@@ -2253,7 +2266,7 @@ def test_http_def_rejects_unbound_proposal(snapshot_db, http_review, resumed_htt
     p1, _ = resumed_http_review
     proposal_ids = {"deferred": p1, "missing": None, "malformed": "not-a-uuid"}
     if selection == "other-task":
-        other = _new_http_review_task(snapshot_db)
+        other = _new_http_review_task(snapshot_db, distinct_pair=True)
         proposal_ids["other-task"] = _http_submit_proposal(governance_http, other, maker, "Reviewed another task.")
     response = _http_adjudicate(governance_http, task, checker, "APPROVE", proposal_ids[selection])
     if selection == "malformed":

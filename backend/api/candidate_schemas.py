@@ -14,6 +14,7 @@ class CandidateEvidenceResponse(BaseModel):
     left_normalized_value: str | None = None
     right_normalized_value: str | None = None
     similarity_score: float | None
+    weighted_score: float | None = None
     evidence_direction: str | None
     evidence_weight: float | None
     method: str | None = None
@@ -36,6 +37,9 @@ class MatchingEvidenceOutput(BaseModel):
     conflict_flags: list[str] = Field(default_factory=list)
     candidate_generation_reasons: list[str] = Field(default_factory=list)
     evidence_limitations: list[str] = Field(default_factory=list)
+    freshness_status: str | None = None
+    hold_reasons: list[str] = Field(default_factory=list)
+    source_versions: dict[str, Any] = Field(default_factory=dict)
 
 
 class CandidateReviewTaskResponse(BaseModel):
@@ -171,6 +175,9 @@ class CandidateDetailResponse(BaseModel):
     evidence: list[CandidateEvidenceResponse] = Field(default_factory=list)
     conflicts: list[CandidateEvidenceResponse] = Field(default_factory=list)
     matching_evidence: MatchingEvidenceOutput | None = None
+    evidence_is_stale: bool = False
+    evidence_freshness_status: str | None = None
+    hold_reasons: list[str] = Field(default_factory=list)
     active_constraints: list[CandidateConstraintResponse] = Field(default_factory=list)
     review_state: str | None = None
     review_tasks: list[CandidateReviewTaskDetailResponse] = Field(default_factory=list)
@@ -202,6 +209,9 @@ class CandidateEvidenceDetailResponse(BaseModel):
     evidence: list[CandidateEvidenceResponse] = Field(default_factory=list)
     conflicts: list[CandidateEvidenceResponse] = Field(default_factory=list)
     matching_evidence: MatchingEvidenceOutput | None = None
+    evidence_is_stale: bool = False
+    evidence_freshness_status: str | None = None
+    hold_reasons: list[str] = Field(default_factory=list)
 
 
 class CandidateSummaryScopeResponse(BaseModel):

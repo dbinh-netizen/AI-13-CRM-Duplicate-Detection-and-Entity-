@@ -68,7 +68,8 @@ def build_source_record_input(
     if latest_version is not None and latest_version.source_record_id != record.id:
         raise ValueError("Source version does not belong to the matching record")
     # Use the selected snapshot for the same existing normalization and scoring path.
-    payload = (latest_version.raw_payload if latest_version is not None else record.record_payload) or {}
+    raw_payload = (latest_version.raw_payload if latest_version is not None else record.record_payload) or {}
+    payload = raw_payload
     if canonical_csv:
         payload = canonical_csv_validation_view(payload)
     pool = record.entity_type.upper()
@@ -130,7 +131,7 @@ def build_source_record_input(
             source_key=record.source_key,
             version_id=str(latest_version.id) if latest_version else None,
             version_number=latest_version.version_number if latest_version else 1,
-            raw_payload=payload,
+            raw_payload=raw_payload,
             identifiers=identifiers,
             tax_code=cleaned_tax if cleaned_tax else None,
             tax_code_root=tax_root if tax_root else None,
@@ -186,7 +187,7 @@ def build_source_record_input(
             source_key=record.source_key,
             version_id=str(latest_version.id) if latest_version else None,
             version_number=latest_version.version_number if latest_version else 1,
-            raw_payload=payload,
+            raw_payload=raw_payload,
             identifiers=identifiers,
             primary_name=raw_name,
             normalized_name=norm_name,
