@@ -340,6 +340,25 @@ class ProposalService:
 
         # Build authoritative server-side evidence snapshot from DB
         server_snapshot = build_task_evidence_snapshot(session, task)
+        freshness = server_snapshot.get("matching_evidence_freshness")
+        if freshness is not None and not freshness.get("is_fresh", False):
+            blocker = "; ".join(freshness.get("reasons") or []) or "Matching evidence is stale."
+            raise RuntimeError(
+                "Proposal held because source evidence is stale: " + blocker
+            )
+        if task.candidate_cluster_id:
+            cluster_validation = ClusterService().validate_cluster_transitive_consistency(
+                session, task.candidate_cluster_id
+            )
+            stale_reasons = [
+                reason for reason in cluster_validation.reasons
+                if reason.startswith("Stale evidence ")
+            ]
+            if stale_reasons:
+                raise RuntimeError(
+                    "Proposal held because cluster evidence is stale: "
+                    + "; ".join(stale_reasons)
+                )
 
         # Verify client-supplied version/fingerprint expectations against DB (never trust blindly)
         if request.expected_candidate_version is not None:
@@ -382,10 +401,14 @@ class ProposalService:
                     session=session,
                     cluster_id=task.candidate_cluster_id,
                 )
-                if not val_res.is_valid:
+                blocking_reasons = [
+                    reason for reason in val_res.reasons
+                    if not reason.startswith("Unverifiable evidence ")
+                ]
+                if blocking_reasons:
                     raise RuntimeError(
                         "Cannot propose DUPLICATE on cluster with transitive contradiction: "
-                        + "; ".join(val_res.reasons)
+                        + "; ".join(blocking_reasons)
                     )
 
         now_dt = datetime.now(timezone.utc)

@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 from backend.models.access_control import User, Role, UserRole
 from backend.models.governance import AuditEvent
 from backend.models.matching import CandidatePair
-from backend.models.review import CandidateCluster, ReviewTask
+from backend.models.review import CandidateCluster, ReviewDecision, ReviewTask
 from backend.review.evidence_snapshot import verify_active_db_user
 from backend.review.task_transactions import lock_review_task
 
@@ -110,6 +110,57 @@ class ReviewQueueService:
         ).scalar_one_or_none()
         if existing:
             return existing
+
+        prior_task = session.execute(
+            select(ReviewTask)
+            .join(CandidatePair, ReviewTask.candidate_pair_id == CandidatePair.id)
+            .outerjoin(ReviewDecision, ReviewDecision.review_task_id == ReviewTask.id)
+            .where(
+                CandidatePair.left_source_record_id == pair.left_source_record_id,
+                CandidatePair.right_source_record_id == pair.right_source_record_id,
+                or_(
+                    ReviewTask.status.in_(("OPEN", "IN_PROGRESS", "DEFERRED", "ESCALATED")),
+                    and_(
+                        ReviewDecision.status == "REJECTED",
+                        ReviewDecision.decision_type == "DISTINCT",
+                    ),
+                ),
+            )
+            .order_by(ReviewTask.created_at, ReviewTask.id)
+            .limit(1)
+        ).scalar_one_or_none()
+        if prior_task:
+            if prior_task.status == "OPEN" and prior_task.candidate_pair_id != p_uuid:
+                has_proposal = session.execute(
+                    select(AuditEvent.id).where(
+                        AuditEvent.target_entity_type == "review_tasks",
+                        AuditEvent.target_entity_id == str(prior_task.id),
+                        AuditEvent.event_type == "PROPOSAL_SUBMITTED",
+                    ).limit(1)
+                ).scalar_one_or_none()
+                has_decision = session.execute(
+                    select(ReviewDecision.id)
+                    .where(ReviewDecision.review_task_id == prior_task.id)
+                    .limit(1)
+                ).scalar_one_or_none()
+                if not has_proposal and not has_decision:
+                    previous_pair_id = str(prior_task.candidate_pair_id)
+                    prior_task.candidate_pair_id = p_uuid
+                    prior_task.updated_at = datetime.now(timezone.utc)
+                    self._record_audit(
+                        session=session,
+                        action="UPDATE",
+                        event_type="REVIEW_TASK_CANDIDATE_REFRESHED",
+                        target_id=str(prior_task.id),
+                        actor=actor_username,
+                        details={
+                            "previous_candidate_pair_id": previous_pair_id,
+                            "candidate_pair_id": str(p_uuid),
+                            "reason": "A newer matching run reassessed the same source record pair.",
+                        },
+                    )
+                    session.commit()
+            return prior_task
 
         now_dt = datetime.now(timezone.utc)
         task_id = uuid.uuid4()

@@ -23,7 +23,11 @@ from backend.models.matching import (
     CandidatePairEvidence,
 )
 from backend.models.review import PairDecisionConstraint, ReviewTask
-from backend.review.evidence_snapshot import extract_matching_version_provenance, verify_active_db_user
+from backend.review.evidence_snapshot import (
+    build_pair_evidence_snapshot,
+    extract_matching_version_provenance,
+    verify_active_db_user,
+)
 from backend.review.security import UserContext, get_current_user
 
 router = APIRouter(tags=["Candidate Pairs API"])
@@ -67,6 +71,11 @@ def _serialize_evidence(item: CandidatePairEvidence) -> dict[str, Any]:
         "left_normalized_value": item.left_normalized_value,
         "right_normalized_value": item.right_normalized_value,
         "similarity_score": item.similarity_score,
+        "weighted_score": (
+            round(item.similarity_score * item.evidence_weight, 4)
+            if item.similarity_score is not None and item.evidence_weight is not None
+            else None
+        ),
         "evidence_direction": item.evidence_direction,
         "evidence_weight": item.evidence_weight,
         "method": item.method,
@@ -153,6 +162,10 @@ def _matching_evidence_output(
     evidence: list[dict[str, Any]],
     conflicts: list[dict[str, Any]],
     blocking_paths: list[dict[str, Any]],
+    *,
+    freshness: dict[str, Any] | None = None,
+    hold_reasons: list[str] | None = None,
+    extra_conflict_flags: list[str] | None = None,
 ) -> dict[str, Any]:
     """Build the Review Workspace contract from persisted evidence, not prose guesses."""
     versions = sorted(
@@ -171,7 +184,7 @@ def _matching_evidence_output(
         conflict_flags=sorted({
             str(item.get("field_name") or item.get("rule_name"))
             for item in conflicts
-        }),
+        } | set(extra_conflict_flags or [])),
         candidate_generation_reasons=sorted({
             f"Blocking path: {item['blocking_key_name']}"
             for item in blocking_paths
@@ -181,7 +194,38 @@ def _matching_evidence_output(
             "Shared phone, email, or address values may not uniquely identify an entity.",
             "Missing attributes are neutral and do not prove a match or a mismatch.",
         ],
+        freshness_status=freshness.get("status") if freshness else None,
+        hold_reasons=hold_reasons or [],
+        source_versions=(
+            {
+                "matching": freshness.get("matching_provenance", {}),
+                "current_left": freshness.get("left_source_record_version"),
+                "current_right": freshness.get("right_source_record_version"),
+            }
+            if freshness
+            else {}
+        ),
     ).model_dump()
+
+
+def _candidate_hold_reasons(
+    pair: CandidatePair,
+    freshness: dict[str, Any],
+    active_constraints: list[PairDecisionConstraint],
+) -> list[str]:
+    reasons = list(freshness.get("reasons", []))
+    if pair.same_entity_blocked:
+        reasons.append("Candidate has unresolved same-entity conflict flags.")
+    if active_constraints:
+        reasons.append("An active pair decision constraint prevents automatic relinking.")
+    return list(dict.fromkeys(reasons))
+
+
+def _freshness_with_source_versions(snapshot: dict[str, Any]) -> dict[str, Any]:
+    freshness = dict(snapshot["matching_evidence_freshness"])
+    freshness["left_source_record_version"] = snapshot["left_source_record_version"]
+    freshness["right_source_record_version"] = snapshot["right_source_record_version"]
+    return freshness
 
 
 def _serialize_review_task_summary(task: ReviewTask) -> dict[str, Any]:
@@ -697,6 +741,14 @@ def get_candidate_detail(
         .order_by(PairDecisionConstraint.created_at.desc())
         .all()
     )
+    evidence_snapshot = build_pair_evidence_snapshot(db, pair.id)
+    freshness = _freshness_with_source_versions(evidence_snapshot)
+    hold_reasons = _candidate_hold_reasons(pair, freshness, active_constraints)
+    extra_conflict_flags = (
+        ["active_pair_decision_constraint"] if active_constraints else []
+    )
+    if not freshness["is_fresh"]:
+        extra_conflict_flags.append("stale_source_evidence")
 
     def _serialize_record_detail(rec, sys_obj, ver_obj):
         return {
@@ -756,8 +808,16 @@ def get_candidate_detail(
         "evidence": evidence,
         "conflicts": conflicts,
         "matching_evidence": _matching_evidence_output(
-            evidence, conflicts, blocking_paths
+            evidence,
+            conflicts,
+            blocking_paths,
+            freshness=freshness,
+            hold_reasons=hold_reasons,
+            extra_conflict_flags=extra_conflict_flags,
         ),
+        "evidence_is_stale": not freshness["is_fresh"],
+        "evidence_freshness_status": freshness["status"],
+        "hold_reasons": hold_reasons,
         "active_constraints": [
             {
                 "id": con.id,
@@ -838,6 +898,20 @@ def get_candidate_evidence(
     evidence = bundle["evidence"]
     conflicts = bundle["conflicts"]
     blocking_paths = bundle["blocking_paths"]
+    evidence_snapshot = build_pair_evidence_snapshot(db, pair.id)
+    freshness = _freshness_with_source_versions(evidence_snapshot)
+    active_constraints = evidence_snapshot["active_constraints"]
+    hold_reasons = list(freshness.get("reasons", []))
+    if pair.same_entity_blocked:
+        hold_reasons.append("Candidate has unresolved same-entity conflict flags.")
+    if active_constraints:
+        hold_reasons.append("An active pair decision constraint prevents automatic relinking.")
+    hold_reasons = list(dict.fromkeys(hold_reasons))
+    extra_conflict_flags = (
+        ["active_pair_decision_constraint"] if active_constraints else []
+    )
+    if not freshness["is_fresh"]:
+        extra_conflict_flags.append("stale_source_evidence")
 
     policy_versions = sorted(
         {item["policy_version"] for item in evidence if item.get("policy_version")}
@@ -878,6 +952,14 @@ def get_candidate_evidence(
         "evidence": evidence,
         "conflicts": conflicts,
         "matching_evidence": _matching_evidence_output(
-            evidence, conflicts, blocking_paths
+            evidence,
+            conflicts,
+            blocking_paths,
+            freshness=freshness,
+            hold_reasons=hold_reasons,
+            extra_conflict_flags=extra_conflict_flags,
         ),
+        "evidence_is_stale": not freshness["is_fresh"],
+        "evidence_freshness_status": freshness["status"],
+        "hold_reasons": hold_reasons,
     }

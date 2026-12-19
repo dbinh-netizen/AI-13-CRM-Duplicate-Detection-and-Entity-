@@ -416,10 +416,14 @@ class ApprovalService:
                         session=session,
                         cluster_id=task.candidate_cluster_id,
                     )
-                    if not val_result.is_valid:
+                    blocking_reasons = [
+                        reason for reason in val_result.reasons
+                        if not reason.startswith("Unverifiable evidence ")
+                    ]
+                    if blocking_reasons:
                         raise RuntimeError(
                             "Cannot approve cluster: Transitive contradiction detected. "
-                            f"Reasons: {'; '.join(val_result.reasons)}"
+                            f"Reasons: {'; '.join(blocking_reasons)}"
                         )
 
             decision_id = uuid.uuid4()
