@@ -1,7 +1,7 @@
 """W08 Temporal Reversal Persistence, Canonical ID Lifecycle, Concurrency & RFP Governance Test Suite.
 
 Covers every required W08 & SongNhat RFP verification scenario:
-1. Migration upgrade & reversibility (0015 -> 0016 -> 0015 -> 0016) preserving history, 20 SQLite triggers,
+1. Migration upgrade & reversibility (0015 -> 0016 -> 0015 -> 0016) preserving history, 22 SQLite triggers,
    and lossless downgrade preflight guard refusing DROP TABLE when `changed_mapping_manifests` has rows.
 2. Temporal reversal SPLIT & UNLINK: closes old membership, creates new membership, invalidates departed
    `CanonicalField` provenance (`is_current=False`), retires/splits zero-member CanonicalEntity, invalidates
@@ -28,10 +28,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Barrier
 import uuid
+from dataclasses import replace
 
 import pytest
 from sqlalchemy import create_engine, event, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from backend.canonical.reversal_persistence import (
@@ -97,7 +98,7 @@ def w08_db(tmp_path, sqlite_migrate):
         eng.dispose()
 
 
-def _seed_baseline_active_mapping(session, suffix="01"):
+def _seed_baseline_active_mapping(session, suffix="01", *, new_code=None, month=5, prohibit_merge=False, stale=False):
     """Seed users, source record + version, approved decision, active canonical entity + membership + field + export."""
     t0 = datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
     steward_role = session.query(Role).filter_by(role_code="DATA_STEWARD").first()
@@ -206,7 +207,7 @@ def _seed_baseline_active_mapping(session, suffix="01"):
 
     dec_corr = ReviewDecision(
         review_task_id=task_corr.id,
-        decision_type="SPLIT",
+        decision_type="SAME_ENTITY",
         proposed_by=steward.id,
         approved_by=approver.id,
         proposed_at=t0,
@@ -246,6 +247,26 @@ def _seed_baseline_active_mapping(session, suffix="01"):
         is_current=True,
     )
     session.add_all([mem, field])
+    session.flush()
+
+    correction_task = ReviewTask(
+        task_code=f"W08-CORR-{suffix}", task_type="PAIR_REVIEW", candidate_pair_id=pair.id, status="RESOLVED"
+    )
+    session.add(correction_task)
+    session.flush()
+    approval = ReviewDecision(
+        review_task_id=correction_task.id, decision_type="SPLIT" if new_code else "UNLINK",
+        proposed_by=steward.id, approved_by=approver.id, proposed_at=t0 + timedelta(minutes=6),
+        approved_at=t0 + timedelta(minutes=8), status="APPROVED",
+        decision_rationale="Independent approval for a specific correction.",
+        evidence_snapshot={"correction": {
+            "source_record_id": str(rec.id), "membership_id": str(mem.id),
+            "version_id": str(uuid.uuid4() if stale else ver.id),
+            "new_code": new_code, "target_id": None, "persist_must_not_merge": prohibit_merge,
+            "effective_at": datetime(2026, month, 1, tzinfo=timezone.utc).isoformat(),
+        }},
+    )
+    session.add(approval)
     session.flush()
 
     prov = CanonicalFieldProvenance(
@@ -290,7 +311,7 @@ def _seed_baseline_active_mapping(session, suffix="01"):
         "peer_version": ver_peer,
         "run": run,
         "pair": pair,
-        "decision": dec_corr,
+        "decision": approval,
         "canonical": canon,
         "membership": mem,
         "field": field,
@@ -303,7 +324,7 @@ def _seed_baseline_active_mapping(session, suffix="01"):
 def test_w08_01_migration_0016_roundtrip_preserves_history_triggers_and_downgrade_guard(
     tmp_path, sqlite_migrate
 ):
-    """0015 -> 0016 -> 0015 -> 0016 preserves all 20 SQLite triggers and refuses lossy downgrade."""
+    """0015 -> 0016 -> 0015 -> 0016 preserves all 22 SQLite triggers and refuses lossy downgrade."""
     db_path = tmp_path / "w08_mig.db"
     sqlite_migrate(db_path, "0015", foreign_keys=True)
     sqlite_migrate(db_path, "0016", foreign_keys=True)
@@ -340,6 +361,7 @@ def test_w08_01_migration_0016_roundtrip_preserves_history_triggers_and_downgrad
                 "trg_prevent_incomplete_source_on_completed_run_insert",
                 "trg_prevent_incomplete_source_on_completed_run_update",
             }
+            expected.update({"trg_prevent_inactive_with_open_membership", "trg_prevent_canonical_redirect_cycle_insert"})
             assert expected.issubset(triggers)
             assert "changed_mapping_manifests" in {
                 r[0] for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))
@@ -377,7 +399,7 @@ def test_w08_01_migration_0016_roundtrip_preserves_history_triggers_and_downgrad
 def test_w08_02_temporal_split_preserves_history_invalidates_field_and_supersedes_export(w08_db):
     """SPLIT closes old membership, creates new membership, invalidates departed CanonicalField, retires empty old entity & supersedes export."""
     _, _, session = w08_db
-    fx = _seed_baseline_active_mapping(session, suffix="SPLIT")
+    fx = _seed_baseline_active_mapping(session, suffix="SPLIT", new_code="CAN-ACC-W08-SPLIT-NEW", month=6)
     svc = TemporalReversalPersistence()
     t_split = datetime(2026, 6, 1, 0, 0, 0, tzinfo=timezone.utc)
 
@@ -553,7 +575,7 @@ def test_w08_04_stale_mapping_and_stale_source_version_blocked(w08_db):
 def test_w08_05_transaction_failure_rolls_back_completely(w08_db, monkeypatch):
     """Simulated mid-transaction failure leaves zero orphan canonical entities, memberships, or manifests."""
     _, _, session = w08_db
-    fx = _seed_baseline_active_mapping(session, suffix="RB")
+    fx = _seed_baseline_active_mapping(session, suffix="RB", new_code="CAN-ACC-W08-ORPHAN")
     svc = TemporalReversalPersistence()
 
     entities_before = session.query(CanonicalEntity).count()
@@ -694,7 +716,7 @@ def test_w08_06_canonical_id_non_reuse_immutability_and_redirect_cycle_preventio
 def test_w08_07_concurrent_correction_produces_no_conflicting_memberships(w08_db):
     """Two concurrent threads racing to split the same active membership never create conflicting links."""
     db_path, _, session = w08_db
-    fx = _seed_baseline_active_mapping(session, suffix="CONC")
+    fx = _seed_baseline_active_mapping(session, suffix="CONC", new_code="CAN-ACC-CONC-WIN1", month=6)
 
     sys_a = session.query(SourceSystem).filter_by(source_code="CRM_A").first()
     rec_x = SourceRecord(
@@ -729,6 +751,8 @@ def test_w08_07_concurrent_correction_produces_no_conflicting_memberships(w08_db
         proposed_at=fx["t0"],
         approved_at=fx["t0"] + timedelta(minutes=10),
         status="APPROVED",
+        evidence_snapshot={"correction": dict(fx["decision"].evidence_snapshot["correction"],
+                                              new_code="CAN-ACC-CONC-WIN2")},
         decision_rationale="Competing concurrent correction",
     )
     session.add(dec2)
@@ -916,7 +940,7 @@ def test_w08_09_emergency_hold_without_decision_and_usable_only_historical_query
 def test_w08_10_rbac_revocation_self_execution_and_access_label_scoping(w08_db):
     """SEC 01, SEC 02, SEC 03 & REV 03: Admin no-write, immediate revocation, no self-execution, and combined-cluster access_label."""
     _, _, session = w08_db
-    fx = _seed_baseline_active_mapping(session, suffix="SEC")
+    fx = _seed_baseline_active_mapping(session, suffix="SEC", month=6)
     svc = TemporalReversalPersistence()
     t_eff = datetime(2026, 6, 1, tzinfo=timezone.utc)
 
@@ -1004,7 +1028,7 @@ def test_w08_10_rbac_revocation_self_execution_and_access_label_scoping(w08_db):
             valid_from=fx["t0"],
             valid_to=None,
             status="USABLE",
-            review_decision_id=fx["decision"].id,
+            review_decision_id=fx["membership"].review_decision_id,
         )
     )
     session.commit()
@@ -1051,7 +1075,7 @@ def test_w08_10_rbac_revocation_self_execution_and_access_label_scoping(w08_db):
 def test_w08_11_cluster_distinctness_must_not_merge_and_conflicting_identifier_recheck(w08_db):
     """MAT 05, MAT 06 & MAT 07: persist_must_not_merge=True creates constraint and blocks re-merging into cluster."""
     _, _, session = w08_db
-    fx = _seed_baseline_active_mapping(session, suffix="MNM")
+    fx = _seed_baseline_active_mapping(session, suffix="MNM", new_code="CAN-ACC-MNM-SPLIT", prohibit_merge=True)
     svc = TemporalReversalPersistence()
 
     # Attach peer_record as a second active member on fx["canonical"]
@@ -1064,7 +1088,7 @@ def test_w08_11_cluster_distinctness_must_not_merge_and_conflicting_identifier_r
             valid_from=fx["t0"],
             valid_to=None,
             status="USABLE",
-            review_decision_id=fx["decision"].id,
+            review_decision_id=fx["membership"].review_decision_id,
         )
     )
     session.commit()
@@ -1101,7 +1125,12 @@ def test_w08_11_cluster_distinctness_must_not_merge_and_conflicting_identifier_r
     session.flush()
     dec2 = ReviewDecision(
         review_task_id=task2.id,
-        decision_type="MERGE",
+        decision_type="SUPERSEDE",
+        evidence_snapshot={"correction": dict(
+            fx["decision"].evidence_snapshot["correction"], membership_id=str(split_res.new_membership_id),
+            new_code=None, target_id=str(fx["canonical"].id), persist_must_not_merge=False,
+            effective_at=datetime(2026, 7, 1, tzinfo=timezone.utc).isoformat(),
+        )},
         proposed_by=fx["steward"].id,
         approved_by=fx["approver"].id,
         proposed_at=fx["t0"],
@@ -1203,3 +1232,134 @@ def test_w08_12_typed_entity_relationship_reversal_and_physical_delete_protectio
             {"id": str(rel.id)},
         )
     session.rollback()
+
+
+def _approved_split(fx, approval):
+    return TemporalCorrectionCommand(
+        source_record_id=fx["record"].id, review_decision_id=approval["decision"].id,
+        expected_active_membership_id=fx["membership"].id,
+        expected_source_record_version_id=fx["version"].id,
+        change_type="SPLIT", reason="Review of approved split",
+        actor_user_id=approval["approver"].id, actor_username=approval["approver"].username,
+        effective_at=datetime(2026, 6, 1, tzinfo=timezone.utc),
+        create_new_canonical_code="CAN-ACC-TARGET1")
+
+
+def test_w08_decision_bound_to_record(w08_db):
+    _check_decision_bound_to_record(w08_db[2])
+
+
+def _check_decision_bound_to_record(s):
+    a, b = _seed_baseline_active_mapping(s, "A", new_code="CAN-ACC-TARGET1", month=6), _seed_baseline_active_mapping(s, "B")
+    assert b["record"].id not in (a["pair"].left_source_record_id, a["pair"].right_source_record_id)
+    before = s.query(ChangedMappingManifest).count()
+    with pytest.raises(ReversalValidationError) as denied:
+        TemporalReversalPersistence().apply_temporal_correction(s, _approved_split(b, a))
+    assert denied.value.code == "DECISION_SCOPE_MISMATCH"
+    cmd = _approved_split(a, a)
+    for change in (dict(review_decision_id=a["membership"].review_decision_id),
+                   dict(create_new_canonical_code="OTHER"), dict(persist_must_not_merge=True),
+                   dict(change_type="UNLINK", create_new_canonical_code=None)):
+        with pytest.raises(ReversalValidationError) as denied:
+            TemporalReversalPersistence().apply_temporal_correction(s, replace(cmd, **change))
+        assert denied.value.code == "DECISION_SCOPE_MISMATCH"
+    # Seed a different immutable approval whose snapshot pins a stale version.
+    stale = _seed_baseline_active_mapping(s, "BADVER", new_code="CAN-ACC-TARGET1", month=6, stale=True)
+    with pytest.raises(ReversalValidationError) as denied:
+        TemporalReversalPersistence().apply_temporal_correction(s, _approved_split(stale, stale))
+    assert denied.value.code == "DECISION_SCOPE_MISMATCH"
+    assert a["membership"].valid_to is None
+    assert b["membership"].valid_to is None
+    assert s.query(ChangedMappingManifest).count() == before
+
+
+def test_w08_replay_changed_target(w08_db):
+    _check_replay_changed_target(w08_db[2])
+
+
+def _check_replay_changed_target(s):
+    a = _seed_baseline_active_mapping(s, "REPLAY", new_code="CAN-ACC-TARGET1", month=6)
+    svc = TemporalReversalPersistence()
+    cmd = _approved_split(a, a)
+    result = svc.apply_temporal_correction(s, cmd)
+    s.commit()
+    assert svc.apply_temporal_correction(s, cmd).manifest_ids == result.manifest_ids
+    with pytest.raises(ReversalConflictError) as denied:
+        svc.apply_temporal_correction(s, replace(cmd, create_new_canonical_code="CAN-ACC-TARGET2"))
+    assert denied.value.code == "REPLAY_MISMATCH"
+
+
+def test_w08_retirement_with_open_usable_membership(w08_db):
+    _check_retirement_with_open_usable_membership(w08_db[2])
+
+
+def _check_retirement_with_open_usable_membership(s):
+    a = _seed_baseline_active_mapping(s, "OPEN")
+    assert a["membership"].status == "USABLE" and a["membership"].valid_to is None
+    with pytest.raises(DBAPIError, match="OPEN_USABLE_MEMBERSHIP"):
+        a["canonical"].status = "RETIRED"
+        s.flush()
+    s.rollback()
+
+
+def test_w08_cycle_35(w08_db):
+    _check_cycle_35(w08_db[2])
+
+
+def _check_cycle_35(s):
+    fx = _seed_baseline_active_mapping(s, "LONG")
+    nodes = [CanonicalEntity(canonical_code=f"CAN-ACC-{i}", entity_type="ACCOUNT", status="ACTIVE") for i in range(35)]
+    s.add_all(nodes)
+    s.flush()
+    for i in range(34):
+        nodes[i].redirect_to_canonical_id = nodes[i+1].id
+        s.flush()
+    # The long path itself is valid. Only the proposed back edge must fail.
+    nodes[0].redirect_to_canonical_id = None
+    s.flush()
+    nodes[0].redirect_to_canonical_id = nodes[1].id
+    s.commit()
+    with pytest.raises(ReversalConflictError) as denied:
+        TemporalReversalPersistence().set_canonical_redirect(
+            s, source_canonical_entity_id=nodes[-1].id, target_canonical_entity_id=nodes[0].id,
+            retirement_reason="would close a cycle", actor_user_id=fx["approver"].id,
+            actor_username=fx["approver"].username,
+        )
+    assert denied.value.code == "CANONICAL_REDIRECT_CYCLE"
+    with pytest.raises(DBAPIError, match="CANONICAL_REDIRECT_CYCLE"):
+        nodes[-1].redirect_to_canonical_id = nodes[0].id
+        s.flush()
+    s.rollback()
+
+    assert nodes[-1].redirect_to_canonical_id is None
+    self_id = uuid.uuid4()
+    with pytest.raises(DBAPIError, match="CANONICAL_REDIRECT_CYCLE"):
+        s.add(CanonicalEntity(id=self_id, canonical_code="SELF", entity_type="ACCOUNT",
+                              status="ACTIVE", redirect_to_canonical_id=self_id))
+        s.flush()
+    s.rollback()
+
+
+def _seed_legacy_cycle(s):
+    nodes = [CanonicalEntity(canonical_code=f"OLD-{i}", entity_type="ACCOUNT", status="ACTIVE")
+             for i in range(35)]
+    s.add_all(nodes)
+    s.flush()
+    for i, node in enumerate(nodes):
+        node.redirect_to_canonical_id = nodes[(i + 1) % len(nodes)].id
+    s.commit()
+
+
+def test_w08_preflight_cycle(tmp_path, sqlite_migrate):
+    path = tmp_path / "legacy.db"
+    sqlite_migrate(path, "0015", foreign_keys=True)
+    engine = _sqlite_engine(path)
+    try:
+        with sessionmaker(bind=engine)() as session:
+            _seed_legacy_cycle(session)
+        with pytest.raises(RuntimeError, match="existing redirect cycle"):
+            sqlite_migrate(path, "0016", foreign_keys=True)
+        with engine.connect() as conn:
+            assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0015"
+    finally:
+        engine.dispose()

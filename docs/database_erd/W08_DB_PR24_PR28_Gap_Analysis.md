@@ -1,6 +1,6 @@
 # W08 DB Gap Analysis: PR #24 (W07) & PR #28 (Migration 0015)
 
-**Ngày đánh giá:** 2026-12-18  
+**Ngày đánh giá:** 2026-12-18<br>
 **Baseline:** `main` (`66cb290`) — Alembic `0001` → `0015` → nâng cấp `0016` (nhánh `feat/w08-db-temporal-reversal-persistence`)
 
 ## 1. Bảng Gap Analysis PR #24 & PR #28 đối chiếu RFP và yêu cầu W08

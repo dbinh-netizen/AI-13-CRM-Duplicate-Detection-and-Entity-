@@ -1,6 +1,6 @@
 # W08 Backend Persistence Integration Guide
 
-**Đối tượng:** Đội Backend phát triển API Split, Unlink, Hold, Relationship Reversal, Correction và Historical Lookup.  
+**Đối tượng:** Đội Backend phát triển API Split, Unlink, Hold, Relationship Reversal, Correction và Historical Lookup.<br>
 **Interface chính:** `backend.canonical.reversal_persistence.TemporalReversalPersistence`
 
 ## 1. Quy ước Transaction Boundary & Locking
@@ -69,3 +69,18 @@ db.commit()
 - **Tra cứu theo mốc thời gian (`as_of`):** `persistence.query_membership_as_of(db, source_record_id, as_of_dt, usable_only=True)`
 - **Tra cứu toàn bộ lịch sử thực thể (memberships, canonical fields, relationships, changed manifests, audit events):** `persistence.query_entity_history(db, canonical_entity_id)`
 - **Chuyển hướng & retire Canonical ID (sau khi đã chuyển hết thành viên `USABLE`):** `persistence.set_canonical_redirect(db, source_canonical_entity_id=..., target_canonical_entity_id=..., retirement_reason=..., actor_user_id=..., actor_username=...)`
+
+## Dữ liệu phê duyệt cần có trước khi gọi persistence
+
+Backend phải lưu phạm vi trong `ReviewDecision.evidence_snapshot["correction"]` ngay khi lập đề xuất để Checker duyệt cùng bằng chứng. Không tự bổ sung từ request thực thi hoặc sửa quyết định lịch sử. Ví dụ cho lệnh SPLIT ở trên, dùng UUID dạng chuỗi và thời điểm UTC ISO 8601.
+
+```python
+correction = {
+    "source_record_id": str(record_id), "version_id": str(current_version_id),
+    "membership_id": str(current_membership_id), "target_id": None,
+    "new_code": "CAN-ACC-NEW-001", "effective_at": None,
+    "persist_must_not_merge": True,
+}
+```
+
+`effective_at=None` áp dụng khi lệnh không chỉ định thời điểm. Với đích có sẵn, dùng `target_id` và đặt `new_code=None`. Đối với UNLINK, cả hai trường đích đều rỗng. Đây là giao diện lưu trữ nội bộ. Việc tạo đề xuất qua API và nghiệm thu luồng người dùng cần được kiểm chứng riêng.

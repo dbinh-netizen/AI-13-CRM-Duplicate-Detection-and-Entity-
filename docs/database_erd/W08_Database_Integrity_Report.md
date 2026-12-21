@@ -1,8 +1,8 @@
 # W08 Database Integrity Report
 
-**Revision hiện tại (HEAD):** `0016` (`0016_w08_reversible_resolution_and_integrity.py`)  
-**Tổng số bảng:** **42 bảng** (38 bảng lõi + 3 bảng `legacy_*` + `alembic_version`)  
-**Tổng số SQLite Triggers bảo vệ:** **20 triggers** (`8` triggers từ `0010`–`0014` + `12` triggers từ `0016`)
+**Revision hiện tại (HEAD):** `0016` (`0016_w08_reversible_resolution_and_integrity.py`)<br>
+**Tổng số bảng:** **42 bảng** (38 bảng lõi + 3 bảng `legacy_*` + `alembic_version`)<br>
+**Tổng số SQLite Triggers bảo vệ:** **22 triggers** (`8` triggers từ `0010`–`0014` + `14` triggers từ `0016`)
 
 ## 1. Tổng hợp lớp bảo vệ toàn vẹn ở tầng CSDL
 
@@ -22,7 +22,7 @@
 
 | Test Scenario | Test Case | Kết quả |
 |---|---|---|
-| **Migration roundtrip (20 SQLite triggers) & lossless downgrade guard** | `test_w08_01_migration_0016_roundtrip_preserves_history_triggers_and_downgrade_guard` | Verified |
+| **Migration roundtrip (22 SQLite triggers) & lossless downgrade guard** | `test_w08_01_migration_0016_roundtrip_preserves_history_triggers_and_downgrade_guard` | Verified |
 | **Temporal SPLIT, field provenance invalidation, zero-member SPLIT retirement, export supersession & no physical delete** | `test_w08_02_temporal_split_preserves_history_invalidates_field_and_supersedes_export` | Verified |
 | **Duplicate activation / idempotency** | `test_w08_03_duplicate_activation_is_idempotent` | Verified |
 | **Stale mapping & stale source version** | `test_w08_04_stale_mapping_and_stale_source_version_blocked` | Verified |
@@ -34,3 +34,7 @@
 | **RBAC admin no-write, immediate revocation, no self-execution & combined-cluster `access_label` scope** | `test_w08_10_rbac_revocation_self_execution_and_access_label_scoping` | Verified |
 | **Cluster `MUST_NOT_MERGE` persistence & conflicting identifier recheck** | `test_w08_11_cluster_distinctness_must_not_merge_and_conflicting_identifier_recheck` | Verified |
 | **Typed `EntityRelationship` temporal reversal & physical delete protection** | `test_w08_12_typed_entity_relationship_reversal_and_physical_delete_protection` | Verified |
+
+### Kiểm tra bổ sung Part 1C
+
+Đóng hết membership USABLE đang mở trước khi đổi thực thể sang trạng thái khác ACTIVE. Trên PostgreSQL việc gắn membership lấy khóa FOR SHARE trên thực thể. Preflight và trigger INSERT/UPDATE duyệt chuỗi chuyển hướng bằng UNION để loại các nút đã gặp. Service theo dõi tập ID đã duyệt. Ca hồi quy 35 nút kiểm tra cả chuỗi hợp lệ và cạnh khép vòng.

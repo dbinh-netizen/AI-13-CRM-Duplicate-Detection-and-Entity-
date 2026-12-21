@@ -1,7 +1,7 @@
 # W08 Temporal Reversal Contract
 
-**Module:** `backend/canonical/reversal_persistence.py`  
-**Schema Revision:** `0016` (`changed_mapping_manifests` + 12 SQLite / 9 PostgreSQL Lifecycle & History Triggers)
+**Module:** `backend/canonical/reversal_persistence.py`<br>
+**Schema Revision:** `0016` (`changed_mapping_manifests` + 14 SQLite / 9 PostgreSQL Lifecycle & History Triggers)
 
 ## 1. Bất biến nghiệp vụ & dữ liệu (Invariants)
 1. **Không xóa vật lý lịch sử (`NO_PHYSICAL_DELETE`):** Mọi bản ghi `canonical_memberships`, `canonical_entities` và `entity_relationships` bị khóa `BEFORE DELETE` ở tầng CSDL. Correction luôn đóng `valid_to = effective_at`, chuyển `status` sang `SUPERSEDED`/`HELD`/`TERMINATED` và tạo bản ghi mới (nếu có).
@@ -45,3 +45,9 @@
 - `set_canonical_redirect(session, *, source_canonical_entity_id, target_canonical_entity_id, retirement_reason, actor_user_id, actor_username, retire_status='RETIRED') -> CanonicalRedirectResult`: Chỉ cho phép redirect khi thực thể nguồn không còn thành viên `USABLE` đang mở và không tạo vòng lặp.
 - `query_membership_as_of(session, source_record_id, as_of, *, usable_only=True) -> HistoricalSnapshot`: Tra cứu đúng thời điểm `as_of`; mặc định `usable_only=True` loại trừ các liên kết `RETRACTED` hoặc đang mở ở trạng thái `HELD` theo đúng `Annex C`.
 - `query_entity_history(session, canonical_entity_id) -> dict`: Trả về đầy đủ `canonical_entity`, `memberships`, `canonical_fields`, `entity_relationships`, `changed_mapping_manifests`, `audit_events`.
+
+## Ràng buộc quyết định và thử lại
+
+- Dùng quyết định APPROVED mới nhất của task PAIR_REVIEW đã RESOLVED, đúng hành động và cặp nguồn. Không dùng lại quyết định ban đầu của membership. Nội dung `correction` phải khớp ví dụ trong hướng dẫn Backend và phiên bản hiện hành. Nếu cặp đã ghim phiên bản thì phải khớp cả phiên bản đó.
+- Với quan hệ, `correction` gồm `relationship_id`, `effective_at`, `from_source_record_id`, `to_source_record_id`, `from_canonical_id`, `to_canonical_id`. Các ID dùng chuỗi hoặc null. Khi có quyết định, các nguồn liên quan phải xác định được và thuộc cặp đã duyệt. Trường hợp không chứng minh được phạm vi trả về `DECISION_SCOPE_MISMATCH`. HOLD khẩn cấp vẫn hỗ trợ thiếu quyết định.
+- Kiểm tra lại quyền khi thử lại. Chỉ trả kết quả cũ khi yêu cầu trùng với nội dung lưu trong audit của thao tác. Thay đổi đích, phiên bản yêu cầu, thời điểm, người thực hiện, lý do hoặc cờ chống ghép lại sẽ bị từ chối với `REPLAY_MISMATCH`. Thiếu bằng chứng cũng từ chối.

@@ -1,6 +1,6 @@
 # W08 PostgreSQL Runtime Verification Report (0015 & 0016)
 
-**Target Engine:** PostgreSQL 15 (`postgres:15-alpine`, ephemeral CI container trong job `postgres-w06-governance`)  
+**Target Engine:** PostgreSQL 15 (`postgres:15-alpine`, ephemeral CI container trong job `postgres-w06-governance`)<br>
 **Verification Suite:** `.github/verification/test_postgresql_w06.py` & `.github/verification/verify_postgresql_w06.py`
 
 ## 1. Bằng chứng kiểm chứng Migration 0015 trên PostgreSQL 15 (PR #28 / `main`)
@@ -25,6 +25,15 @@
    - Thực thi `TemporalReversalPersistence.apply_temporal_correction` (`SPLIT` với `pg_advisory_xact_lock` + `SELECT ... FOR UPDATE`, vô hiệu hóa `CanonicalField` theo provenance, chuyển thực thể rỗng sang `SPLIT`, chặn xóa vật lý `canonical_memberships`).
    - Kiểm chứng `_preflight_downgrade` từ chối `downgrade 0015` khi `changed_mapping_manifests` đang có dữ liệu lịch sử (bảo toàn 100% dữ liệu).
 
-## 3. Ghi chú trung thực về môi trường thực thi
-- Trên máy cục bộ Windows hiện tại: đã chạy kiểm chứng `python .github/verification/verify_postgresql_w06.py --check-plan` xác nhận toàn bộ test plan PostgreSQL thu thập hợp lệ 100%, và chạy thực thi đầy đủ trên SQLite.
-- Runtime container `postgres:15-alpine` cho `PG-W08-01` & `PG-W08-02` được thực thi tự động trên GitHub Actions (`W05 Integration & Test CI / postgres-w06-governance`, `postgres-intake-concurrency`, `verify-integration`) ngay khi push lên nhánh `feat/w08-db-temporal-reversal-persistence`.
+## 3. Kiểm tra Part 1C trong postgres-w06-governance
+
+| Case | Điều kiện |
+|---|---|
+| PG-W08-03 | Từ chối quyết định sai bản ghi, phiên bản, hành động hoặc đích |
+| PG-W08-04 | Thử lại cùng lệnh và từ chối đổi đích |
+| PG-W08-05 | Chặn RETIRED khi còn membership mở |
+| PG-W08-06 | Duyệt chuỗi 35 nút và từ chối vòng ở service, INSERT và UPDATE |
+| PG-W08-07 | Từ chối nâng cấp từ 0015 nếu có vòng dài |
+| PG-W08-08 | Giao dịch gắn membership và giao dịch đổi trạng thái cùng thực thể |
+
+PLAN gồm 72 lựa chọn và 93 case ID. `--check-plan` chỉ xác nhận thu thập. Cần đối chiếu kết quả runtime trên GitHub Actions theo SHA sau khi gửi bản sửa. Kết quả CI của 6b37f72 chỉ áp dụng cho phiên bản trước Part 1C.

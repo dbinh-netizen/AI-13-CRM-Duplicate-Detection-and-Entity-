@@ -51,16 +51,15 @@ def _preflight_upgrade(bind) -> None:
     blockers = []
 
     cycle_row = bind.execute(sa.text("""
-        WITH RECURSIVE chain(start_id, node_id, depth) AS (
-            SELECT id, redirect_to_canonical_id, 1
+        WITH RECURSIVE chain(start_id, node_id) AS (
+            SELECT id, redirect_to_canonical_id
             FROM canonical_entities
             WHERE redirect_to_canonical_id IS NOT NULL
-            UNION ALL
-            SELECT c.start_id, ce.redirect_to_canonical_id, c.depth + 1
+            UNION
+            SELECT c.start_id, ce.redirect_to_canonical_id
             FROM canonical_entities ce
             JOIN chain c ON ce.id = c.node_id
             WHERE ce.redirect_to_canonical_id IS NOT NULL
-              AND c.depth < 32
               AND c.node_id <> c.start_id
         )
         SELECT start_id FROM chain WHERE node_id = start_id LIMIT 1
@@ -186,26 +185,38 @@ def _create_sqlite_triggers() -> None:
         END
     """))
     op.execute(sa.text("""
-        CREATE TRIGGER IF NOT EXISTS trg_prevent_canonical_redirect_cycle
-        BEFORE UPDATE OF redirect_to_canonical_id ON canonical_entities
-        FOR EACH ROW
-        WHEN NEW.redirect_to_canonical_id IS NOT NULL
+        CREATE TRIGGER IF NOT EXISTS trg_prevent_inactive_with_open_membership
+        BEFORE UPDATE OF status ON canonical_entities
+        WHEN NEW.status <> 'ACTIVE' AND EXISTS (
+            SELECT 1 FROM canonical_memberships WHERE canonical_entity_id = OLD.id
+            AND status = 'USABLE' AND valid_to IS NULL
+        )
         BEGIN
-            SELECT RAISE(ABORT, 'CANONICAL_REDIRECT_CYCLE: redirect chain creates a cycle')
-            WHERE EXISTS (
-                WITH RECURSIVE chain(node_id, depth) AS (
-                    SELECT NEW.redirect_to_canonical_id, 1
-                    UNION ALL
-                    SELECT ce.redirect_to_canonical_id, c.depth + 1
-                    FROM canonical_entities ce
-                    JOIN chain c ON ce.id = c.node_id
-                    WHERE ce.redirect_to_canonical_id IS NOT NULL
-                      AND c.depth < 32
-                )
-                SELECT 1 FROM chain WHERE node_id = NEW.id
-            );
+            SELECT RAISE(ABORT, 'OPEN_USABLE_MEMBERSHIP: close memberships first');
         END
     """))
+    # UNION deduplicates visited nodes, including cycles beyond 32 hops.
+    for suffix, event in (("", "UPDATE OF redirect_to_canonical_id"), ("_insert", "INSERT")):
+        op.execute(sa.text(f"""
+            CREATE TRIGGER IF NOT EXISTS trg_prevent_canonical_redirect_cycle{suffix}
+            BEFORE {event} ON canonical_entities
+            FOR EACH ROW
+            WHEN NEW.redirect_to_canonical_id IS NOT NULL
+            BEGIN
+                SELECT RAISE(ABORT, 'CANONICAL_REDIRECT_CYCLE: redirect chain creates a cycle')
+                WHERE EXISTS (
+                    WITH RECURSIVE chain(node_id) AS (
+                        SELECT NEW.redirect_to_canonical_id
+                        UNION
+                        SELECT ce.redirect_to_canonical_id
+                        FROM canonical_entities ce
+                        JOIN chain c ON ce.id = c.node_id
+                        WHERE ce.redirect_to_canonical_id IS NOT NULL
+                    )
+                    SELECT 1 FROM chain WHERE node_id = NEW.id
+                );
+            END
+        """))
     op.execute(sa.text("""
         CREATE TRIGGER IF NOT EXISTS trg_prevent_usable_membership_on_inactive_canonical_insert
         BEFORE INSERT ON canonical_memberships
@@ -340,6 +351,12 @@ def _create_postgresql_triggers() -> None:
     op.execute(sa.text("""
         CREATE OR REPLACE FUNCTION fn_prevent_canonical_id_reactivation() RETURNS TRIGGER AS $$
         BEGIN
+            IF NEW.status <> 'ACTIVE' AND EXISTS (
+                SELECT 1 FROM canonical_memberships WHERE canonical_entity_id = OLD.id
+                AND status = 'USABLE' AND valid_to IS NULL
+            ) THEN
+                RAISE EXCEPTION 'OPEN_USABLE_MEMBERSHIP: close memberships first';
+            END IF;
             IF OLD.status IN ('RETIRED', 'MERGED', 'SPLIT', 'ARCHIVED') AND NEW.status = 'ACTIVE' THEN
                 RAISE EXCEPTION 'CANONICAL_ID_NON_REUSE: retired/merged/split/archived canonical entity cannot be reactivated';
             END IF;
@@ -360,14 +377,13 @@ def _create_postgresql_triggers() -> None:
         BEGIN
             IF NEW.redirect_to_canonical_id IS NOT NULL THEN
                 PERFORM pg_advisory_xact_lock(7080016);
-                WITH RECURSIVE chain(node_id, depth) AS (
-                    SELECT NEW.redirect_to_canonical_id, 1
-                    UNION ALL
-                    SELECT ce.redirect_to_canonical_id, c.depth + 1
+                WITH RECURSIVE chain(node_id) AS (
+                    SELECT NEW.redirect_to_canonical_id
+                    UNION
+                    SELECT ce.redirect_to_canonical_id
                     FROM canonical_entities ce
                     JOIN chain c ON ce.id = c.node_id
                     WHERE ce.redirect_to_canonical_id IS NOT NULL
-                      AND c.depth < 32
                 )
                 SELECT EXISTS(SELECT 1 FROM chain WHERE node_id = NEW.id) INTO has_cycle;
                 IF has_cycle THEN
@@ -388,6 +404,7 @@ def _create_postgresql_triggers() -> None:
         CREATE OR REPLACE FUNCTION fn_prevent_usable_membership_on_inactive_canonical() RETURNS TRIGGER AS $$
         BEGIN
             IF NEW.status = 'USABLE' AND (TG_OP = 'INSERT' OR NEW.valid_to IS NULL) THEN
+                PERFORM 1 FROM canonical_entities WHERE id = NEW.canonical_entity_id FOR SHARE;
                 IF EXISTS (
                     SELECT 1 FROM canonical_entities ce
                     WHERE ce.id = NEW.canonical_entity_id
@@ -491,6 +508,8 @@ def downgrade() -> None:
             "trg_prevent_membership_physical_delete",
             "trg_prevent_usable_membership_on_inactive_canonical_update",
             "trg_prevent_usable_membership_on_inactive_canonical_insert",
+            "trg_prevent_inactive_with_open_membership",
+            "trg_prevent_canonical_redirect_cycle_insert",
             "trg_prevent_canonical_redirect_cycle",
             "trg_prevent_canonical_id_reactivation",
             "trg_prevent_canonical_id_mutation",

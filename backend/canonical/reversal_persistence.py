@@ -62,7 +62,7 @@ from backend.models.governance import (
 )
 from backend.models.intake import SourceRecord, SourceRecordVersion
 from backend.models.matching import CandidatePair, CandidatePairEvidence
-from backend.models.review import PairDecisionConstraint, ReviewDecision
+from backend.models.review import PairDecisionConstraint, ReviewDecision, ReviewTask
 
 
 DEFAULT_UNSCOPED_ACCESS_LABELS = {"internal_sales"}
@@ -500,6 +500,35 @@ class TemporalReversalPersistence:
             )
         return decision
 
+    @staticmethod
+    def _check_binding(session, decision, action, original_id, source_ids, binding):
+        task = session.get(ReviewTask, decision.review_task_id)
+        pair = session.get(CandidatePair, task.candidate_pair_id) if task and task.candidate_pair_id else None
+        snapshot = decision.evidence_snapshot
+        # Some historical pairs have no pinned versions. Never override a pin that exists.
+        pins = {
+            str(pair.left_source_record_id): pair.left_source_record_version_id,
+            str(pair.right_source_record_id): pair.right_source_record_version_id,
+        } if pair else {}
+        pin = pins.get(binding.get("source_record_id"))
+        if (
+            decision.id == original_id or not decision.is_latest or decision.decision_type != action
+            or not task or task.status != "RESOLVED" or task.task_type != "PAIR_REVIEW"
+            or not pair or not source_ids
+            or not source_ids.issubset({pair.left_source_record_id, pair.right_source_record_id})
+            or (pin is not None and str(pin) != binding["version_id"])
+            or not isinstance(snapshot, dict) or snapshot.get("correction") != binding
+        ):
+            raise ReversalValidationError("DECISION_SCOPE_MISMATCH", "Approval does not match this correction.")
+
+    @staticmethod
+    def _check_replay(session, event_type, target_id, request):
+        events = session.scalars(select(AuditEvent).where(
+            AuditEvent.event_type == event_type, AuditEvent.target_entity_id == str(target_id)
+        )).all()
+        if len(events) != 1 or events[0].details_payload.get("request") != request:
+            raise ReversalConflictError("REPLAY_MISMATCH", "Stored correction differs from request.")
+
     def apply_temporal_correction(
         self,
         session: Session,
@@ -554,6 +583,17 @@ class TemporalReversalPersistence:
             else None
         )
         effective_at = self._ensure_utc(cmd.effective_at)
+        binding = {
+            "source_record_id": str(rec_id), "membership_id": str(expected_mem_id),
+            "target_id": str(target_uuid_opt) if target_uuid_opt else None,
+            "new_code": cmd.create_new_canonical_code,
+            "effective_at": effective_at.isoformat() if cmd.effective_at else None,
+            "persist_must_not_merge": cmd.persist_must_not_merge,
+        }
+        request = dict(binding, actor=str(actor_id), reason=cmd.reason.strip(),
+                       decision=str(dec_id) if dec_id else None,
+                       expected_version=str(self._to_uuid(cmd.expected_source_record_version_id))
+                       if cmd.expected_source_record_version_id is not None else None)
 
         try:
             with session.begin_nested():
@@ -601,6 +641,7 @@ class TemporalReversalPersistence:
                         involved_records=[source_rec],
                     )
                     first = existing_manifests[0]
+                    self._check_replay(session, f"TEMPORAL_REVERSAL_{change_type}", first.old_membership_id, request)
                     old_ent = session.get(CanonicalEntity, first.old_canonical_entity_id)
                     return TemporalCorrectionResult(
                         source_record_id=str(rec_id),
@@ -676,6 +717,12 @@ class TemporalReversalPersistence:
                 pinned_version_id = (
                     current_version.id if current_version is not None else old_mem.source_record_version_id
                 )
+
+                if decision is not None:
+                    if current_version is None:
+                        raise ReversalValidationError("DECISION_SCOPE_MISMATCH", "Missing current version.")
+                    self._check_binding(session, decision, change_type, old_mem.review_decision_id,
+                                        {rec_id}, dict(binding, version_id=str(current_version.id)))
 
                 # 4. Validate half-open temporal boundary: effective_at > old_mem.valid_from
                 old_valid_from = self._ensure_utc(old_mem.valid_from)
@@ -883,6 +930,7 @@ class TemporalReversalPersistence:
                     target_entity_id=str(old_mem.id),
                     action=self._ACTION_MAP[change_type],
                     details_payload={
+                        "request": request,
                         "source_record_id": str(rec_id),
                         "source_record_version_id": str(pinned_version_id) if pinned_version_id else None,
                         "old_canonical_entity_id": str(old_mem.canonical_entity_id),
@@ -987,7 +1035,17 @@ class TemporalReversalPersistence:
                     involved_records={r.id: r for r in involved_recs}.values(),
                 )
 
-                if rel.status == target_status and rel.valid_to is not None and rel.review_decision_id == dec_id:
+                binding = {
+                    "relationship_id": str(rel.id),
+                    "effective_at": eff_utc.isoformat() if effective_at else None,
+                    **{key: str(getattr(rel, key)) if getattr(rel, key) else None
+                       for key in ("from_source_record_id", "to_source_record_id",
+                                   "from_canonical_id", "to_canonical_id")},
+                }
+                request = dict(binding, actor=str(actor_id), reason=reason.strip(),
+                               decision=str(dec_id) if dec_id else None)
+                if rel.status == target_status and rel.valid_to is not None:
+                    self._check_replay(session, f"RELATIONSHIP_REVERSAL_{chg}", rel.id, request)
                     return RelationshipReversalResult(
                         relationship_id=str(rel.id),
                         change_type=chg,
@@ -996,6 +1054,10 @@ class TemporalReversalPersistence:
                         audit_event_id=None,
                         idempotent_replay=True,
                     )
+
+                if decision is not None:
+                    endpoints = {record.id for record in involved_recs}
+                    self._check_binding(session, decision, chg, rel.review_decision_id, endpoints, binding)
 
                 rel_valid_from = self._ensure_utc(rel.valid_from)
                 if eff_utc <= rel_valid_from:
@@ -1020,6 +1082,7 @@ class TemporalReversalPersistence:
                     target_entity_id=str(rel.id),
                     action=chg,
                     details_payload={
+                        "request": request,
                         "relationship_id": str(rel.id),
                         "relationship_type": rel.relationship_type,
                         "from_canonical_id": str(rel.from_canonical_id) if rel.from_canonical_id else None,
@@ -1105,8 +1168,7 @@ class TemporalReversalPersistence:
                 # Traverse redirect chain to prevent multi-hop cycles (also enforced by 0016 DB trigger)
                 visited = {src_id}
                 curr: Optional[CanonicalEntity] = tgt
-                depth = 0
-                while curr is not None and depth < 32:
+                while curr is not None:
                     if curr.id in visited:
                         raise ReversalConflictError(
                             "CANONICAL_REDIRECT_CYCLE",
@@ -1116,7 +1178,6 @@ class TemporalReversalPersistence:
                     if curr.redirect_to_canonical_id is None:
                         break
                     curr = session.get(CanonicalEntity, curr.redirect_to_canonical_id)
-                    depth += 1
 
                 now = datetime.now(timezone.utc)
                 src.status = retire_status

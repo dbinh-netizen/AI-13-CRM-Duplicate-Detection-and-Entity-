@@ -2009,7 +2009,7 @@ def test_w08_postgresql_0016_temporal_reversal_and_downgrade_guard(postgres):
     with postgres.database() as engine:
         postgres.migrate(engine, "0016")
         with Session(engine) as session:
-            fx = _seed_baseline_active_mapping(session, suffix="PGW08")
+            fx = _seed_baseline_active_mapping(session, suffix="PGW08", new_code="CAN-ACC-PGW08-NEW", month=6)
             svc = TemporalReversalPersistence()
             res = svc.apply_temporal_correction(
                 session,
@@ -2041,3 +2041,82 @@ def test_w08_postgresql_0016_temporal_reversal_and_downgrade_guard(postgres):
         with pytest.raises(RuntimeError, match="changed_mapping_manifests contains 1 row"):
             postgres.migrate(engine, "0015", downgrade=True)
         assert _revision(engine) == "0016"
+
+
+def test_w08_postgresql_decision_bound_to_record(postgres):
+    from test_w08_temporal_reversal_persistence import _check_decision_bound_to_record
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0016")
+        with Session(engine) as session:
+            _check_decision_bound_to_record(session)
+
+
+def test_w08_postgresql_replay_changed_target(postgres):
+    from test_w08_temporal_reversal_persistence import _check_replay_changed_target
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0016")
+        with Session(engine) as session:
+            _check_replay_changed_target(session)
+
+
+def test_w08_postgresql_retirement_with_open_usable_membership(postgres):
+    from test_w08_temporal_reversal_persistence import _check_retirement_with_open_usable_membership
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0016")
+        with Session(engine) as session:
+            _check_retirement_with_open_usable_membership(session)
+
+
+def test_w08_postgresql_cycle_35(postgres):
+    from test_w08_temporal_reversal_persistence import _check_cycle_35
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0016")
+        with Session(engine) as session:
+            _check_cycle_35(session)
+
+
+def test_w08_postgresql_preflight_cycle(postgres):
+    from test_w08_temporal_reversal_persistence import _seed_legacy_cycle
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0015")
+        with Session(engine) as session:
+            _seed_legacy_cycle(session)
+        with pytest.raises(RuntimeError, match="existing redirect cycle"):
+            postgres.migrate(engine, "0016")
+        with engine.connect() as conn:
+            assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0015"
+
+
+def test_w08_postgresql_attach_vs_retire(postgres):
+    from test_w08_temporal_reversal_persistence import _seed_baseline_active_mapping
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0016")
+        with Session(engine) as writer, Session(engine) as retire:
+            fx = _seed_baseline_active_mapping(writer, "LOCK")
+            target = CanonicalEntity(canonical_code="LOCK-TARGET", entity_type="ACCOUNT", status="ACTIVE")
+            writer.add(target)
+            writer.commit()
+            target_id = target.id
+            writer.add(CanonicalMembership(
+                canonical_entity_id=target_id, source_record_id=fx["peer_record"].id,
+                source_record_version_id=fx["peer_version"].id, entity_type="ACCOUNT",
+                valid_from=fx["t0"], status="USABLE",
+            ))
+            writer.flush()
+            retire.execute(text("SET LOCAL lock_timeout = '500ms'"))
+            with pytest.raises(DBAPIError) as blocked:
+                retire.get(CanonicalEntity, target_id).status = "RETIRED"
+                retire.flush()
+            assert sqlstate(blocked.value) == "55P03"
+            retire.rollback()
+            writer.commit()
+            with pytest.raises(DBAPIError, match="OPEN_USABLE_MEMBERSHIP"):
+                retire.get(CanonicalEntity, target_id).status = "RETIRED"
+                retire.flush()
+            retire.rollback()
