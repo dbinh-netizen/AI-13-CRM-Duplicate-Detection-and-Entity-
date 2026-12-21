@@ -50,7 +50,7 @@ from backend.models.canonical import (
     EntityRelationship,
 )
 
-# Domain 6 & 7: Governance, Audit & Export (7 tables: 5 Domain 6 + 2 Domain 7)
+# Domain 6 & 7: Governance, Audit & Export (8 tables: 5 Domain 6 + 3 Domain 7)
 from backend.models.governance import (
     AuditEvent,
     RetentionPolicy,
@@ -59,6 +59,7 @@ from backend.models.governance import (
     LegalHold,
     ExportJob,
     ExportManifestItem,
+    ChangedMappingManifest,
 )
 
 # Legacy Staging Tables (3 tables - Staging Layer)
@@ -99,7 +100,7 @@ DOMAIN_6_GOVERNANCE_AUDIT = [
 ]
 
 DOMAIN_7_EXPORT_DOWNSTREAM = [
-    "export_jobs", "export_manifest_items"
+    "export_jobs", "export_manifest_items", "changed_mapping_manifests"
 ]
 
 TARGET_TABLES = (
@@ -136,7 +137,7 @@ __all__ = [
     "CanonicalFieldProvenance", "EntityRelationship",
     # Domain 6 & 7
     "AuditEvent", "RetentionPolicy", "DeletionLedger", "DeletionErasureMetadata",
-    "LegalHold", "ExportJob", "ExportManifestItem",
+    "LegalHold", "ExportJob", "ExportManifestItem", "ChangedMappingManifest",
     # Legacy
     "LegacySourceRecord", "LegacyCandidatePair", "LegacyAuditLog",
     # Metadata collections

@@ -146,8 +146,8 @@ def test_w06_01_alembic_fresh_migration_to_head(migrated_db):
     insp = inspect(eng)
     tables = set(insp.get_table_names())
 
-    # 37 core (incl. user_access_scopes, user_security_states, deletion_erasure_metadata, legal_holds from 0015) + 3 legacy + 1 alembic_version = 41
-    assert len(tables) == 41
+    # 38 core (incl. 0015 & 0016 tables) + 3 legacy + 1 alembic_version = 42
+    assert len(tables) == 42
     assert "alembic_version" in tables
     assert {"legacy_source_records", "legacy_candidate_pairs", "legacy_audit_logs"}.issubset(tables)
 

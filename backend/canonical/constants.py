@@ -13,6 +13,7 @@ class CanonicalStatus(str, Enum):
     MERGED = "MERGED"
     SPLIT = "SPLIT"
     ARCHIVED = "ARCHIVED"
+    RETIRED = "RETIRED"
 
 
 class MembershipStatus(str, Enum):
