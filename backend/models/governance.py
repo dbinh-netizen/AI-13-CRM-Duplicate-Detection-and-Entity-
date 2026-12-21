@@ -138,3 +138,31 @@ class ExportManifestItem(Base):
     canonical_entity_id = Column(GUIDType, nullable=False, index=True)
     is_superseded = Column(Boolean, nullable=False, default=False)
     created_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class ChangedMappingManifest(Base):
+    """REV 06, REV 07 & W08: Records every reversal/correction or emergency material-change HOLD delta."""
+    __tablename__ = "changed_mapping_manifests"
+    __table_args__ = (
+        CheckConstraint(
+            "change_type IN ('SPLIT', 'UNLINK', 'HOLD', 'RETIRE', 'SUPERSEDE')",
+            name="chk_changed_manifest_type",
+        ),
+        CheckConstraint(
+            "change_type = 'HOLD' OR review_decision_id IS NOT NULL",
+            name="chk_manifest_decision_required_unless_hold",
+        ),
+    )
+
+    id = Column(GUIDType, primary_key=True, default=uuid.uuid4)
+    source_record_id = Column(GUIDType, ForeignKey("source_records.id", ondelete="RESTRICT"), nullable=False, index=True)
+    old_canonical_entity_id = Column(GUIDType, ForeignKey("canonical_entities.id", ondelete="RESTRICT"), nullable=False, index=True)
+    new_canonical_entity_id = Column(GUIDType, ForeignKey("canonical_entities.id", ondelete="RESTRICT"), nullable=True, index=True)
+    old_membership_id = Column(GUIDType, ForeignKey("canonical_memberships.id", ondelete="RESTRICT"), nullable=False, index=True)
+    new_membership_id = Column(GUIDType, ForeignKey("canonical_memberships.id", ondelete="RESTRICT"), nullable=True, index=True)
+    review_decision_id = Column(GUIDType, ForeignKey("review_decisions.id", ondelete="RESTRICT"), nullable=True, index=True)
+    affected_export_job_id = Column(GUIDType, ForeignKey("export_jobs.id", ondelete="SET NULL"), nullable=True, index=True)
+    change_type = Column(String(50), nullable=False, index=True)
+    reason = Column(Text, nullable=False)
+    notified_at = Column(ISOUtcDateTime, nullable=True)
+    created_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc), index=True)

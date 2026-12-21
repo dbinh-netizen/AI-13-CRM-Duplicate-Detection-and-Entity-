@@ -175,7 +175,8 @@ def _historical_database(postgres, engine):
 def test_fresh_database(postgres):
     graph = ScriptDirectory.from_config(postgres.config())
     heads = graph.get_heads()
-    assert heads == ["0015"]
+    assert heads == ["0016"]
+    assert graph.get_revision("0016").down_revision == "0015"
     assert graph.get_revision("0015").down_revision == "0014"
     assert graph.get_revision("0014").down_revision == "0013"
     assert graph.get_revision("0013").down_revision == "0012"
@@ -185,7 +186,7 @@ def test_fresh_database(postgres):
     with postgres.database() as engine:
         assert _revision(engine) is None
         postgres.migrate(engine, heads[0])
-        assert _revision(engine) == "0015"
+        assert _revision(engine) == "0016"
         with engine.connect() as db:
             verify_revision(db, graph)
         catalog = inspect(engine)
@@ -194,6 +195,7 @@ def test_fresh_database(postgres):
             "user_security_states",
             "deletion_erasure_metadata",
             "legal_holds",
+            "changed_mapping_manifests",
         } <= set(catalog.get_table_names())
         assert "uq_run_source_per_system" in {
             item["name"] for item in catalog.get_unique_constraints("run_sources")
@@ -1756,7 +1758,7 @@ def test_pg28_upgrade_and_guard(postgres):
                 "VALUES (:id, 'EXPORT_JOBS_RETENTION', 'export_jobs', 47, 'ARCHIVE', TRUE, CURRENT_TIMESTAMP)"
             ), {"id": uuid4()})
             original = set(_retention_rows(db))
-        postgres.migrate(engine)
+        postgres.migrate(engine, "0015")
         assert _revision(engine) == "0015"
         assert VERSION_TRIGGER in _trigger_events(engine)
         assert _w07_membership_snapshot(engine, source) == history
@@ -1795,7 +1797,7 @@ def test_pg28_duplicate_preflight(postgres):
                         db.execute(text("SELECT * FROM run_sources ORDER BY id")).all())
         before = snapshot()
         with pytest.raises(RuntimeError, match="uq_run_source_per_system"):
-            postgres.migrate(engine)
+            postgres.migrate(engine, "0015")
         assert _revision(engine) == "0014" and snapshot() == before
 
 
@@ -1803,7 +1805,7 @@ def test_pg28_scope_defaults_and_history(postgres):
     from test_rfp_db_compliance_0015 import _check_scope_keys, _check_ledger_defaults, _check_unlink_history
 
     with postgres.database() as engine:
-        postgres.migrate(engine)
+        postgres.migrate(engine, "0015")
         with Session(engine) as db:
             _check_scope_keys(db)
             _check_ledger_defaults(db)
@@ -1848,7 +1850,7 @@ def test_pg28_non_admin_roundtrip(postgres):
         with engine.begin() as db:
             _remove_administrator_role(db)
             original = set(_retention_rows(db))
-        postgres.migrate(engine)
+        postgres.migrate(engine, "0015")
         with engine.begin() as db:
             seeded = set(_retention_rows(db)) - original
             assert len(seeded) == 5 and all(row[6] is False for row in seeded)
@@ -1864,3 +1866,257 @@ def test_pg28_non_admin_roundtrip(postgres):
             assert _w07_pg_constraint_exists(engine, "excl_canonical_membership_no_overlap")
             with engine.connect() as db:
                 assert _retention_rows(db) == policies
+
+
+def test_w08_postgresql_0016_reversal_and_lifecycle_triggers(postgres):
+    """Verify migration 0016 on PostgreSQL 15: roundtrip, redirect cycle, immutability, non-reuse, incomplete run & delete guards."""
+    from backend.models.intake import MatchingRun, RunSource
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0016")
+        assert _revision(engine) == "0016"
+        assert "changed_mapping_manifests" in set(inspect(engine).get_table_names())
+
+        # Clean empty-manifest downgrade/re-upgrade roundtrip first
+        postgres.migrate(engine, "0015", downgrade=True)
+        assert _revision(engine) == "0015"
+        assert "changed_mapping_manifests" not in set(inspect(engine).get_table_names())
+        postgres.migrate(engine, "0016")
+        assert _revision(engine) == "0016"
+
+        with Session(engine) as session:
+            e1 = CanonicalEntity(canonical_code="CAN-ACC-PG16-1", entity_type="ACCOUNT", status="ACTIVE")
+            e2 = CanonicalEntity(canonical_code="CAN-ACC-PG16-2", entity_type="ACCOUNT", status="ACTIVE")
+            c1 = CanonicalEntity(canonical_code="CAN-CON-PG16-1", entity_type="CONTACT", status="ACTIVE")
+            session.add_all([e1, e2, c1])
+            session.commit()
+
+            e1.status = "RETIRED"
+            e1.redirect_to_canonical_id = e2.id
+            session.commit()
+
+            # 1. Redirect cycle e2 -> e1 blocked by 0016 PostgreSQL trigger
+            e2.redirect_to_canonical_id = e1.id
+            with pytest.raises(DBAPIError, match="CANONICAL_REDIRECT_CYCLE"):
+                session.flush()
+            session.rollback()
+
+            # 2. Reactivating RETIRED canonical entity blocked by 0016 PostgreSQL trigger
+            with pytest.raises(DBAPIError, match="CANONICAL_ID_NON_REUSE"):
+                session.execute(
+                    text("UPDATE canonical_entities SET status = 'ACTIVE' WHERE id = :id"),
+                    {"id": e1.id},
+                )
+            session.rollback()
+
+            # 3. Mutating canonical_code blocked by 0016 PostgreSQL trigger
+            with pytest.raises(DBAPIError, match="CANONICAL_ID_IMMUTABLE"):
+                session.execute(
+                    text("UPDATE canonical_entities SET canonical_code = 'CAN-ACC-MUTATED' WHERE id = :id"),
+                    {"id": e2.id},
+                )
+            session.rollback()
+
+            # 4. Physical delete of canonical_entities blocked by 0016 PostgreSQL trigger
+            with pytest.raises(DBAPIError, match="CANONICAL_ID_NON_REUSE"):
+                session.execute(
+                    text("DELETE FROM canonical_entities WHERE id = :id"),
+                    {"id": e1.id},
+                )
+            session.rollback()
+
+            # 5. Attaching USABLE membership to RETIRED entity blocked by 0016 PostgreSQL trigger
+            sys_a = session.query(SourceSystem).filter_by(source_code="CRM_A").one()
+            batch = ImportBatch(
+                batch_code="PG16-B1",
+                source_system_id=sys_a.id,
+                batch_type="FULL",
+                file_name="pg16.csv",
+                file_checksum="chk-pg16",
+                file_size_bytes=128,
+                total_rows_received=1,
+                total_rows_valid=1,
+                status="COMPLETED",
+            )
+            session.add(batch)
+            session.flush()
+            rec = SourceRecord(
+                source_system_id=sys_a.id,
+                entity_type="ACCOUNT",
+                source_key="PG16-REC-1",
+                import_batch_id=batch.id,
+                status="ACTIVE",
+            )
+            rel = EntityRelationship(
+                from_canonical_id=c1.id,
+                to_canonical_id=e2.id,
+                relationship_type="PRIMARY_EMPLOYER",
+                valid_from=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                status="ACTIVE",
+            )
+            run = MatchingRun(run_code="PG16-RUN-INC", entity_pool="ACCOUNT", status="RUNNING")
+            session.add_all([rec, rel, run])
+            session.flush()
+            session.add(
+                RunSource(
+                    matching_run_id=run.id,
+                    import_batch_id=batch.id,
+                    source_system_id=sys_a.id,
+                    snapshot_cutoff=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                    is_complete=False,
+                )
+            )
+            session.commit()
+
+            session.add(
+                CanonicalMembership(
+                    canonical_entity_id=e1.id,
+                    source_record_id=rec.id,
+                    entity_type="ACCOUNT",
+                    valid_from=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                    status="USABLE",
+                )
+            )
+            with pytest.raises(DBAPIError, match="CANONICAL_ID_NON_REUSE"):
+                session.flush()
+            session.rollback()
+
+            # 6. Physical delete of entity_relationships blocked by 0016 PostgreSQL trigger
+            with pytest.raises(DBAPIError, match="TEMPORAL_HISTORY_PROTECTED"):
+                session.execute(
+                    text("DELETE FROM entity_relationships WHERE id = :id"),
+                    {"id": rel.id},
+                )
+            session.rollback()
+
+            # 7. Completing MatchingRun with incomplete RunSource blocked by 0016 PostgreSQL trigger
+            with pytest.raises(DBAPIError, match="INCOMPLETE_RUN_VIOLATION"):
+                session.execute(
+                    text("UPDATE matching_runs SET status = 'COMPLETED' WHERE id = :id"),
+                    {"id": run.id},
+                )
+            session.rollback()
+
+
+def test_w08_postgresql_0016_temporal_reversal_and_downgrade_guard(postgres):
+    """Verify TemporalReversalPersistence SPLIT/HOLD locking & lossless downgrade guard on PostgreSQL 15."""
+    from backend.canonical.reversal_persistence import (
+        TemporalCorrectionCommand,
+        TemporalReversalPersistence,
+    )
+    from test_w08_temporal_reversal_persistence import _seed_baseline_active_mapping
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0016")
+        with Session(engine) as session:
+            fx = _seed_baseline_active_mapping(session, suffix="PGW08", new_code="CAN-ACC-PGW08-NEW", month=6)
+            svc = TemporalReversalPersistence()
+            res = svc.apply_temporal_correction(
+                session,
+                TemporalCorrectionCommand(
+                    source_record_id=fx["record"].id,
+                    review_decision_id=fx["decision"].id,
+                    expected_active_membership_id=fx["membership"].id,
+                    expected_source_record_version_id=fx["version"].id,
+                    change_type="SPLIT",
+                    reason="PostgreSQL 15 verified temporal split",
+                    actor_user_id=fx["approver"].id,
+                    actor_username=fx["approver"].username,
+                    effective_at=datetime(2026, 6, 1, tzinfo=timezone.utc),
+                    create_new_canonical_code="CAN-ACC-PGW08-NEW",
+                ),
+            )
+            session.commit()
+            assert not res.idempotent_replay
+            assert res.old_canonical_entity_status == "SPLIT"
+            assert str(fx["field"].id) in res.invalidated_canonical_field_ids
+
+            with pytest.raises(DBAPIError, match="TEMPORAL_HISTORY_PROTECTED"):
+                session.execute(
+                    text("DELETE FROM canonical_memberships WHERE id = :id"),
+                    {"id": fx["membership"].id},
+                )
+            session.rollback()
+
+        with pytest.raises(RuntimeError, match="changed_mapping_manifests contains 1 row"):
+            postgres.migrate(engine, "0015", downgrade=True)
+        assert _revision(engine) == "0016"
+
+
+def test_w08_postgresql_decision_bound_to_record(postgres):
+    from test_w08_temporal_reversal_persistence import _check_decision_bound_to_record
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0016")
+        with Session(engine) as session:
+            _check_decision_bound_to_record(session)
+
+
+def test_w08_postgresql_replay_changed_target(postgres):
+    from test_w08_temporal_reversal_persistence import _check_replay_changed_target
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0016")
+        with Session(engine) as session:
+            _check_replay_changed_target(session)
+
+
+def test_w08_postgresql_retirement_with_open_usable_membership(postgres):
+    from test_w08_temporal_reversal_persistence import _check_retirement_with_open_usable_membership
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0016")
+        with Session(engine) as session:
+            _check_retirement_with_open_usable_membership(session)
+
+
+def test_w08_postgresql_cycle_35(postgres):
+    from test_w08_temporal_reversal_persistence import _check_cycle_35
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0016")
+        with Session(engine) as session:
+            _check_cycle_35(session)
+
+
+def test_w08_postgresql_preflight_cycle(postgres):
+    from test_w08_temporal_reversal_persistence import _seed_legacy_cycle
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0015")
+        with Session(engine) as session:
+            _seed_legacy_cycle(session)
+        with pytest.raises(RuntimeError, match="existing redirect cycle"):
+            postgres.migrate(engine, "0016")
+        with engine.connect() as conn:
+            assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0015"
+
+
+def test_w08_postgresql_attach_vs_retire(postgres):
+    from test_w08_temporal_reversal_persistence import _seed_baseline_active_mapping
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0016")
+        with Session(engine) as writer, Session(engine) as retire:
+            fx = _seed_baseline_active_mapping(writer, "LOCK")
+            target = CanonicalEntity(canonical_code="LOCK-TARGET", entity_type="ACCOUNT", status="ACTIVE")
+            writer.add(target)
+            writer.commit()
+            target_id = target.id
+            writer.add(CanonicalMembership(
+                canonical_entity_id=target_id, source_record_id=fx["peer_record"].id,
+                source_record_version_id=fx["peer_version"].id, entity_type="ACCOUNT",
+                valid_from=fx["t0"], status="USABLE",
+            ))
+            writer.flush()
+            retire.execute(text("SET LOCAL lock_timeout = '500ms'"))
+            with pytest.raises(DBAPIError) as blocked:
+                retire.get(CanonicalEntity, target_id).status = "RETIRED"
+                retire.flush()
+            assert sqlstate(blocked.value) == "55P03"
+            retire.rollback()
+            writer.commit()
+            with pytest.raises(DBAPIError, match="OPEN_USABLE_MEMBERSHIP"):
+                retire.get(CanonicalEntity, target_id).status = "RETIRED"
+                retire.flush()
+            retire.rollback()

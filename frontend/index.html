@@ -2327,7 +2327,7 @@
         class="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex flex-wrap items-center justify-between gap-3">
         <div class="text-[11px] text-slate-500 dark:text-slate-400">
           <i class="fa-solid fa-shield-halved text-brand-600 mr-1"></i>
-          Gửi quyết định trực tiếp lên <code class="font-mono">POST /api/review/tasks/{task_id}/adjudicate</code>
+          Chỉ gửi quyết định W06 ở chế độ Live. Mock chỉ ghi nhận minh họa.
         </div>
         <div class="flex items-center gap-2">
           <button onclick="closeApproverModal()" class="btn-outline px-3.5 py-2 rounded-lg text-xs font-medium">Đóng</button>
@@ -5760,7 +5760,7 @@
       document.getElementById("approver-queue-list")?.classList.toggle("hidden", approverState !== "READY");
     }
 
-    let W08_CORRECTION_CAPS = { checked: false, hasCorrectionQueue: false, hasEntityHistory: false };
+    let pendingConfirmation = null;
 
     const MOCK_W08_CORRECTION_PROPOSALS = [
       {
@@ -5892,31 +5892,20 @@
       }
     ];
 
-    async function probeW08CorrectionCapabilities() {
-      if (W08_CORRECTION_CAPS.checked) return W08_CORRECTION_CAPS;
-      try {
-        const res = await fetch("/openapi.json", { cache: "no-store" });
-        if (res.ok) {
-          const spec = await res.json();
-          const paths = Object.keys(spec?.paths || {});
-          W08_CORRECTION_CAPS.hasCorrectionQueue = paths.some((p) =>
-            p.includes("/correction") || p.includes("/reversals")
-          );
-          W08_CORRECTION_CAPS.hasEntityHistory = paths.some((p) =>
-            p.includes("/canonical/entities/") && p.includes("/history")
-          );
-        }
-      } catch (_) {}
-      W08_CORRECTION_CAPS.checked = true;
-      return W08_CORRECTION_CAPS;
+    // Only proposal types implemented by the W06 API may use its write endpoint.
+    function isCorrection(item) {
+      return [item.proposal_type, item.change_type, item.decision_type, item.proposal_category]
+        .some(value => ["SPLIT", "UNLINK", "CORRECTION", "SUPERSEDE", "HOLD"]
+          .includes(String(value || "").trim().toUpperCase()));
     }
 
     function normalizeApproverItem(item) {
       const rawType = String(item.proposal_type || item.change_type || item.decision_type || "DUPLICATE").toUpperCase();
-      const isW08 = ["SPLIT", "UNLINK", "CORRECTION", "SUPERSEDE", "HOLD"].includes(rawType);
+      const isW08 = isCorrection(item);
       const proposalCategory = isW08 ? (rawType === "SUPERSEDE" || rawType === "HOLD" ? "CORRECTION" : rawType) : rawType;
       return {
         ...item,
+        correctionOnly: isW08 || Boolean(item.change_type || item.before_state || item.after_preview),
         decision_type: rawType,
         proposal_category: item.proposal_category || proposalCategory,
         proposal_status: item.proposal_status || item.status || (item.is_evidence_stale || item.is_membership_stale ? "STALE_REVIEW_REQUIRED" : "PENDING_APPROVAL"),
@@ -5961,7 +5950,6 @@
       if (epBadge) epBadge.textContent = "Đang gọi API...";
 
       try {
-        await probeW08CorrectionCapabilities();
         let res = await fetch("/api/review/proposals/pending?page=1&limit=50", { headers, cache: "no-store" });
         if (loadGeneration !== approverQueueLoadGeneration || !isLiveApiMode) return;
 
@@ -5984,14 +5972,14 @@
           APPROVER_API_META = {
             endpoint: "GET /api/review/proposals/pending",
             pr20Blocker: false,
-            w08Blocked: !W08_CORRECTION_CAPS.hasCorrectionQueue,
+            w08Blocked: true,
           };
           const rawList = Array.isArray(data.proposals) ? data.proposals : (Array.isArray(data.items) ? data.items : []);
           APPROVER_QUEUE = rawList.map(normalizeApproverItem);
-          if (!W08_CORRECTION_CAPS.hasCorrectionQueue && blockerBanner && blockerText) {
+          if (blockerBanner && blockerText) {
             blockerBanner.classList.remove("hidden");
             blockerText.innerHTML =
-              '<strong>Trạng thái tích hợp W08 (Partial / Blocked):</strong> Đã kết nối Live <code class="font-mono">GET /api/review/proposals/pending</code> và <code class="font-mono">POST /api/review/tasks/{task_id}/adjudicate</code>. API chuyên biệt W08 cho hàng đợi <code class="font-mono">SPLIT / UNLINK / CORRECTION</code> kèm <code class="font-mono">expected_active_membership_id</code> (migration 0016) chưa merge vào <code class="font-mono">main</code>; Frontend không tự fallback sang Mock.';
+              '<strong>Live W06 · W08 Partial / Blocked.</strong> Migration 0016 đã tích hợp. Chưa có API Correction tương thích. Chỉ xem trước SPLIT, UNLINK và CORRECTION, không gửi qua API W06.';
           }
         } else {
           const errBody = await res.json().catch(() => ({}));
@@ -6029,32 +6017,24 @@
           reason: selfDenied ? "Maker-Checker: không thể tự phê duyệt đề xuất của chính mình." : "",
         };
       }
+      const deny = reason => ({ canApprove: false, reason });
+      if (item.correctionOnly || isCorrection(item) ||
+          !["DUPLICATE", "RELATED", "DISTINCT", "INSUFFICIENT_EVIDENCE"].includes(item.decision_type)) {
+        return deny("Chỉ xem trước. API W06 không xử lý quyết định Correction W08.");
+      }
+      // JWT claims are a UI hint. The server verifies signature, grants and independence.
       const payload = decodeJwtPayload(getApproverToken());
-      const roles = Array.isArray(payload?.roles) ? payload.roles.map((r) => String(r).toUpperCase()) : [];
-      const hasApproverRole = roles.includes("APPROVER");
-      const isStewardOnly = roles.length > 0 && !hasApproverRole;
-      const sameUser = Boolean(
-        (payload?.username && item?.proposer_username && String(payload.username).toLowerCase() === String(item.proposer_username).toLowerCase()) ||
-        (payload?.sub && item?.proposer_id && String(payload.sub) === String(item.proposer_id))
-      );
-      const isSelfApproval = item?.can_current_user_approve === false || sameUser;
-      if (isStewardOnly) {
-        return {
-          isStewardOnly: true,
-          isSelfApproval,
-          canApprove: false,
-          reason: `Tài khoản JWT hiện tại chỉ có quyền [${roles.join(", ")}]. Data Steward không được phép phê duyệt trên giao diện (yêu cầu APPROVER).`,
-        };
+      if (!getApproverToken().split(".").every(Boolean) || !payload?.sub || !Number.isFinite(payload.exp) || payload.exp <= Date.now() / 1000 ||
+          !Array.isArray(payload.roles) || !payload.roles.includes("APPROVER")) {
+        return deny("Cần phiên đăng nhập còn hạn với vai trò APPROVER.");
       }
-      if (isSelfApproval) {
-        return {
-          isStewardOnly: false,
-          isSelfApproval: true,
-          canApprove: false,
-          reason: `Vi phạm Maker-Checker (Dual Control): người phê duyệt trùng với người đề xuất (${item?.proposer_username || "Maker"}).`,
-        };
+      if (!item.proposer_id || item.can_current_user_approve !== true ||
+          String(payload.sub) === String(item.proposer_id) ||
+          (payload.username && item.proposer_username &&
+           String(payload.username).trim().toLowerCase() === String(item.proposer_username).trim().toLowerCase())) {
+        return deny("Chưa xác nhận quyền phê duyệt độc lập hoặc người duyệt trùng người đề xuất.");
       }
-      return { isStewardOnly: false, isSelfApproval: false, canApprove: true, reason: "" };
+      return { canApprove: true, reason: "" };
     }
 
     function renderApproverQueueList() {
@@ -6317,6 +6297,7 @@
     async function openApproverModal(taskId) {
       const item = APPROVER_QUEUE.find((x) => x.task_id === taskId);
       if (!item) return;
+      pendingConfirmation = null;
       activeApproverTaskId = taskId;
       activeApproverItem = item;
       activeApproverProposalId = item.proposal_id ? String(item.proposal_id) : null;
@@ -6362,7 +6343,7 @@
       ];
 
       const beforeAfterHtml = renderW08BeforeAfterHtml(item);
-      const isW08Correction = ["SPLIT", "UNLINK", "CORRECTION"].includes(String(item.proposal_category || item.decision_type || "").toUpperCase());
+      const isW08Correction = isCorrection(item);
       const isStaleEvidence = Boolean(item.is_evidence_stale);
       const isStaleMembership = Boolean(item.is_membership_stale);
       const isAnyStale = isStaleEvidence || isStaleMembership;
@@ -6427,7 +6408,7 @@
         ${!authCtx.canApprove ? `
           <div id="w08-rbac-lock-box" class="p-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 border-2 border-slate-400 dark:border-slate-600 text-slate-800 dark:text-slate-100 flex items-start gap-2.5">
             <i class="fa-solid fa-user-shield text-rose-600 mt-0.5"></i>
-            <div><strong>Chặn tự phê duyệt (Steward / Maker–Checker):</strong> ${escHtml(authCtx.reason)} Các hành động phê duyệt đã bị khóa trên giao diện.</div>
+            <div><strong>Khóa thao tác quyết định:</strong> ${escHtml(authCtx.reason)} Các hành động phê duyệt đã bị khóa trên giao diện.</div>
           </div>` : ""}
 
         <div class="p-3.5 rounded-xl bg-brand-50/70 dark:bg-brand-950/40 border border-brand-200 dark:border-brand-800 space-y-1">
@@ -6464,29 +6445,29 @@
           </div>
           <div id="adj-reject-wrap" class="hidden">
             <label class="block font-medium text-rose-700 dark:text-rose-300 mb-1">Lý do từ chối (rejection_reason — bắt buộc khi REJECT) *</label>
-            <input id="adj-reject-reason" type="text" placeholder="Ghi rõ lý do bác bỏ đề xuất..."
+            <input id="adj-reject-reason" oninput="invalidateConfirmation()" type="text" placeholder="Ghi rõ lý do bác bỏ đề xuất..."
               class="w-full px-3 py-2 rounded-lg border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900" />
           </div>
           <div>
             <label class="block font-medium text-slate-700 dark:text-slate-200 mb-1">
               Lý do quyết định / Ghi chú Approver (decision_reason / adjudication_notes) ${isW08Correction ? '<span class="text-rose-600 font-bold">* (Bắt buộc theo Contract W08)</span>' : ""}
             </label>
-            <textarea id="adj-notes" rows="2" placeholder="Nhập lý do quyết định phê duyệt/hiệu chỉnh theo contract..."
+            <textarea id="adj-notes" oninput="invalidateConfirmation()" rows="2" placeholder="Nhập lý do quyết định phê duyệt/hiệu chỉnh theo contract..."
               class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"></textarea>
           </div>
 
           <div id="adj-confirm-box" class="hidden p-3.5 rounded-xl border-2 border-brand-500 bg-brand-50/80 dark:bg-brand-950/50 space-y-2.5">
             <div class="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
               <i class="fa-solid fa-circle-check text-brand-600"></i>
-              Xác nhận trước khi gửi quyết định lên Backend
+              ${isLiveApiMode ? "Xác nhận trước khi gửi quyết định W06" : "Xác nhận minh họa · Mock"}
             </div>
             <div id="adj-confirm-summary" class="text-[11px] text-slate-700 dark:text-slate-200 space-y-1"></div>
             <div class="flex flex-wrap items-center gap-2 pt-1">
               <button id="btn-confirm-adjudication-send" type="button" onclick="confirmAndSendAdjudication()"
                 class="btn-primary px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5">
-                <i class="fa-solid fa-paper-plane"></i> Xác nhận gửi Backend
+                <i class="fa-solid fa-paper-plane"></i> ${isLiveApiMode ? "Xác nhận gửi Backend" : "Xác nhận Mock"}
               </button>
-              <button type="button" onclick="document.getElementById('adj-confirm-box')?.classList.add('hidden')"
+              <button type="button" onclick="invalidateConfirmation()"
                 class="btn-outline px-3 py-1.5 rounded-lg text-xs font-medium">
                 Quay lại chỉnh sửa
               </button>
@@ -6502,13 +6483,20 @@
       onAdjActionChange();
     }
 
+    function invalidateConfirmation() {
+      pendingConfirmation = null;
+      document.getElementById("adj-confirm-box")?.classList.add("hidden");
+    }
+
     function onAdjActionChange() {
+      invalidateConfirmation();
       const act = document.querySelector('input[name="adj_action"]:checked')?.value;
       document.getElementById("adj-reject-wrap")?.classList.toggle("hidden", act !== "REJECT");
       document.getElementById("adj-confirm-box")?.classList.add("hidden");
     }
 
     function closeApproverModal() {
+      pendingConfirmation = null;
       activeApproverTaskId = null;
       activeApproverItem = null;
       activeApproverProposalId = null;
@@ -6547,8 +6535,8 @@
       }
 
       const notes = (document.getElementById("adj-notes")?.value || "").trim();
-      const rejectReason = (document.getElementById("adj-reject-reason")?.value || "").trim();
-      const isW08Correction = ["SPLIT", "UNLINK", "CORRECTION"].includes(String(item.proposal_category || item.decision_type || "").toUpperCase());
+      const rejectReason = action === "REJECT" ? (document.getElementById("adj-reject-reason")?.value || "").trim() : "";
+      const isW08Correction = isCorrection(item);
 
       if (action === "REJECT" && !rejectReason) {
         return showErr("Vui lòng nhập lý do từ chối (rejection_reason) khi chọn REJECT.");
@@ -6556,7 +6544,7 @@
       if (action === "DEFER" && !notes) {
         return showErr("Vui lòng nhập lý do trong decision_reason / adjudication_notes khi chọn DEFER.", true);
       }
-      if (isW08Correction && !notes && !rejectReason) {
+      if (isW08Correction && action !== "REJECT" && !notes) {
         return showErr("Contract W08 bắt buộc nhập decision_reason trước khi gửi quyết định phê duyệt/từ chối.");
       }
 
@@ -6568,7 +6556,30 @@
       return { item, action, notes, rejectReason, decisionReason: action === "REJECT" ? (rejectReason || notes) : notes };
     }
 
+    function confirmationKey({ item, action, notes, rejectReason }) {
+      return JSON.stringify([isLiveApiMode, item, activeApproverProposalId, action, notes, rejectReason,
+        isLiveApiMode ? decodeJwtPayload(getApproverToken())?.sub : null]);
+    }
+
+    function validW06Result(data, item, action) {
+      const expected = {
+        APPROVE: "APPROVED", REJECT: "REJECTED",
+        DEFER: "DEFERRED", REQUEST_MORE_EVIDENCE: "ESCALATED",
+      };
+      const nonempty = v => typeof v === "string" && v.trim().length > 0;
+      const final = action === "APPROVE" || action === "REJECT";
+      return data && Object.hasOwn(expected, action) &&
+        data.task_id === item.task_id && data.task_code === item.task_code &&
+        data.action_taken === action && data.status === expected[action] &&
+        data.decision_type === item.decision_type && data.proposed_by === item.proposer_id &&
+        data.approved_by === decodeJwtPayload(getApproverToken())?.sub &&
+        nonempty(data.adjudicated_at) && Number.isFinite(Date.parse(data.adjudicated_at)) &&
+        (final ? nonempty(data.decision_id) : data.decision_id === null) &&
+        data.identity_link_activated === false && data.is_active === false;
+    }
+
     async function submitAdjudication() {
+      invalidateConfirmation();
       const validated = validateAdjudicationForm();
       if (!validated) return;
       const { item, action, decisionReason } = validated;
@@ -6576,12 +6587,14 @@
       const confirmBox = document.getElementById("adj-confirm-box");
       const summary = document.getElementById("adj-confirm-summary");
       if (confirmBox && summary) {
+        pendingConfirmation = confirmationKey(validated);
         const affected = (item.affected_canonical_entities || []).map((e) => e.canonical_code || e.canonical_entity_id).join(", ");
         summary.innerHTML = `
           <div>• <strong>Mã đề xuất:</strong> <code class="font-mono">${escHtml(item.task_code || item.task_id)}</code> (${escHtml(item.proposal_category || item.decision_type)})</div>
           <div>• <strong>Quyết định sẽ gửi:</strong> <strong class="font-mono">${escHtml(action)}</strong></div>
           ${affected ? `<div>• <strong>Canonical ảnh hưởng:</strong> <code class="font-mono">${escHtml(affected)}</code></div>` : ""}
           <div>• <strong>Lý do quyết định:</strong> ${escHtml(decisionReason || "(Không có ghi chú)")}</div>
+          ${action === "REJECT" && validated.notes ? `<div>• Ghi chú: ${escHtml(validated.notes)}</div>` : ""}
           <div class="text-amber-800 dark:text-amber-300">• Kết quả cuối cùng và việc thay đổi active membership phụ thuộc hoàn toàn vào phản hồi từ Backend.</div>
         `;
         confirmBox.classList.remove("hidden");
@@ -6590,11 +6603,18 @@
     }
 
     async function confirmAndSendAdjudication() {
+      const confirmed = pendingConfirmation;
+      invalidateConfirmation();
       const validated = validateAdjudicationForm();
       if (!validated) return;
       const { item, action, notes, rejectReason, decisionReason } = validated;
       const fb = document.getElementById("approver-modal-feedback");
 
+      if (!confirmed || confirmed !== confirmationKey(validated) || !APPROVER_QUEUE.includes(item)) {
+        fb.textContent = "Dữ liệu đã thay đổi. Hãy mở lại đề xuất và xác nhận nội dung mới.";
+        fb.classList.remove("hidden");
+        return;
+      }
       if (!isLiveApiMode) {
         const mockStatuses = {
           APPROVE: "APPROVED",
@@ -6646,6 +6666,9 @@
         rejection_reason: action === "REJECT" ? rejectReason : null,
         expected_proposal_id: activeApproverProposalId,
       };
+      if (item.evidence_snapshot?.snapshot_fingerprint) {
+        payload.expected_snapshot_fingerprint = item.evidence_snapshot.snapshot_fingerprint;
+      }
       const reviewedCandidateVersion = item.evidence_snapshot?.candidate_version;
       if (Number.isInteger(reviewedCandidateVersion)) {
         payload.expected_candidate_version = reviewedCandidateVersion;
@@ -6665,7 +6688,13 @@
           headers,
           body: JSON.stringify(payload),
         });
-        const data = await res.json().catch(() => ({}));
+        const data = (await res.json().catch(() => null)) ?? {};
+        if (!isLiveApiMode || activeApproverItem !== item || token !== getApproverToken()) return;
+        if (res.ok && !validW06Result(data, item, action)) {
+          fb.textContent = "Không xác minh được kết quả. Hãy tải lại hàng đợi trước khi thử lại.";
+          fb.className = "p-3 text-rose-700 text-sm";
+          return;
+        }
         if (!res.ok) {
           const detailText = typeof data.detail === "string"
             ? data.detail
@@ -6699,7 +6728,7 @@
           btn.disabled = false;
           btn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Xác nhận gửi Backend';
         }
-        if (mainBtn) mainBtn.disabled = false;
+        if (mainBtn && activeApproverItem === item) mainBtn.disabled = !getApproverAuthContext(item).canApprove;
       }
     }
 
@@ -6850,11 +6879,9 @@
           const spec = await res.json();
           const paths = Object.keys(spec?.paths || {});
           canonicalCapabilities.hasList = paths.includes("/api/canonical/entities");
-          canonicalCapabilities.hasDetail = paths.some((p) =>
-            p === "/api/canonical/entities/{canonical_id}" || (p.startsWith("/api/canonical/entities/") && p.includes("{") && !p.includes("/provenance"))
-          );
+          canonicalCapabilities.hasDetail = paths.includes("/api/canonical/entities/{canonical_id}");
           canonicalCapabilities.hasLookup = paths.includes("/api/canonical/mappings") || paths.includes("/api/canonical/lookup");
-          canonicalCapabilities.hasHistory = paths.some((p) => p.includes("/canonical/entities/") && p.includes("/history"));
+
           canonicalCapabilities.hasSourceLinks = paths.some((p) => p.includes("/canonical/source-records/") && p.includes("/links"));
         }
       } catch (_) {}
@@ -6882,12 +6909,8 @@
           : "Blocker: chưa mở endpoint lookup";
       }
       if (banner) {
-        if (!canonicalCapabilities.hasHistory) {
-          banner.classList.remove("hidden");
-          banner.innerHTML = `<i class="fa-solid fa-circle-info mr-1.5"></i><strong>Trạng thái Contract W08 (Partial):</strong> Đã kết nối Live PR #27 (<code class="font-mono">GET /api/canonical/entities</code>, <code class="font-mono">/entities/{canonical_id}</code>, <code class="font-mono">metadata_only=true</code>). Endpoint lịch sử W08 chuyên biệt (<code class="font-mono">/history</code> kèm <code class="font-mono">decision_reason</code>) đang chờ merge nhánh DB 0016; dữ liệu nhạy cảm được ẩn theo chính sách.`;
-        } else {
-          banner.classList.add("hidden");
-        }
+        banner.classList.remove("hidden");
+        banner.textContent = "Registry W07 · metadata_only. Migration 0016 đã tích hợp. Lịch sử lấy từ chi tiết thực thể. API History W08 và quyền xem lý do chưa được tích hợp.";
       }
     }
 
@@ -7109,32 +7132,31 @@
         if (d?.decision_id) decisionsMap.set(String(d.decision_id), d);
       });
 
+      const restricted = isLiveApiMode || detail.metadata_only === true;
       const list = Array.isArray(detail.memberships) && detail.memberships.length
         ? detail.memberships
-        : (Array.isArray(detail.source_records) ? detail.source_records : []);
+        : (!restricted && Array.isArray(detail.source_records) ? detail.source_records : []);
 
-      return list.map((m, idx) => {
-        const decId = m.review_decision_id || m.approval_reference || null;
+      return list.map((m) => {
+        const decId = m.review_decision_id || (!restricted && m.approval_reference) || null;
         const dec = decId ? decisionsMap.get(String(decId)) : null;
-        const sysCode = m.source_system_code || m.source_system || "";
+        const sysCode = m.source_system_code || (!restricted && m.source_system) || "";
         const srcKey = m.source_key || m.source_record_id || "—";
         const displaySourceKey = sysCode ? `${sysCode}:${srcKey}` : srcKey;
-        const verNum = m.pinned_version?.version_number ?? m.record_version ?? null;
-        const status = String(m.status || m.membership_status || "USABLE").toUpperCase();
-        const validFrom = m.valid_from || m.created_at || detail.created_at || "—";
-        const validTo = m.valid_to || (status === "SUPERSEDED" || status === "RETRACTED" ? (m.updated_at || "Đã đóng") : "Đang hiệu lực (NULL)");
-        const decisionTime = m.decision_time || dec?.approved_at || dec?.proposed_at || m.created_at || "—";
-        const decisionReason = m.decision_reason || dec?.decision_reason || dec?.adjudication_notes || (
-          isLiveApiMode
-            ? "Ẩn theo metadata_only (chờ W08 History API)"
-            : (idx === 1 ? "Cập nhật phiên bản bản ghi nguồn v1 -> v2 (Superseded)" : "Phê duyệt kích hoạt Canonical Membership hợp lệ")
-        );
+        const verNum = m.pinned_version?.version_number ?? (restricted ? null : m.record_version);
+        const status = String(m.status || (!restricted && m.membership_status) || "—").toUpperCase();
+        const validFrom = m.valid_from || "—";
+        const validTo = m.valid_to || (status === "HELD" ? "Tạm giữ" :
+          status === "USABLE" && m.is_active_link === true ? "Đang hiệu lực" : "Chưa có thời điểm kết thúc");
+        // Registry W07 does not authorize free-text reasons or internal notes.
+        const decisionTime = dec?.approved_at || (!restricted && m.decision_time) || "—";
+        const decisionReason = restricted ? "Ẩn theo metadata_only" : (m.decision_reason || dec?.decision_reason || "—");
         const approvalRef = decId
           ? `${decId}${dec?.approved_by ? " (" + dec.approved_by + ")" : ""}`
-          : (isLiveApiMode ? "—" : `DEC-W08-MOCK-00${idx + 1}`);
+          : "—";
 
         return {
-          canonical_id: m.canonical_code || detail.canonical_code || m.canonical_entity_id || detail.id || "—",
+          canonical_id: m.canonical_entity_id || detail.id || "—",
           source_key: displaySourceKey,
           record_version: verNum !== null ? `v${verNum}` : "—",
           valid_from: validFrom,
