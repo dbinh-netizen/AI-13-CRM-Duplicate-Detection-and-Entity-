@@ -10,7 +10,7 @@ import os
 import re
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Union
 from uuid import UUID
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, UploadFile, File, Form, status
 from pydantic import BaseModel, Field, field_validator
@@ -26,12 +26,24 @@ from backend.api.canonical_schemas import (
     RegistryValidationEnvelope,
     SourceRecordLinksResponse,
     SourceToCanonicalMappingResponse,
+    W08CorrectionActivationResponse,
+    W08EntityHistoryResponse,
 )
 from backend.canonical.activation_api_service import (
     ActivationAuthError,
     ActivationConflictError,
     ActivationNotFoundError,
+    ActivationRevokedError,
+    ActivationValidationError,
     CanonicalActivationApiService,
+)
+from backend.canonical.correction_service import (
+    CorrectionAuthError,
+    CorrectionConflictError,
+    CorrectionNotFoundError,
+    CorrectionRevokedError,
+    CorrectionValidationError,
+    W08CorrectionService,
 )
 from backend.canonical.export_service import EXPORT_GOVERNANCE_UNAVAILABLE
 from backend.canonical.intake_service import IntakeService
@@ -50,6 +62,7 @@ from backend.review.security import UserContext, get_current_user
 router = APIRouter(prefix="/canonical", tags=["Canonical & Three-File Export API"])
 registry_service = CanonicalRegistryService()
 activation_api_service = CanonicalActivationApiService()
+correction_service = W08CorrectionService()
 
 CANONICAL_ACTIVATION_POLICY_UNAVAILABLE = (
     "Canonical activation is unavailable until the W07 Canonical Activation Policy "
@@ -706,6 +719,56 @@ def get_canonical_entity_provenance(
 
 
 @router.get(
+    "/entities/{canonical_id}/history",
+    response_model=W08EntityHistoryResponse,
+    summary="[PROPOSED_W08] Get PII-redacted Canonical Entity reversal & membership history",
+    description=(
+        "Requires valid Bearer JWT, active non-revoked user (user_security_states.revoked_at IS NULL), "
+        "DB read permission, and fail-closed UserAccessScope across current, historical, and provenance records. "
+        "Returns decision_reason only (no decision_rationale) and redacts field_value, raw_payload, and competing_values."
+    ),
+    responses={k: v for k, v in _CANONICAL_READ_RESPONSES.items() if k in (401, 403, 404, 422)},
+)
+def get_canonical_entity_history(
+    canonical_id: UUID,
+    user: UserContext = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        return correction_service.get_entity_history_safe(
+            db,
+            canonical_id=canonical_id,
+            caller_user_id=user.user_id,
+        )
+    except CorrectionRevokedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": exc.code, "message": exc.message},
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    except CorrectionAuthError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": exc.code, "message": exc.message},
+        )
+    except CorrectionNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": exc.code, "message": exc.message},
+        )
+    except (CorrectionConflictError, CorrectionValidationError) as exc:
+        status_code = (
+            status.HTTP_409_CONFLICT
+            if isinstance(exc, CorrectionConflictError)
+            else status.HTTP_422_UNPROCESSABLE_ENTITY
+        )
+        raise HTTPException(
+            status_code=status_code,
+            detail={"code": exc.code, "message": exc.message},
+        )
+
+
+@router.get(
     "/mappings",
     response_model=SourceToCanonicalMappingResponse,
     summary="[PROPOSED_W07] Lookup source-to-canonical mapping (read-only)",
@@ -786,37 +849,40 @@ def get_source_record_canonical_links(
 
 @router.post(
     "/decisions/{decision_id}/activate",
-    response_model=CanonicalActivationResponse,
-    summary="[PROPOSED_W07] Explicit Canonical Activation from an APPROVED ReviewDecision",
+    response_model=Union[CanonicalActivationResponse, W08CorrectionActivationResponse],
+    summary="[PROPOSED_W07 / PROPOSED_W08] Explicit Canonical Activation for W07 Pair or W08 Correction Decision",
     description=(
-        "Contract status: PROPOSED_W07. Explicitly activates CanonicalEntity and CanonicalMembership "
-        "links from an already-APPROVED pair ReviewDecision after verifying DB RBAC, Maker-Checker "
-        "independence (proposer cannot activate), fail-closed access_label checks across all involved "
-        "source records and affected target entities, snapshot/version freshness, duplicate conflict "
-        "blockers, and atomic idempotency. Cluster activation, cross-entity merges without redirect "
-        "policy, DISTINCT persistence/split, and singleton auto-activation remain fail-closed."
+        "Mutually exclusive W07/W08 Activation Resolver. Routes W07 Pair decisions (DUPLICATE/MERGE) "
+        "to CanonicalActivationApiService and W08 Correction decisions (SPLIT/UNLINK) to W08 Batch "
+        "Persistence. Rejects cross-branch payloads (422) and branch corruption (409) without mutating DB."
     ),
     responses={
-        401: {"model": RegistryErrorEnvelope, "description": "Missing or invalid Bearer JWT"},
-        403: {"model": RegistryErrorEnvelope, "description": "Inactive/revoked user, missing DB permission, proposer self-activation, or restricted access_label"},
+        401: {"model": RegistryErrorEnvelope, "description": "Missing/invalid JWT or revoked user (SEC 02)"},
+        403: {"model": RegistryErrorEnvelope, "description": "Unauthorized role, ADMINISTRATOR write denied, self-activation, or missing UserAccessScope"},
         404: {"model": RegistryErrorEnvelope, "description": "ReviewDecision not found"},
-        409: {"model": RegistryErrorEnvelope, "description": "Stale snapshot/version, conflict blocker, invalid decision/task state, concurrency conflict, or unsupported activation scenario"},
-        422: {"model": RegistryValidationEnvelope, "description": "Invalid decision_id UUID or activation request payload"},
+        409: {"model": RegistryErrorEnvelope, "description": "Stale state/version, replay mismatch, branch mismatch, or concurrency conflict"},
+        422: {"model": RegistryValidationEnvelope, "description": "Invalid payload, cross-branch payload mismatch, or BA rule violation"},
     },
 )
 def activate_canonical_from_decision(
     decision_id: UUID,
-    request: CanonicalActivationRequest = Body(default_factory=CanonicalActivationRequest),
+    raw_body: Dict[str, Any] = Body(default_factory=dict),
     user: UserContext = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Explicitly activate canonical entities and memberships from an APPROVED pair ReviewDecision."""
+    """Explicitly activate canonical entities/memberships or W08 corrections from an APPROVED decision."""
     try:
-        return activation_api_service.activate_decision(
+        return activation_api_service.resolve_and_activate_decision(
             db,
             decision_id=decision_id,
             caller_user_id=user.user_id,
-            request=request,
+            raw_body=raw_body,
+        )
+    except ActivationRevokedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": exc.code, "message": exc.message},
+            headers={"WWW-Authenticate": "Bearer"},
         )
     except ActivationAuthError as exc:
         raise HTTPException(
@@ -831,6 +897,11 @@ def activate_canonical_from_decision(
     except ActivationConflictError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
+            detail={"code": exc.code, "message": exc.message},
+        )
+    except ActivationValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={"code": exc.code, "message": exc.message},
         )
     except Exception:

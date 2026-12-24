@@ -4,6 +4,8 @@ from sqlalchemy import (
     Column, String, Boolean, Text, Float, JSON, ForeignKey,
     CheckConstraint, UniqueConstraint, Index, text
 )
+from typing import Optional
+from sqlalchemy.orm import Unmapped, unmapped_column
 from backend.models.base import Base, GUIDType, ISOUtcDateTime
 
 class CandidateCluster(Base):
@@ -50,11 +52,18 @@ class ReviewTask(Base):
     __tablename__ = "review_tasks"
     __table_args__ = (
         CheckConstraint(
-            "(candidate_pair_id IS NOT NULL AND candidate_cluster_id IS NULL) OR "
-            "(candidate_pair_id IS NULL AND candidate_cluster_id IS NOT NULL)",
+            "(candidate_pair_id IS NOT NULL AND candidate_cluster_id IS NULL AND correction_proposal_id IS NULL) OR "
+            "(candidate_pair_id IS NULL AND candidate_cluster_id IS NOT NULL AND correction_proposal_id IS NULL) OR "
+            "(candidate_pair_id IS NULL AND candidate_cluster_id IS NULL AND correction_proposal_id IS NOT NULL)",
             name="chk_task_target_exclusivity"
         ),
+        CheckConstraint(
+            "(correction_proposal_id IS NULL AND task_type <> 'CORRECTION_REVIEW') OR "
+            "(correction_proposal_id IS NOT NULL AND task_type = 'CORRECTION_REVIEW')",
+            name="chk_correction_task_type"
+        ),
         CheckConstraint("status IN ('OPEN', 'IN_PROGRESS', 'RESOLVED', 'DEFERRED', 'ESCALATED', 'CANCELLED')", name="chk_task_status"),
+        UniqueConstraint("correction_proposal_id", name="uq_review_tasks_correction_proposal"),
     )
 
     id = Column(GUIDType, primary_key=True, default=uuid.uuid4)
@@ -62,6 +71,9 @@ class ReviewTask(Base):
     task_type = Column(String(50), nullable=False)
     candidate_pair_id = Column(GUIDType, ForeignKey("candidate_pairs.id", ondelete="SET NULL"), nullable=True, index=True)
     candidate_cluster_id = Column(GUIDType, ForeignKey("candidate_clusters.id", ondelete="SET NULL"), nullable=True, index=True)
+    correction_proposal_id: Unmapped[Optional[uuid.UUID]] = unmapped_column(
+        GUIDType, ForeignKey("correction_proposals.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
     assigned_to = Column(GUIDType, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     status = Column(String(50), nullable=False, default="OPEN")
     priority = Column(String(20), nullable=False, default="MEDIUM")

@@ -24,17 +24,30 @@ from sqlalchemy import and_, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
+from pydantic import ValidationError
+
 from backend.api.canonical_schemas import (
     ActivatedCanonicalEntityView,
     CanonicalActivationRequest,
     CanonicalActivationResponse,
+    W08CorrectionActivationRequest,
+    W08CorrectionActivationResponse,
 )
 from backend.canonical.activation_service import ActivationResult, CanonicalActivationService
 from backend.canonical.constants import CanonicalStatus, MembershipStatus
+from backend.canonical.correction_service import (
+    CorrectionAuthError,
+    CorrectionConflictError,
+    CorrectionNotFoundError,
+    CorrectionRevokedError,
+    CorrectionValidationError,
+    W08CorrectionService,
+)
 from backend.canonical.registry_service import _entity_has_restricted_records, _is_access_label_permitted
 from backend.canonical.snapshot_transactions import reserve_sqlite_writer
-from backend.models.access_control import User
+from backend.models.access_control import User, UserSecurityState
 from backend.models.canonical import CanonicalEntity, CanonicalMembership
+from backend.models.correction import CorrectionProposal
 from backend.models.governance import AuditEvent
 from backend.models.intake import SourceRecord, SourceRecordVersion
 from backend.models.matching import CandidatePair, CandidatePairEvidence
@@ -45,17 +58,34 @@ from backend.models.review import (
     ReviewTask,
 )
 from backend.review.evidence_snapshot import (
+    ActorRevokedError,
     build_pair_evidence_snapshot,
     check_pair_duplicate_safety,
     evaluate_matching_version_freshness,
     verify_active_db_user,
+    verify_active_db_user_with_security_state,
+    verify_entity_full_access_scope,
 )
 from backend.review.security import verify_independent_approver
 from backend.review.snapshots import approved_snapshot
 from backend.review.task_transactions import lock_review_task
 
 
+class ActivationRevokedError(PermissionError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
 class ActivationAuthError(PermissionError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class ActivationValidationError(ValueError):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
@@ -76,11 +106,235 @@ class ActivationConflictError(RuntimeError):
         self.message = message
 
 
-class CanonicalActivationApiService:
-    """Backend HTTP safety wrapper orchestrating CanonicalActivationService.activate_from_decision."""
+_W07_ONLY_FIELDS = {"expected_task_id", "expected_candidate_version"}
+_W08_ONLY_FIELDS = {
+    "expected_proposal_id",
+    "expected_active_membership_ids",
+    "expected_source_record_version_ids",
+    "persist_must_not_merge",
+}
 
-    def __init__(self, db_activation_service: Optional[CanonicalActivationService] = None):
+
+class CanonicalActivationApiService:
+    """Backend HTTP safety wrapper orchestrating W07 Pair and W08 Correction activation."""
+
+    def __init__(
+        self,
+        db_activation_service: Optional[CanonicalActivationService] = None,
+        correction_service: Optional[W08CorrectionService] = None,
+    ):
         self.db_activation_service = db_activation_service or CanonicalActivationService()
+        self.correction_service = correction_service or W08CorrectionService()
+
+    def resolve_and_activate_decision(
+        self,
+        session: Session,
+        *,
+        decision_id: UUID,
+        caller_user_id: str,
+        raw_body: Optional[Dict[str, Any]] = None,
+    ) -> Union[CanonicalActivationResponse, W08CorrectionActivationResponse]:
+        """Mutually exclusive W07 / W08 Activation Resolver.
+
+        Security order:
+        1. Immediate UserSecurityState revocation check -> 401 ACTOR_REVOKED.
+        2. Coarse DB RBAC check before touching decision state -> 403.
+        3. Minimal locked linkage lookup (ReviewDecision / ReviewTask / CorrectionProposal).
+        4. Branch discrimination (W07 Pair vs W08 Correction) enforcing strict scope BEFORE state/replay/422.
+        """
+        body = raw_body if raw_body is not None else {}
+        if not isinstance(body, dict):
+            raise ActivationValidationError(
+                "INVALID_ACTIVATION_PAYLOAD",
+                "Activation request body must be a JSON object.",
+            )
+
+        try:
+            u_uuid = UUID(str(caller_user_id))
+            sec_state = session.get(UserSecurityState, u_uuid)
+            if sec_state is not None and sec_state.revoked_at is not None:
+                raise ActivationRevokedError(
+                    "ACTOR_REVOKED",
+                    "Actor user has been revoked via user_security_states (SEC 02).",
+                )
+        except ValueError:
+            raise ActivationRevokedError("ACTOR_INACTIVE", "Invalid authenticated user identifier.")
+
+        reserve_sqlite_writer(session)
+
+        # Coarse RBAC gate before revealing 404 or decision state
+        try:
+            verify_active_db_user(
+                session=session,
+                user_id=caller_user_id,
+                required_roles={"APPROVER", "ADMINISTRATOR"},
+                required_permissions={"CANONICAL_MERGE", "CANONICAL_SPLIT"},
+                enforce_configured_permissions=True,
+            )
+        except PermissionError as exc:
+            raise ActivationAuthError("FORBIDDEN", str(exc)) from exc
+
+        try:
+            decision = session.execute(
+                select(ReviewDecision)
+                .where(ReviewDecision.id == decision_id)
+                .with_for_update(nowait=True)
+            ).scalar_one_or_none()
+        except OperationalError as exc:
+            if getattr(exc.orig, "pgcode", None) in ("55P03", "40P01", "40001"):
+                raise ActivationConflictError(
+                    "CONCURRENT_ACTIVATION_BUSY",
+                    "Decision row is locked by another activation transaction; retry shortly.",
+                ) from exc
+            raise
+
+        if decision is None:
+            raise ActivationNotFoundError(
+                "REVIEW_DECISION_NOT_FOUND",
+                f"ReviewDecision '{decision_id}' was not found.",
+            )
+
+        task = session.execute(
+            select(ReviewTask)
+            .where(ReviewTask.id == decision.review_task_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        linked_proposal = session.execute(
+            select(CorrectionProposal)
+            .where(CorrectionProposal.review_decision_id == decision.id)
+            .with_for_update()
+        ).scalar_one_or_none()
+
+        task_corr_prop_id = (
+            session.execute(
+                select(ReviewTask.__table__.c.correction_proposal_id).where(ReviewTask.id == task.id)
+            ).scalar_one_or_none()
+            if task is not None
+            else None
+        )
+
+        # Branch 1: W07 Pair / Cluster Decision
+        if decision.decision_type in {"DUPLICATE", "MERGE", "DISTINCT"}:
+            if linked_proposal is not None or task_corr_prop_id is not None or (
+                task is not None and task.task_type == "CORRECTION_REVIEW"
+            ):
+                raise ActivationConflictError(
+                    "ACTIVATION_BRANCH_CORRUPTION",
+                    "W07 decision is unexpectedly linked to a W08 CorrectionProposal.",
+                )
+            forbidden_w08 = sorted(set(body.keys()) & _W08_ONLY_FIELDS)
+            if forbidden_w08:
+                raise ActivationValidationError(
+                    "W08_PAYLOAD_NOT_ALLOWED_FOR_W07_DECISION",
+                    f"W08 fields {forbidden_w08} cannot be sent for a W07 Pair decision.",
+                )
+            try:
+                w07_req = CanonicalActivationRequest.model_validate(body)
+            except ValidationError as exc:
+                raise ActivationValidationError("INVALID_W07_ACTIVATION_PAYLOAD", str(exc)) from exc
+
+            return self.activate_decision(
+                session,
+                decision_id=decision_id,
+                caller_user_id=caller_user_id,
+                request=w07_req,
+            )
+
+        # Branch 2: W08 Correction Decision (SPLIT / UNLINK)
+        if decision.decision_type in {"SPLIT", "UNLINK"}:
+            # Strict W08 Security BEFORE revealing binding corruption, replay, or stale state
+            try:
+                caller_user, _, _ = verify_active_db_user_with_security_state(
+                    session=session,
+                    user_id=caller_user_id,
+                    required_roles={"APPROVER"},
+                    required_permissions={"CANONICAL_SPLIT"},
+                    forbid_admin=True,
+                )
+            except ActorRevokedError as exc:
+                raise ActivationRevokedError(exc.code, exc.message) from exc
+            except PermissionError as exc:
+                raise ActivationAuthError("FORBIDDEN", str(exc)) from exc
+
+            if linked_proposal is not None:
+                try:
+                    verify_entity_full_access_scope(
+                        session,
+                        caller_user.id,
+                        linked_proposal.canonical_entity_id,
+                        include_historical=True,
+                        include_provenance=True,
+                    )
+                except PermissionError as exc:
+                    raise ActivationAuthError("RESTRICTED_ACCESS_LABEL", str(exc)) from exc
+
+                if not verify_independent_approver(linked_proposal.proposed_by, caller_user.id):
+                    raise ActivationAuthError(
+                        "PROPOSER_CANNOT_ACTIVATE",
+                        "Self-activation is prohibited: the proposal creator cannot activate this decision.",
+                    )
+
+            if not verify_independent_approver(decision.proposed_by, caller_user.id):
+                raise ActivationAuthError(
+                    "PROPOSER_CANNOT_ACTIVATE",
+                    "Self-activation is prohibited: the proposal creator cannot activate this decision.",
+                )
+
+            if (
+                linked_proposal is None
+                or task is None
+                or task_corr_prop_id != linked_proposal.id
+                or task.task_type != "CORRECTION_REVIEW"
+                or task.candidate_pair_id is not None
+                or task.candidate_cluster_id is not None
+                or linked_proposal.change_type != decision.decision_type
+            ):
+                raise ActivationConflictError(
+                    "ACTIVATION_BRANCH_MISMATCH",
+                    "W08 correction decision binding to ReviewTask and CorrectionProposal is invalid or inconsistent.",
+                )
+
+            if "effective_at" in body:
+                raise ActivationValidationError(
+                    "CLIENT_EFFECTIVE_AT_FORBIDDEN",
+                    "BA-DEC-05: clients must not pass effective_at on W08 activation.",
+                )
+            forbidden_w07 = sorted(set(body.keys()) & _W07_ONLY_FIELDS)
+            if forbidden_w07:
+                raise ActivationValidationError(
+                    "W07_PAYLOAD_NOT_ALLOWED_FOR_W08_DECISION",
+                    f"W07 fields {forbidden_w07} cannot be sent for a W08 Correction decision.",
+                )
+
+            try:
+                w08_req = W08CorrectionActivationRequest.model_validate(body)
+            except ValidationError as exc:
+                raise ActivationValidationError("INVALID_W08_ACTIVATION_PAYLOAD", str(exc)) from exc
+
+            try:
+                return self.correction_service.activate_correction_decision(
+                    session,
+                    decision=decision,
+                    task=task,
+                    proposal=linked_proposal,
+                    caller=caller_user,
+                    request=w08_req,
+                )
+            except CorrectionRevokedError as exc:
+                raise ActivationRevokedError(exc.code, exc.message) from exc
+            except CorrectionAuthError as exc:
+                raise ActivationAuthError(exc.code, exc.message) from exc
+            except CorrectionNotFoundError as exc:
+                raise ActivationNotFoundError(exc.code, exc.message) from exc
+            except CorrectionConflictError as exc:
+                raise ActivationConflictError(exc.code, exc.message) from exc
+            except CorrectionValidationError as exc:
+                raise ActivationValidationError(exc.code, exc.message) from exc
+
+        raise ActivationConflictError(
+            "UNSUPPORTED_DECISION_TYPE",
+            f"Decision type '{decision.decision_type}' is not supported for canonical activation.",
+        )
 
     def activate_decision(
         self,
