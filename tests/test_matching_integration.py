@@ -159,7 +159,7 @@ def test_database_matching_integration(client, db_session):
 
     # 6. Kiem tra Candidate API doc ket qua Matching
     response = client.get(
-        "/api/candidates?limit=200"
+        "/api/candidates?limit=200&include_history=true"
     )
 
     assert response.status_code == 200, response.text
@@ -167,7 +167,7 @@ def test_database_matching_integration(client, db_session):
     body = response.json()
 
     assert body["data_source"] == "DATABASE"
-    assert body["total_candidates"] == candidate_count
+    assert body["total_candidates"] == candidate_count == 10
 
     assert len(body["candidates"]) == candidate_count
 
@@ -183,6 +183,26 @@ def test_database_matching_integration(client, db_session):
         assert len(pair["evidence"]) > 0
 
         assert isinstance(pair["conflicts"], list)
+
+    def pair_key(pair):
+        return pair["entity_pool"], pair["left_source_record_id"], pair["right_source_record_id"]
+
+    history_by_pair = {}
+    for pair in body["candidates"]:
+        history_by_pair.setdefault(pair_key(pair), []).append(pair)
+    repeated, = (assessments for assessments in history_by_pair.values() if len(assessments) > 1)
+    assert len(repeated) == 2
+    latest, = (pair for pair in repeated if pair["matching_run_id"] == report["account_cross_ab"]["run_id"])
+
+    current = client.get("/api/candidates?limit=200")
+    assert current.status_code == 200, current.text
+    current_body = current.json()
+    assert current_body["data_source"] == "DATABASE"
+    assert current_body["total_candidates"] == len(current_body["candidates"]) == 9
+    current_by_pair = {pair_key(pair): pair for pair in current_body["candidates"]}
+    assert current_by_pair.keys() == history_by_pair.keys()
+    assert current_by_pair[pair_key(latest)]["id"] == latest["id"]
+    assert all(pair["is_current_assessment"] for pair in current_body["candidates"])
 
     # 7. Kiem tra Matching khong tao lien ket danh tinh
     assert count_rows(

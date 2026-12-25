@@ -36,6 +36,7 @@ from backend.canonical.activation_api_service import (
 from backend.canonical.export_service import EXPORT_GOVERNANCE_UNAVAILABLE
 from backend.canonical.intake_service import IntakeService
 from backend.canonical.matching_pipeline_service import CanonicalMatchingPipelineService
+from backend.matching.matching_engine import MatchingRunType
 from backend.canonical.registry_service import (
     CanonicalRegistryService,
     RegistryAccessDeniedError,
@@ -355,6 +356,7 @@ async def upload_and_ingest_csv(
 def run_all_matching_steps(
     user: UserContext = Depends(get_current_user),
     db: Session = Depends(get_db),
+    run_type: MatchingRunType = MatchingRunType.FULL,
 ):
     """Run sequential 4-step matching: A-A, B-B, A-B, C-C."""
     _verify_canonical_caller(
@@ -367,7 +369,7 @@ def run_all_matching_steps(
     matcher = CanonicalMatchingPipelineService()
 
     try:
-        report = matcher.execute_all_matching_steps(db)
+        report = matcher.execute_all_matching_steps(db, run_type=run_type)
 
         steps = [
             report.account_internal_a,

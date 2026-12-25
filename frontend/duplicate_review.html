@@ -707,6 +707,7 @@
                     class="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500"></textarea>
                 </label>
 
+                <p id="proposal-hold-reason" class="hidden text-xs font-semibold text-amber-700 dark:text-amber-300" role="status"></p>
                 <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
                   <p id="form-error" class="text-xs font-semibold text-rose-600 min-h-[1rem]" role="alert"></p>
                   <div class="flex items-center gap-2">
@@ -1785,6 +1786,11 @@
       }
     }
 
+    function proposalHoldReason(item) {
+      if (REVIEW_MODE !== "live" || item?.proposed_category !== "HOLD_LOST_BLOCKER") return "";
+      return item.hold_reasons?.join(" ") || "Cặp không còn khóa đối sánh chung. Không thể gửi đề xuất.";
+    }
+
     function fillForm(item) {
       const saved = savedFor(item);
       document.getElementById("field-left").value = item.left_source_key;
@@ -1803,6 +1809,11 @@
       document.getElementById("field-relationship").value = saved?.relationship_type || "";
       document.getElementById("field-reason").value = saved?.reason || "";
       syncDecisionFields(item);
+      const holdReason = proposalHoldReason(item);
+      const holdNotice = document.getElementById("proposal-hold-reason");
+      holdNotice.textContent = holdReason;
+      holdNotice.classList.toggle("hidden", !holdReason);
+      document.querySelector('#proposal-form button[type="submit"]').disabled = Boolean(holdReason);
       updateReasonCount();
       document.getElementById("form-error").textContent = "";
       const result = document.getElementById("proposal-result");
@@ -2041,6 +2052,8 @@
         item.left = recordFromDetail(detail.left_record, item.entity_pool);
         item.right = recordFromDetail(detail.right_record, item.entity_pool);
         item.version = detail.version;
+        item.proposed_category = detail.proposed_category ?? item.proposed_category;
+        item.hold_reasons = detail.hold_reasons ?? detail.matching_evidence?.hold_reasons ?? item.hold_reasons;
         item.same_entity_blocked = detail.same_entity_blocked === true;
         item.active_constraints = detail.active_constraints || [];
         item.review_state = detail.review_state || item.review_state || "UNREVIEWED";
@@ -2117,6 +2130,7 @@
             entity_pool: pool,
             similarity_score: candidate.similarity_score,
             proposed_category: candidate.proposed_category || "UNKNOWN",
+            hold_reasons: candidate.hold_reasons ?? candidate.matching_evidence?.hold_reasons ?? [],
             review_state: candidate.review_state || "UNREVIEWED",
             origin: "api",
             suggested_decision: suggested,
@@ -2213,6 +2227,11 @@
           error.textContent = "Không có chi tiết cặp có thẩm quyền để gửi đề xuất.";
           return;
         }
+        const holdReason = proposalHoldReason(item);
+        if (holdReason) {
+          error.textContent = holdReason;
+          return;
+        }
         const form = new FormData(event.currentTarget);
         const payload = {
           left_source_key: item.left_source_key,
@@ -2280,7 +2299,7 @@
           } catch (submitError) {
             error.textContent = submitError.message || "Không thể gửi đề xuất tới API.";
           } finally {
-            submitButton.disabled = false;
+            submitButton.disabled = Boolean(proposalHoldReason(activePair()));
           }
           return;
         }

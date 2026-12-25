@@ -20,7 +20,7 @@ from backend.canonical.activation_service import CanonicalActivationService
 from backend.canonical.contact_account_resolver import ContactAccountResolver
 from backend.canonical.golden_record_service import FieldConsolidationPolicy, GoldenRecordService
 from backend.database import get_db
-from backend.models.access_control import RolePermission, UserRole
+from backend.models.access_control import RolePermission, User, UserRole
 from backend.models.canonical import (
     CanonicalEntity, CanonicalField, CanonicalFieldProvenance, CanonicalMembership, EntityRelationship,
 )
@@ -28,7 +28,11 @@ from backend.models.governance import AuditEvent
 from backend.models.intake import ImportBatch, SourceRecord, SourceRecordVersion, SourceSystem
 from backend.models.matching import CandidatePair, CandidatePairEvidence
 from backend.models.review import PairDecisionConstraint, ReviewDecision, ReviewTask
-from backend.review.approval_service import AdjudicationAction
+from backend.review.approval_service import AdjudicationAction, ApprovalService
+from backend.review.pair_protection import pair_is_held
+from backend.review.proposal_service import ProposalService
+from backend.review.queue_service import ReviewQueueService
+from backend.review.task_transactions import PAIR_TASK_REFRESHED, PROPOSAL_SUPERSEDED, lock_pair_review_scope
 from backend.services.source_record_versioning import payload_checksum, save_version
 from scripts.verify_postgresql_intake_concurrency import seed_historical_evidence, sqlstate
 from scripts.verify_postgresql_triggers import (
@@ -37,9 +41,10 @@ from scripts.verify_postgresql_triggers import (
 from test_historical_f2_migration import verify_historical_f2
 from test_w06_migration_safety import NEW_FOREIGN_KEYS, seed_w06_history, table_rows
 from test_w06_review_persistence import (
-    _gold_fixture, _gold_name, _gold_provenance, _pair_version_map, _relationship_candidates,
+    _adjudicate_pair_lifecycle, _gold_fixture, _gold_name, _gold_provenance, _pair_version_map, _relationship_candidates,
     _relationship_prior, _snapshot_adjudicate, _snapshot_approve, _snapshot_inputs, _snapshot_intake,
-    _snapshot_persist, _snapshot_submit, migrated_db, snapshot_db, snapshot_reviewers,
+    _snapshot_match, _snapshot_persist, _snapshot_submit, _submit_pair_lifecycle, migrated_db, snapshot_db,
+    snapshot_reviewers,
 )
 from test_w07_canonical_activation_api import (
     _hdr as _w07_hdr,
@@ -175,7 +180,8 @@ def _historical_database(postgres, engine):
 def test_fresh_database(postgres):
     graph = ScriptDirectory.from_config(postgres.config())
     heads = graph.get_heads()
-    assert heads == ["0015"]
+    assert heads == ["0016"]
+    assert graph.get_revision("0016").down_revision == "0015"
     assert graph.get_revision("0015").down_revision == "0014"
     assert graph.get_revision("0014").down_revision == "0013"
     assert graph.get_revision("0013").down_revision == "0012"
@@ -185,7 +191,7 @@ def test_fresh_database(postgres):
     with postgres.database() as engine:
         assert _revision(engine) is None
         postgres.migrate(engine, heads[0])
-        assert _revision(engine) == "0015"
+        assert _revision(engine) == "0016"
         with engine.connect() as db:
             verify_revision(db, graph)
         catalog = inspect(engine)
@@ -194,6 +200,7 @@ def test_fresh_database(postgres):
             "user_security_states",
             "deletion_erasure_metadata",
             "legal_holds",
+            "changed_mapping_manifests",
         } <= set(catalog.get_table_names())
         assert "uq_run_source_per_system" in {
             item["name"] for item in catalog.get_unique_constraints("run_sources")
@@ -1756,7 +1763,7 @@ def test_pg28_upgrade_and_guard(postgres):
                 "VALUES (:id, 'EXPORT_JOBS_RETENTION', 'export_jobs', 47, 'ARCHIVE', TRUE, CURRENT_TIMESTAMP)"
             ), {"id": uuid4()})
             original = set(_retention_rows(db))
-        postgres.migrate(engine)
+        postgres.migrate(engine, "0015")
         assert _revision(engine) == "0015"
         assert VERSION_TRIGGER in _trigger_events(engine)
         assert _w07_membership_snapshot(engine, source) == history
@@ -1795,7 +1802,7 @@ def test_pg28_duplicate_preflight(postgres):
                         db.execute(text("SELECT * FROM run_sources ORDER BY id")).all())
         before = snapshot()
         with pytest.raises(RuntimeError, match="uq_run_source_per_system"):
-            postgres.migrate(engine)
+            postgres.migrate(engine, "0015")
         assert _revision(engine) == "0014" and snapshot() == before
 
 
@@ -1803,7 +1810,7 @@ def test_pg28_scope_defaults_and_history(postgres):
     from test_rfp_db_compliance_0015 import _check_scope_keys, _check_ledger_defaults, _check_unlink_history
 
     with postgres.database() as engine:
-        postgres.migrate(engine)
+        postgres.migrate(engine, "0015")
         with Session(engine) as db:
             _check_scope_keys(db)
             _check_ledger_defaults(db)
@@ -1848,7 +1855,7 @@ def test_pg28_non_admin_roundtrip(postgres):
         with engine.begin() as db:
             _remove_administrator_role(db)
             original = set(_retention_rows(db))
-        postgres.migrate(engine)
+        postgres.migrate(engine, "0015")
         with engine.begin() as db:
             seeded = set(_retention_rows(db)) - original
             assert len(seeded) == 5 and all(row[6] is False for row in seeded)
@@ -1864,3 +1871,437 @@ def test_pg28_non_admin_roundtrip(postgres):
             assert _w07_pg_constraint_exists(engine, "excl_canonical_membership_no_overlap")
             with engine.connect() as db:
                 assert _retention_rows(db) == policies
+
+
+def test_w08_postgresql_0016_reversal_and_lifecycle_triggers(postgres):
+    """Verify migration 0016 on PostgreSQL 15: roundtrip, redirect cycle, immutability, non-reuse, incomplete run & delete guards."""
+    from backend.models.intake import MatchingRun, RunSource
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0016")
+        assert _revision(engine) == "0016"
+        assert "changed_mapping_manifests" in set(inspect(engine).get_table_names())
+
+        # Clean empty-manifest downgrade/re-upgrade roundtrip first
+        postgres.migrate(engine, "0015", downgrade=True)
+        assert _revision(engine) == "0015"
+        assert "changed_mapping_manifests" not in set(inspect(engine).get_table_names())
+        postgres.migrate(engine, "0016")
+        assert _revision(engine) == "0016"
+
+        with Session(engine) as session:
+            e1 = CanonicalEntity(canonical_code="CAN-ACC-PG16-1", entity_type="ACCOUNT", status="ACTIVE")
+            e2 = CanonicalEntity(canonical_code="CAN-ACC-PG16-2", entity_type="ACCOUNT", status="ACTIVE")
+            c1 = CanonicalEntity(canonical_code="CAN-CON-PG16-1", entity_type="CONTACT", status="ACTIVE")
+            session.add_all([e1, e2, c1])
+            session.commit()
+
+            e1.status = "RETIRED"
+            e1.redirect_to_canonical_id = e2.id
+            session.commit()
+
+            # 1. Redirect cycle e2 -> e1 blocked by 0016 PostgreSQL trigger
+            e2.redirect_to_canonical_id = e1.id
+            with pytest.raises(DBAPIError, match="CANONICAL_REDIRECT_CYCLE"):
+                session.flush()
+            session.rollback()
+
+            # 2. Reactivating RETIRED canonical entity blocked by 0016 PostgreSQL trigger
+            with pytest.raises(DBAPIError, match="CANONICAL_ID_NON_REUSE"):
+                session.execute(
+                    text("UPDATE canonical_entities SET status = 'ACTIVE' WHERE id = :id"),
+                    {"id": e1.id},
+                )
+            session.rollback()
+
+            # 3. Mutating canonical_code blocked by 0016 PostgreSQL trigger
+            with pytest.raises(DBAPIError, match="CANONICAL_ID_IMMUTABLE"):
+                session.execute(
+                    text("UPDATE canonical_entities SET canonical_code = 'CAN-ACC-MUTATED' WHERE id = :id"),
+                    {"id": e2.id},
+                )
+            session.rollback()
+
+            # 4. Physical delete of canonical_entities blocked by 0016 PostgreSQL trigger
+            with pytest.raises(DBAPIError, match="CANONICAL_ID_NON_REUSE"):
+                session.execute(
+                    text("DELETE FROM canonical_entities WHERE id = :id"),
+                    {"id": e1.id},
+                )
+            session.rollback()
+
+            # 5. Attaching USABLE membership to RETIRED entity blocked by 0016 PostgreSQL trigger
+            sys_a = session.query(SourceSystem).filter_by(source_code="CRM_A").one()
+            batch = ImportBatch(
+                batch_code="PG16-B1",
+                source_system_id=sys_a.id,
+                batch_type="FULL",
+                file_name="pg16.csv",
+                file_checksum="chk-pg16",
+                file_size_bytes=128,
+                total_rows_received=1,
+                total_rows_valid=1,
+                status="COMPLETED",
+            )
+            session.add(batch)
+            session.flush()
+            rec = SourceRecord(
+                source_system_id=sys_a.id,
+                entity_type="ACCOUNT",
+                source_key="PG16-REC-1",
+                import_batch_id=batch.id,
+                status="ACTIVE",
+            )
+            rel = EntityRelationship(
+                from_canonical_id=c1.id,
+                to_canonical_id=e2.id,
+                relationship_type="PRIMARY_EMPLOYER",
+                valid_from=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                status="ACTIVE",
+            )
+            run = MatchingRun(run_code="PG16-RUN-INC", entity_pool="ACCOUNT", status="RUNNING")
+            session.add_all([rec, rel, run])
+            session.flush()
+            session.add(
+                RunSource(
+                    matching_run_id=run.id,
+                    import_batch_id=batch.id,
+                    source_system_id=sys_a.id,
+                    snapshot_cutoff=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                    is_complete=False,
+                )
+            )
+            session.commit()
+
+            session.add(
+                CanonicalMembership(
+                    canonical_entity_id=e1.id,
+                    source_record_id=rec.id,
+                    entity_type="ACCOUNT",
+                    valid_from=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                    status="USABLE",
+                )
+            )
+            with pytest.raises(DBAPIError, match="CANONICAL_ID_NON_REUSE"):
+                session.flush()
+            session.rollback()
+
+            # 6. Physical delete of entity_relationships blocked by 0016 PostgreSQL trigger
+            with pytest.raises(DBAPIError, match="TEMPORAL_HISTORY_PROTECTED"):
+                session.execute(
+                    text("DELETE FROM entity_relationships WHERE id = :id"),
+                    {"id": rel.id},
+                )
+            session.rollback()
+
+            # 7. Completing MatchingRun with incomplete RunSource blocked by 0016 PostgreSQL trigger
+            with pytest.raises(DBAPIError, match="INCOMPLETE_RUN_VIOLATION"):
+                session.execute(
+                    text("UPDATE matching_runs SET status = 'COMPLETED' WHERE id = :id"),
+                    {"id": run.id},
+                )
+            session.rollback()
+
+
+def test_w08_postgresql_0016_temporal_reversal_and_downgrade_guard(postgres):
+    """Verify TemporalReversalPersistence SPLIT/HOLD locking & lossless downgrade guard on PostgreSQL 15."""
+    from backend.canonical.reversal_persistence import (
+        TemporalCorrectionCommand,
+        TemporalReversalPersistence,
+    )
+    from test_w08_temporal_reversal_persistence import _seed_baseline_active_mapping
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0016")
+        with Session(engine) as session:
+            fx = _seed_baseline_active_mapping(session, suffix="PGW08", new_code="CAN-ACC-PGW08-NEW", month=6)
+            svc = TemporalReversalPersistence()
+            res = svc.apply_temporal_correction(
+                session,
+                TemporalCorrectionCommand(
+                    source_record_id=fx["record"].id,
+                    review_decision_id=fx["decision"].id,
+                    expected_active_membership_id=fx["membership"].id,
+                    expected_source_record_version_id=fx["version"].id,
+                    change_type="SPLIT",
+                    reason="PostgreSQL 15 verified temporal split",
+                    actor_user_id=fx["approver"].id,
+                    actor_username=fx["approver"].username,
+                    effective_at=datetime(2026, 6, 1, tzinfo=timezone.utc),
+                    create_new_canonical_code="CAN-ACC-PGW08-NEW",
+                ),
+            )
+            session.commit()
+            assert not res.idempotent_replay
+            assert res.old_canonical_entity_status == "SPLIT"
+            assert str(fx["field"].id) in res.invalidated_canonical_field_ids
+
+            with pytest.raises(DBAPIError, match="TEMPORAL_HISTORY_PROTECTED"):
+                session.execute(
+                    text("DELETE FROM canonical_memberships WHERE id = :id"),
+                    {"id": fx["membership"].id},
+                )
+            session.rollback()
+
+        with pytest.raises(RuntimeError, match="changed_mapping_manifests contains 1 row"):
+            postgres.migrate(engine, "0015", downgrade=True)
+        assert _revision(engine) == "0016"
+
+
+def test_w08_postgresql_decision_bound_to_record(postgres):
+    from test_w08_temporal_reversal_persistence import _check_decision_bound_to_record
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0016")
+        with Session(engine) as session:
+            _check_decision_bound_to_record(session)
+
+
+def test_w08_postgresql_replay_changed_target(postgres):
+    from test_w08_temporal_reversal_persistence import _check_replay_changed_target
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0016")
+        with Session(engine) as session:
+            _check_replay_changed_target(session)
+
+
+def test_w08_postgresql_retirement_with_open_usable_membership(postgres):
+    from test_w08_temporal_reversal_persistence import _check_retirement_with_open_usable_membership
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0016")
+        with Session(engine) as session:
+            _check_retirement_with_open_usable_membership(session)
+
+
+def test_w08_postgresql_cycle_35(postgres):
+    from test_w08_temporal_reversal_persistence import _check_cycle_35
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0016")
+        with Session(engine) as session:
+            _check_cycle_35(session)
+
+
+def test_w08_postgresql_preflight_cycle(postgres):
+    from test_w08_temporal_reversal_persistence import _seed_legacy_cycle
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0015")
+        with Session(engine) as session:
+            _seed_legacy_cycle(session)
+        with pytest.raises(RuntimeError, match="existing redirect cycle"):
+            postgres.migrate(engine, "0016")
+        with engine.connect() as conn:
+            assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0015"
+
+
+def test_w08_postgresql_attach_vs_retire(postgres):
+    from test_w08_temporal_reversal_persistence import _seed_baseline_active_mapping
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0016")
+        with Session(engine) as writer, Session(engine) as retire:
+            fx = _seed_baseline_active_mapping(writer, "LOCK")
+            target = CanonicalEntity(canonical_code="LOCK-TARGET", entity_type="ACCOUNT", status="ACTIVE")
+            writer.add(target)
+            writer.commit()
+            target_id = target.id
+            writer.add(CanonicalMembership(
+                canonical_entity_id=target_id, source_record_id=fx["peer_record"].id,
+                source_record_version_id=fx["peer_version"].id, entity_type="ACCOUNT",
+                valid_from=fx["t0"], status="USABLE",
+            ))
+            writer.flush()
+            retire.execute(text("SET LOCAL lock_timeout = '500ms'"))
+            with pytest.raises(DBAPIError) as blocked:
+                retire.get(CanonicalEntity, target_id).status = "RETIRED"
+                retire.flush()
+            assert sqlstate(blocked.value) == "55P03"
+            retire.rollback()
+            writer.commit()
+            with pytest.raises(DBAPIError, match="OPEN_USABLE_MEMBERSHIP"):
+                retire.get(CanonicalEntity, target_id).status = "RETIRED"
+                retire.flush()
+            retire.rollback()
+
+
+def _wait_for_pair_advisory_lock(engine, waiter_pid, owner_pid):
+    """Observe the actual lock wait before permitting the owner to commit or roll back."""
+    deadline = monotonic() + 7
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as observer:
+        while monotonic() < deadline:
+            waiting = observer.scalar(text("""
+                SELECT :owner = ANY(pg_blocking_pids(:waiter)) AND EXISTS (
+                    SELECT 1 FROM pg_locks
+                    WHERE pid = :waiter AND locktype = 'advisory' AND NOT granted
+                )
+            """), {"owner": owner_pid, "waiter": waiter_pid})
+            if waiting:
+                return
+            sleep(0.04)
+    pytest.fail("Expected PostgreSQL pair advisory lock contention was not observed")
+
+
+@pytest.mark.parametrize("owner_action", ["commit", "rollback"])
+def test_ai31_postgresql_pair_creation_contends_across_runs(snapshot_db, snapshot_reviewers, owner_action):
+    engine = snapshot_db.bind
+    sessions = sessionmaker(bind=engine, autoflush=False)
+    maker_id = snapshot_reviewers[0].id
+    inputs = _snapshot_inputs(snapshot_db)
+    previous = _snapshot_match(snapshot_db, inputs)
+    latest = _snapshot_match(snapshot_db, inputs)
+    assert previous.matching_run_id != latest.matching_run_id
+    previous_id, latest_id = previous.id, latest.id
+    snapshot_db.rollback()
+    contender_pids = Queue()
+
+    def contend():
+        with sessions() as session:
+            contender_pids.put(_backend_pid(session))
+            if owner_action == "commit":
+                return ReviewQueueService().create_task_for_pair(session, previous_id).id
+            maker = session.get(User, maker_id)
+            return UUID(_submit_pair_lifecycle(session, maker, candidate_id=latest_id).task_id)
+
+    with sessions() as owner, ThreadPoolExecutor(max_workers=1) as workers:
+        owner_pid = _backend_pid(owner)
+        pending = ReviewQueueService().resolve_pair_task(owner, latest_id)
+        pending_id = pending.id
+        owner.flush()
+        contender = workers.submit(contend)
+        try:
+            _wait_for_pair_advisory_lock(engine, contender_pids.get(timeout=7), owner_pid)
+            if owner_action == "commit":
+                owner.commit()
+            else:
+                owner.rollback()
+        finally:
+            owner.rollback()
+        surviving_id = contender.result(timeout=10)
+
+    with sessions() as observer:
+        task, = observer.scalars(select(ReviewTask)).all()
+        assert task.id == surviving_id and task.candidate_pair_id == latest_id
+        assert (task.id == pending_id) == (owner_action == "commit")
+        assert task.status == ("OPEN" if owner_action == "commit" else "IN_PROGRESS")
+        task_audits = observer.scalars(select(AuditEvent).where(
+            AuditEvent.event_type == "REVIEW_TASK_CREATED",
+        )).all()
+        assert [row.target_entity_id for row in task_audits] == [str(task.id)]
+        assert observer.query(AuditEvent).filter_by(event_type="PROPOSAL_SUBMITTED").count() == (
+            0 if owner_action == "commit" else 1
+        )
+        assert observer.query(ReviewDecision).count() == 0
+        assert observer.query(PairDecisionConstraint).count() == 0
+
+
+@pytest.mark.parametrize("contender_action", ["submit", "adjudicate"])
+def test_ai31_postgresql_refresh_locks_before_task_mutation(snapshot_db, snapshot_reviewers, contender_action):
+    engine = snapshot_db.bind
+    sessions = sessionmaker(bind=engine, autoflush=False)
+    maker, checker = snapshot_reviewers
+    maker_id, checker_id = maker.id, checker.id
+    previous = _snapshot_match(snapshot_db, _snapshot_inputs(snapshot_db))
+    prior = _submit_pair_lifecycle(snapshot_db, maker, candidate_id=previous.id)
+    task_id = UUID(prior.task_id)
+    previous_evidence = snapshot_db.scalars(select(CandidatePairEvidence.id).where(
+        CandidatePairEvidence.candidate_pair_id == previous.id,
+    ).order_by(CandidatePairEvidence.id)).first()
+    assert previous_evidence is not None
+    _snapshot_intake(snapshot_db, "CRM_A", "Acme Alpha revised")
+    latest = _snapshot_match(snapshot_db, _snapshot_inputs(snapshot_db))
+    latest_id = latest.id
+    endpoints = (latest.right_source_record_id, latest.left_source_record_id, latest.entity_type)
+    snapshot_db.rollback()
+    contender_pids = Queue()
+
+    def contend():
+        with sessions() as session:
+            contender_pids.put(_backend_pid(session))
+            if contender_action == "submit":
+                actor = session.get(User, maker_id)
+                with pytest.raises(ValueError, match="evidence IDs do not belong"):
+                    _submit_pair_lifecycle(session, actor, task_id=task_id, evidence_refs=[str(previous_evidence)])
+            else:
+                actor = session.get(User, checker_id)
+                with pytest.raises(RuntimeError, match="no longer active"):
+                    _adjudicate_pair_lifecycle(session, actor, prior, AdjudicationAction.APPROVE)
+
+    with sessions() as owner, ThreadPoolExecutor(max_workers=1) as workers:
+        owner_pid = _backend_pid(owner)
+        lock_pair_review_scope(owner, *endpoints)
+        contender = workers.submit(contend)
+        try:
+            _wait_for_pair_advisory_lock(engine, contender_pids.get(timeout=7), owner_pid)
+            # The owner holds only the pair lock. The contender must not have locked the task row first.
+            owner.execute(text("SET LOCAL lock_timeout = '1500ms'"))
+            refreshed = ReviewQueueService().resolve_pair_task(owner, latest_id)
+            assert refreshed.id == task_id and refreshed.candidate_pair_id == latest_id
+            owner.commit()
+        finally:
+            owner.rollback()
+        contender.result(timeout=10)
+
+    with sessions() as observer:
+        task, = observer.scalars(select(ReviewTask)).all()
+        assert task.id == task_id and task.candidate_pair_id == latest_id
+        assert ProposalService().get_active_proposal(observer, task_id) is None
+        assert observer.query(ReviewDecision).count() == 0
+        assert observer.query(PairDecisionConstraint).count() == 0
+        assert observer.query(CanonicalMembership).count() == 0
+        for event_type in (PAIR_TASK_REFRESHED, PROPOSAL_SUPERSEDED, "PROPOSAL_SUBMITTED"):
+            assert observer.query(AuditEvent).filter_by(event_type=event_type, target_entity_id=str(task_id)).count() == 1
+        fresh = _submit_pair_lifecycle(observer, observer.get(User, maker_id), candidate_id=latest_id)
+        assert fresh.task_id == prior.task_id and fresh.proposal_id != prior.proposal_id
+        assert fresh.candidate_pair_id == str(latest_id)
+
+
+def test_ai31_postgresql_rejection_rolls_back_task_hold_and_audit(snapshot_db, snapshot_reviewers, monkeypatch):
+    engine = snapshot_db.bind
+    sessions = sessionmaker(bind=engine, autoflush=False)
+    maker, checker = snapshot_reviewers
+    checker_id = checker.id
+    candidate = _snapshot_match(snapshot_db, _snapshot_inputs(snapshot_db))
+    candidate_id = candidate.id
+    proposal = _submit_pair_lifecycle(snapshot_db, maker, candidate_id=candidate_id)
+    task_id = UUID(proposal.task_id)
+    snapshot_db.rollback()
+    record_audit = ApprovalService._record_audit
+
+    def assert_pending_proposal(session):
+        assert session.get(ReviewTask, task_id).status == "IN_PROGRESS"
+        assert session.query(ReviewDecision).count() == 0
+        assert session.query(PairDecisionConstraint).count() == 0
+        assert session.query(AuditEvent).filter_by(event_type="DECISION_REJECTED").count() == 0
+        assert ProposalService().get_active_proposal(session, task_id).proposal_id == proposal.proposal_id
+
+    def fail_after_writing(service, session, **values):
+        record_audit(service, session, **values)
+        if values["event_type"] == "DECISION_REJECTED":
+            session.flush()
+            assert session.get(ReviewTask, task_id, populate_existing=True).status == "RESOLVED"
+            assert session.query(ReviewDecision).filter_by(status="REJECTED").count() == 1
+            assert session.query(PairDecisionConstraint).filter_by(is_active=True).count() == 1
+            assert session.query(AuditEvent).filter_by(event_type="DECISION_REJECTED").count() == 1
+            with sessions() as observer:
+                assert _backend_pid(observer) != _backend_pid(session)
+                assert_pending_proposal(observer)
+            raise RuntimeError("Injected rejection commit failure")
+
+    with sessions() as session, monkeypatch.context() as patched:
+        patched.setattr(ApprovalService, "_record_audit", fail_after_writing)
+        with pytest.raises(RuntimeError, match="Injected rejection commit failure"):
+            _adjudicate_pair_lifecycle(session, session.get(User, checker_id), proposal, AdjudicationAction.REJECT)
+        assert not session.in_transaction()
+
+    with sessions() as observer:
+        assert_pending_proposal(observer)
+        result = _adjudicate_pair_lifecycle(observer, observer.get(User, checker_id), proposal, AdjudicationAction.REJECT)
+        assert result.status == "REJECTED"
+        assert observer.get(ReviewTask, task_id).status == "RESOLVED"
+        assert pair_is_held(observer, observer.get(CandidatePair, candidate_id))
+        assert observer.query(PairDecisionConstraint).filter_by(is_active=True).count() == 1
+        assert observer.query(AuditEvent).filter_by(event_type="DECISION_REJECTED").count() == 1
+        assert observer.query(CanonicalMembership).count() == 0

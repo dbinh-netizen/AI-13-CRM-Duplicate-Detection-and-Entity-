@@ -688,6 +688,10 @@ class SimilarityScorer:
                 weight=weight,
                 weighted_score=0.0,
                 signal_direction=SignalDirection.NEUTRAL,
+                left_raw=raw_left,
+                right_raw=raw_right,
+                left_normalized=f"{p_left}:{s_left}" if p_left or s_left else None,
+                right_normalized=f"{p_right}:{s_right}" if p_right or s_right else None,
                 explanation="Address is missing on one or both records.",
             )
 
@@ -717,6 +721,8 @@ class SimilarityScorer:
                 weight=weight,
                 weighted_score=round(20.0 * weight, 4),
                 signal_direction=SignalDirection.NEUTRAL,
+                left_raw=raw_left,
+                right_raw=raw_right,
                 left_normalized=p_left,
                 right_normalized=p_right,
                 explanation="Same province but street address missing on one or both records.",
@@ -763,8 +769,16 @@ class SimilarityScorer:
         self, left: SourceRecordInput, right: SourceRecordInput, weight: float
     ) -> AttributeScoreDetail:
         """Score COMPANY_AFFILIATION for CONTACT pool (relational context only)."""
-        aff_left = left.raw_payload.get("company_name") or left.raw_payload.get("account_name")
-        aff_right = right.raw_payload.get("company_name") or right.raw_payload.get("account_name")
+        def affiliation(record: SourceRecordInput) -> Optional[str]:
+            payload = {str(key).strip(): value for key, value in record.raw_payload.items()}
+            for field in ("company_name", "account_name"):
+                value = payload.get(field)
+                if value is not None and str(value).strip():
+                    return str(value)
+            return None
+
+        aff_left = affiliation(left)
+        aff_right = affiliation(right)
 
         if not aff_left or not aff_right:
             return AttributeScoreDetail(

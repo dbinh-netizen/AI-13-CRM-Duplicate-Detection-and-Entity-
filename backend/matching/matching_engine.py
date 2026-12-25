@@ -30,8 +30,10 @@ from typing import Any, Dict, List, Optional, Set, Tuple, Union
 from uuid import UUID
 
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session
+from sqlalchemy import select
+from sqlalchemy.orm import Session, aliased
 
+from backend.canonical.snapshot_transactions import reserve_sqlite_writer
 from backend.matching.blocking_engine import (
     BlockingCandidatePair,
     BlockingPath,
@@ -58,7 +60,10 @@ from backend.matching.similarity_scorer import (
     ScoringPolicy,
     SimilarityScorer,
 )
-from backend.models.intake import MatchingRun
+from backend.models.matching import CandidatePair
+from backend.models.review import ReviewTask
+from backend.review.queue_service import ReviewQueueService
+from backend.review.task_transactions import ACTIVE_PAIR_REVIEW_STATUSES
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +80,7 @@ class MatchingRunRequest(BaseModel):
     entity_pool: str = "ACCOUNT"  # "ACCOUNT" or "CONTACT"
     run_type: MatchingRunType = MatchingRunType.FULL
     source_system_codes: Optional[List[str]] = None
+    canonical_scope: Optional[str] = None
     import_batch_ids: Optional[List[Union[UUID, str]]] = None
     policy_id: Optional[Union[UUID, str]] = None
     candidate_ceiling: int = 200_000
@@ -93,6 +99,7 @@ class ReconciliationReport(BaseModel):
     records_filtered_out_of_scope: int = 0
     delta_records_count: int = 0
     existing_records_count: int = 0
+    lost_blocker_pairs: int = 0
     blocking_groups_count: int = 0
     raw_candidate_pairs_generated: int = 0
     duplicate_pairs_pruned: int = 0
@@ -190,6 +197,7 @@ class MatchingEngine:
         stage_times["request_validation"] = round(time.perf_counter() - t0, 4)
 
         pool = request.entity_pool.upper()
+        incremental = request.run_type == MatchingRunType.INCREMENTAL
         allowed_systems = (
             set(c.upper() for c in request.source_system_codes)
             if request.source_system_codes
@@ -291,8 +299,11 @@ class MatchingEngine:
             # Step 4: Multi-Path Blocking Index Construction
             t0 = time.perf_counter()
             inverted_index: Dict[str, List[Tuple[str, BlockingPath]]] = {}
+            keys_by_record: dict[str, set[str]] = {}
             for r_id, record in all_records_map.items():
                 paths = self.blocking_engine.extract_blocking_paths(record)
+                if incremental:
+                    keys_by_record[r_id] = {key for _, key in paths}
                 for path, bucket_key in paths:
                     if bucket_key not in inverted_index:
                         inverted_index[bucket_key] = []
@@ -313,6 +324,8 @@ class MatchingEngine:
 
                 # Oversized group protection
                 if bucket_size > request.max_group_size:
+                    continue
+                if incremental and not any(record_id in delta_ids for record_id, _ in bucket):
                     continue
 
                 for i in range(bucket_size):
@@ -357,6 +370,26 @@ class MatchingEngine:
 
             unique_candidates = deduplicator.get_unique_pairs()
             dedup_stats = deduplicator.get_stats()
+            lost_blockers: set[tuple[str, str]] = set()
+            if session and incremental and delta_ids and not ceiling_breached:
+                historical = self.service.historical_pairs_for_delta(
+                    session, pool, delta_ids, request.canonical_scope,
+                )
+                for left, right in sorted(historical):
+                    # Oversized groups still share a key. Only an actual loss is recorded here.
+                    if left not in keys_by_record or right not in keys_by_record:
+                        continue
+                    if keys_by_record[left] & keys_by_record[right]:
+                        continue
+                    if len(unique_candidates) >= request.candidate_ceiling:
+                        ceiling_breached = True
+                        break
+                    lost_blockers.add((left, right))
+                    unique_candidates.append(BlockingCandidatePair(
+                        matching_run_id=run_id_str, left_source_record_id=left,
+                        right_source_record_id=right, entity_type=pool,
+                    ))
+            reconciliation.lost_blocker_pairs = len(lost_blockers)
             reconciliation.duplicate_pairs_pruned = dedup_stats.duplicate_pairs_merged
             reconciliation.unique_candidate_pairs = len(unique_candidates)
             stage_times["candidate_generation"] = round(time.perf_counter() - t0, 4)
@@ -449,6 +482,11 @@ class MatchingEngine:
             # Step 8: Database Persistence (Atomic Multi-Table Batch Insert)
             t0 = time.perf_counter()
             if session:
+                persistence_options = {}
+                if incremental:
+                    # Persist the assessment, task transitions and successful checkpoint together.
+                    reserve_sqlite_writer(session)
+                    persistence_options = {"lost_blocker_pairs": lost_blockers, "defer_commit": True}
                 summary = self.service.persist_candidates_and_evidence(
                     session=session,
                     matching_run_id=run_uuid,
@@ -456,6 +494,7 @@ class MatchingEngine:
                     evidence_packages=evidence_packages,
                     batch_size=2000,
                     actor_username=request.actor_username,
+                    **persistence_options,
                 )
                 reconciliation.persisted_candidate_pairs = summary.pairs_persisted
                 reconciliation.persisted_evidence_rows = summary.evidence_items_persisted
@@ -479,6 +518,8 @@ class MatchingEngine:
 
             if not reconciliation.reconciliation_passed:
                 if session:
+                    if incremental:
+                        session.rollback()
                     self.service.fail_matching_run(
                         session=session,
                         matching_run_id=run_uuid,
@@ -488,11 +529,32 @@ class MatchingEngine:
                 status_str = "FAILED"
             else:
                 if session:
+                    if incremental:
+                        queue = ReviewQueueService()
+                        previous = aliased(CandidatePair)
+                        active_review = select(1).select_from(ReviewTask).join(
+                            previous, previous.id == ReviewTask.candidate_pair_id,
+                        ).where(
+                            ReviewTask.status.in_(ACTIVE_PAIR_REVIEW_STATUSES),
+                            previous.left_source_record_id == CandidatePair.left_source_record_id,
+                            previous.right_source_record_id == CandidatePair.right_source_record_id,
+                            previous.entity_type == CandidatePair.entity_type,
+                        ).exists()
+                        assessments = session.scalars(select(CandidatePair).where(
+                            CandidatePair.matching_run_id == run_uuid, active_review,
+                        ).order_by(CandidatePair.left_source_record_id, CandidatePair.right_source_record_id)).all()
+                        for assessment in assessments:
+                            queue.reconcile_pair_assessment(session, assessment, request.actor_username)
                     self.service.complete_matching_run(
                         session=session,
                         matching_run_id=run_uuid,
                         total_candidates=len(unique_candidates),
                         actor_username=request.actor_username,
+                        canonical_scope=request.canonical_scope,
+                        accepted_source_versions={
+                            record_id: record.version_id for record_id, record in all_records_map.items()
+                            if record.version_id is not None
+                        } if request.canonical_scope else None,
                     )
                 status_str = "COMPLETED"
 
@@ -520,6 +582,7 @@ class MatchingEngine:
             logger.error(f"Matching pipeline failed during execution: {e}")
             if session:
                 try:
+                    session.rollback()
                     self.service.fail_matching_run(
                         session=session,
                         matching_run_id=run_uuid,

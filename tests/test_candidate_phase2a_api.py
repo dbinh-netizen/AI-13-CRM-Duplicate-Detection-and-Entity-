@@ -1,6 +1,6 @@
 """Comprehensive API tests for Phase 2A: Candidate List, Detail, Evidence & Summary."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import pytest
@@ -222,17 +222,20 @@ def phase2a_dataset(db_session, auth_users):
     db_session.add_all([ver_a1, ver_b1])
     db_session.flush()
 
+    run_time = datetime.now(timezone.utc)
     run_acc_1 = MatchingRun(
         run_code="RUN-ACC-1",
         entity_pool="ACCOUNT",
         status="COMPLETED",
         total_candidates=2,
+        created_at=run_time - timedelta(seconds=1),
     )
     run_acc_2 = MatchingRun(
         run_code="RUN-ACC-2",
         entity_pool="ACCOUNT",
         status="COMPLETED",
         total_candidates=1,
+        created_at=run_time,
     )
     run_con = MatchingRun(
         run_code="RUN-CON-1",
@@ -488,8 +491,12 @@ def test_candidate_evidence_uses_matching_versions_and_lists_deferred_tasks(
     assert evidence.json()["right_source_record_version"]["id"] == str(matched_right.id)
     assert evidence.json()["left_source_record_version"] is None
 
-    listing = client.get("/api/candidates", params={"review_state": "DEFERRED"}, headers=headers)
-    summary = client.get("/api/candidates/summary", params={"review_state": "DEFERRED"}, headers=headers)
+    params = {"review_state": "DEFERRED"}
+    current = client.get("/api/candidates", params=params, headers=headers)
+    assert current.status_code == 200 and current.json()["total_candidates"] == 0
+    params["matching_run_id"] = phase2a_dataset["run_acc_1_id"]
+    listing = client.get("/api/candidates", params=params, headers=headers)
+    summary = client.get("/api/candidates/summary", params=params, headers=headers)
     assert listing.status_code == summary.status_code == 200
     assert listing.json()["total_candidates"] == summary.json()["by_review_state"]["DEFERRED"] == 1
 
@@ -563,6 +570,7 @@ def test_candidate_list_nullable_score_and_filters(client, phase2a_dataset, auth
     "query",
     [
         "",
+        "include_history=true",
         "entity_type=ACCOUNT",
         "entity_type=CONTACT",
         "review_state=ESCALATED",
@@ -594,6 +602,16 @@ def test_summary_and_list_consistent_across_filters_and_pagination(
     assert sum_body["total_candidates"] == list_body["total_candidates"]
 
     if query == "":
+        assert sum_body["total_candidates"] == 2
+        assert sum_body["unique_source_record_pairs"] == 2
+        assert sum_body["distinct_matching_runs"] == 2
+        assert sum_body["by_entity_pool"] == {"ACCOUNT": 1, "CONTACT": 1}
+        assert sum_body["by_review_state"]["ESCALATED"] == 0
+        assert sum_body["by_review_state"]["OPEN"] == 1
+        assert sum_body["held_and_conflict_counts"]["same_entity_blocked_count"] == 0
+        assert sum_body["held_and_conflict_counts"]["with_conflicts_count"] == 1
+        assert sum_body["scope"]["includes_all_runs_by_default"] is False
+    if query == "include_history=true":
         # 3 candidate rows across 3 runs, nhưng chỉ 2 cặp source_records duy nhất
         assert sum_body["total_candidates"] == 3
         assert sum_body["unique_source_record_pairs"] == 2
@@ -603,7 +621,7 @@ def test_summary_and_list_consistent_across_filters_and_pagination(
         assert sum_body["by_review_state"]["OPEN"] == 1
         assert sum_body["by_review_state"]["UNREVIEWED"] == 1
         assert sum_body["held_and_conflict_counts"]["same_entity_blocked_count"] == 1
-        assert sum_body["held_and_conflict_counts"]["with_conflicts_count"] == 1
+        assert sum_body["held_and_conflict_counts"]["with_conflicts_count"] == 2
         assert sum_body["held_and_conflict_counts"]["escalated_review_count"] == 1
 
 

@@ -60,7 +60,16 @@ class CandidateReviewTaskDetailResponse(BaseModel):
     updated_at: datetime
 
 
-class CandidatePairResponse(BaseModel):
+class CandidateAssessmentStatus(BaseModel):
+    is_current_assessment: bool
+    is_actionable: bool
+    has_conflicts: bool
+    evidence_is_stale: bool = False
+    evidence_freshness_status: str | None = None
+    hold_reasons: list[str] = Field(default_factory=list)
+
+
+class CandidatePairResponse(CandidateAssessmentStatus):
     id: UUID
     matching_run_id: UUID
 
@@ -157,7 +166,7 @@ class CandidateConstraintResponse(BaseModel):
     created_at: datetime
 
 
-class CandidateDetailResponse(BaseModel):
+class CandidateDetailResponse(CandidateAssessmentStatus):
     data_source: str
     id: UUID
     matching_run_id: UUID
@@ -175,9 +184,6 @@ class CandidateDetailResponse(BaseModel):
     evidence: list[CandidateEvidenceResponse] = Field(default_factory=list)
     conflicts: list[CandidateEvidenceResponse] = Field(default_factory=list)
     matching_evidence: MatchingEvidenceOutput | None = None
-    evidence_is_stale: bool = False
-    evidence_freshness_status: str | None = None
-    hold_reasons: list[str] = Field(default_factory=list)
     active_constraints: list[CandidateConstraintResponse] = Field(default_factory=list)
     review_state: str | None = None
     review_tasks: list[CandidateReviewTaskDetailResponse] = Field(default_factory=list)
@@ -185,7 +191,7 @@ class CandidateDetailResponse(BaseModel):
     created_at: datetime
 
 
-class CandidateEvidenceDetailResponse(BaseModel):
+class CandidateEvidenceDetailResponse(CandidateAssessmentStatus):
     data_source: str
     candidate_pair_id: UUID
     matching_run_id: UUID
@@ -200,6 +206,7 @@ class CandidateEvidenceDetailResponse(BaseModel):
     left_source_record_version: CandidateSourceRecordVersionResponse | None = None
     right_source_record_version: CandidateSourceRecordVersionResponse | None = None
     total_score: float | None
+    proposed_category: str | None = None
     same_entity_blocked: bool | None = None
     weak_evidence_only: bool | None = None
     policy_versions: list[str] = Field(default_factory=list)
@@ -209,9 +216,6 @@ class CandidateEvidenceDetailResponse(BaseModel):
     evidence: list[CandidateEvidenceResponse] = Field(default_factory=list)
     conflicts: list[CandidateEvidenceResponse] = Field(default_factory=list)
     matching_evidence: MatchingEvidenceOutput | None = None
-    evidence_is_stale: bool = False
-    evidence_freshness_status: str | None = None
-    hold_reasons: list[str] = Field(default_factory=list)
 
 
 class CandidateSummaryScopeResponse(BaseModel):
@@ -220,7 +224,8 @@ class CandidateSummaryScopeResponse(BaseModel):
     review_state: str | None = None
     same_entity_blocked: bool | None = None
     has_conflicts: bool | None = None
-    includes_all_runs_by_default: bool = True
+    includes_all_runs_by_default: bool = False
+    include_history: bool = False
     note: str
 
 

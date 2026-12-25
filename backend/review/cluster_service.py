@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import datetime, timezone
+from itertools import combinations
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 from uuid import UUID
 
@@ -35,7 +36,12 @@ from backend.models.review import (
     CandidateClusterMember,
     PairDecisionConstraint,
 )
-from backend.review.evidence_snapshot import evaluate_matching_version_freshness
+from backend.review.evidence_snapshot import (
+    evaluate_matching_version_freshness,
+    load_cluster_matching_evidence,
+    matches_reviewed_version_provenance,
+)
+from backend.review.pair_protection import HOLD_LOST_BLOCKER, protected_pairs
 
 logger = logging.getLogger(__name__)
 
@@ -131,28 +137,22 @@ class ClusterService:
     @staticmethod
     def _component_safety_reasons(
         session: Session,
-        matching_run_id: Optional[UUID],
+        matching_run_id: UUID,
         entity_pool: str,
         member_ids: List[str],
         min_score_threshold: float,
+        *,
+        require_matching_provenance: bool = False,
     ) -> List[str]:
         """Require direct, conflict-free evidence for every pair before proposing a cluster."""
         member_uuids = [UUID(member_id) for member_id in member_ids]
-        pair_query = select(CandidatePair).where(
-            and_(
-                CandidatePair.left_source_record_id.in_(member_uuids),
-                CandidatePair.right_source_record_id.in_(member_uuids),
-            )
+        pairs, evidence_by_pair = load_cluster_matching_evidence(
+            session, matching_run_id, entity_pool, member_uuids,
         )
-        if matching_run_id is not None:
-            pair_query = pair_query.where(CandidatePair.matching_run_id == matching_run_id)
-        pairs = session.execute(
-            pair_query.order_by(CandidatePair.created_at.desc(), CandidatePair.id.desc())
-        ).scalars().all()
-        pairs_by_key: Dict[Tuple[str, str], CandidatePair] = {}
-        for pair in pairs:
-            key = tuple(sorted((str(pair.left_source_record_id), str(pair.right_source_record_id))))
-            pairs_by_key.setdefault(key, pair)
+        pairs_by_key = {
+            tuple(sorted((str(pair.left_source_record_id), str(pair.right_source_record_id)))): pair
+            for pair in pairs
+        }
 
         pair_keys = [
             tuple(sorted((member_ids[i], member_ids[j])))
@@ -164,19 +164,10 @@ class ClusterService:
             pair = pairs_by_key.get(pair_key)
             if pair is None:
                 reasons.append(f"Missing direct candidate evidence for {pair_key[0]} / {pair_key[1]}.")
+            elif pair.proposed_category == HOLD_LOST_BLOCKER:
+                reasons.append("A direct pair no longer shares a blocking key.")
             elif pair.total_score is None or pair.total_score < min_score_threshold:
                 reasons.append(f"Direct pair {pair_key[0]} / {pair_key[1]} is below the review threshold.")
-
-        pair_ids = [pairs_by_key[key].id for key in pair_keys if key in pairs_by_key]
-        evidence_by_pair: Dict[UUID, List[CandidatePairEvidence]] = {}
-        if pair_ids:
-            evidence_rows = session.execute(
-                select(CandidatePairEvidence).where(
-                    CandidatePairEvidence.candidate_pair_id.in_(pair_ids)
-                )
-            ).scalars().all()
-            for item in evidence_rows:
-                evidence_by_pair.setdefault(item.candidate_pair_id, []).append(item)
 
         identity_fields = (
             {"tax_id", "company_name"}
@@ -195,10 +186,11 @@ class ClusterService:
                     if freshness["status"] == "STALE_SOURCE_UPDATED_SINCE_MATCHING"
                     else "Unverifiable evidence"
                 )
-                reasons.append(
-                    f"{reason_type} for {pair_key[0]} / {pair_key[1]}: "
-                    f"{'; '.join(freshness.get('reasons') or [freshness['status']])}."
-                )
+                reasons.append(f"{reason_type} in the reviewed matching run.")
+            elif require_matching_provenance and not matches_reviewed_version_provenance(
+                pair, [item.provenance for item in evidence],
+            ):
+                reasons.append("Unverifiable evidence in the reviewed matching run.")
             if pair.same_entity_blocked or any(item.blocks_same_entity for item in evidence):
                 reasons.append(f"Unresolved identity conflict for {pair_key[0]} / {pair_key[1]}.")
             if not any(
@@ -221,6 +213,8 @@ class ClusterService:
         ).scalars().all()
         if constraints:
             reasons.append("An active distinctness constraint exists between cluster members.")
+        if protected_pairs(session, set(combinations(sorted(member_uuids), 2))):
+            reasons.append("A pair within the cluster is protected by a distinctness decision or separation.")
         return reasons
 
     def create_clusters_from_pairs(
@@ -249,6 +243,7 @@ class ClusterService:
                     CandidatePair.matching_run_id == run_uuid,
                     CandidatePair.entity_type == pool,
                     CandidatePair.total_score >= min_score_threshold,
+                    CandidatePair.proposed_category != HOLD_LOST_BLOCKER,
                 )
             )
         ).scalars().all()
@@ -260,8 +255,15 @@ class ClusterService:
         dsu = DisjointSetUnion()
         pair_scores: Dict[Tuple[str, str], float] = {}
         record_nodes: Set[str] = set()
+        held_edges = protected_pairs(session, {
+            (pair.left_source_record_id, pair.right_source_record_id) for pair in pairs
+        })
 
         for p in pairs:
+            # A held edge cannot link components. The complete-pair check below
+            # still vetoes transitive paths that would reunite separated records.
+            if (p.left_source_record_id, p.right_source_record_id) in held_edges:
+                continue
             left_id = str(p.left_source_record_id)
             right_id = str(p.right_source_record_id)
 
@@ -290,38 +292,12 @@ class ClusterService:
             .where(CandidateClusterMember.status == "ACTIVE")
         ).scalars().all()
         active_member_set = {str(m) for m in existing_active_members}
-        split_clusters = session.execute(
-            select(CandidateCluster.id).where(
-                and_(
-                    CandidateCluster.entity_pool == pool,
-                    CandidateCluster.status == "SPLIT",
-                )
-            )
-        ).scalars().all()
-        split_member_sets: List[Set[str]] = []
-        if split_clusters:
-            split_members = session.execute(
-                select(CandidateClusterMember.candidate_cluster_id, CandidateClusterMember.source_record_id)
-                .where(CandidateClusterMember.candidate_cluster_id.in_(split_clusters))
-            ).all()
-            members_by_split: Dict[UUID, Set[str]] = {}
-            for cluster_id, record_id in split_members:
-                members_by_split.setdefault(cluster_id, set()).add(str(record_id))
-            split_member_sets = list(members_by_split.values())
-
         created_clusters: List[CandidateCluster] = []
         now_dt = datetime.now(timezone.utc)
 
         for root, member_ids in components.items():
             # A cluster must contain at least 2 records
             if len(member_ids) < 2:
-                continue
-
-            if any(set(member_ids) & split_members for split_members in split_member_sets):
-                logger.warning(
-                    "Skipping cluster formation for component %s: records were explicitly split before.",
-                    root,
-                )
                 continue
 
             safety_reasons = self._component_safety_reasons(
@@ -391,6 +367,27 @@ class ClusterService:
         session.commit()
         return created_clusters
 
+    @staticmethod
+    def _has_conflict_in_latest_assessment(
+        session: Session, member_ids: list[UUID], entity_pool: str, reviewed_run_id: UUID,
+    ) -> bool:
+        """Use other runs as a live conflict veto only."""
+        pair_query = select(CandidatePair).where(
+            CandidatePair.left_source_record_id.in_(member_ids),
+            CandidatePair.right_source_record_id.in_(member_ids),
+            CandidatePair.entity_type == entity_pool,
+        ).order_by(CandidatePair.created_at.desc(), CandidatePair.id.desc()).execution_options(populate_existing=True)
+        latest = {}
+        for pair in session.scalars(pair_query):
+            latest.setdefault((pair.left_source_record_id, pair.right_source_record_id), pair)
+        other_run_pairs = [pair for pair in latest.values() if pair.matching_run_id != reviewed_run_id]
+        return any(pair.same_entity_blocked for pair in other_run_pairs) or (
+            bool(other_run_pairs) and session.scalar(select(CandidatePairEvidence.id).where(
+                CandidatePairEvidence.candidate_pair_id.in_([pair.id for pair in other_run_pairs]),
+                CandidatePairEvidence.blocks_same_entity.is_(True),
+            ).limit(1)) is not None
+        )
+
     def validate_cluster_transitive_consistency(
         self,
         session: Session,
@@ -431,9 +428,10 @@ class ClusterService:
         if k < 2:
             return ClusterValidationResult(
                 cluster_id=str(c_uuid),
-                is_valid=True,
+                is_valid=False,
                 total_members=k,
                 total_possible_pairs=0,
+                reasons=["A cluster requires at least two active members."],
             )
 
         # Query all active constraints between any of the member records
@@ -472,12 +470,17 @@ class ClusterService:
 
         safety_reasons = self._component_safety_reasons(
             session,
-            None,
+            cluster.matching_run_id,
             cluster.entity_pool,
             member_ids,
             min_score_threshold=0.0,
+            require_matching_provenance=True,
         )
-        reasons.extend(reason for reason in safety_reasons if reason not in reasons)
+        reasons.extend(dict.fromkeys(safety_reasons))
+        if self._has_conflict_in_latest_assessment(
+            session, member_uuids, cluster.entity_pool, cluster.matching_run_id,
+        ):
+            reasons.append("Unresolved identity conflict in the latest assessment from another matching run.")
         is_valid = not reasons
         return ClusterValidationResult(
             cluster_id=str(c_uuid),
