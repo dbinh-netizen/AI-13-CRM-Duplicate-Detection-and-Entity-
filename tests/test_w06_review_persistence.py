@@ -16,7 +16,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import Barrier, Event
+from threading import Barrier, Event, local
 
 import pytest
 from alembic.script import ScriptDirectory
@@ -35,7 +35,7 @@ from backend.canonical.intake_service import IntakeService
 from backend.canonical.matching_pipeline_service import CanonicalMatchingPipelineService
 from backend.matching.blocking_engine import BlockingCandidatePair, BlockingPath, BlockingStrategy
 from backend.matching.evidence_builder import EvidenceBuilder
-from backend.matching.matching_engine import MatchingEngine, MatchingRunRequest
+from backend.matching.matching_engine import MatchingEngine, MatchingRunRequest, MatchingRunType
 from backend.matching.matching_run_service import MatchingRunService
 from backend.matching.similarity_scorer import SimilarityScorer
 from backend.models.access_control import Role, User, UserRole
@@ -48,13 +48,19 @@ from backend.models.matching import CandidateBlockingPath, CandidatePair, Candid
 from backend.models.review import (
     CandidateCluster,
     CandidateClusterMember,
+    PairDecisionConstraint,
     ReviewDecision,
     ReviewTask,
 )
 from backend.review.approval_service import AdjudicationAction, AdjudicationRequest, ApprovalService
-from backend.review.proposal_service import ProposalDecisionType, ProposalService, ProposalSubmissionRequest
-from backend.review.queue_service import ReviewQueueService
+from backend.review.cluster_service import ClusterService
+from backend.review.evidence_snapshot import build_pair_evidence_snapshot
+from backend.review.proposal_service import (
+    CandidateProposalRequest, ProposalDecisionType, ProposalService, ProposalSubmissionRequest,
+)
+from backend.review.queue_service import ReviewQueueService, TaskFilterParams
 from backend.review.snapshots import approved_snapshot, capture_review_snapshot
+from backend.review.task_transactions import ACTIVE_PAIR_REVIEW_STATUSES, PROPOSAL_SUPERSEDED, TASK_SUPERSEDED
 
 
 def _build_sqlite_engine(db_path: Path, *, timeout: float = 5):
@@ -1383,10 +1389,15 @@ def _assert_no_activation(session):
     assert session.query(CanonicalMembership).count() == 0
 
 
-def _seed_historical_snapshot_approval(session, pair, reviewers):
+def _seed_historical_snapshot_approval(session, target, reviewers):
     """Seed an approval from before the duplicate-proposal freshness guard."""
     maker, checker = reviewers
-    task = ReviewQueueService().create_task_for_pair(session, pair.id)
+    queue = ReviewQueueService()
+    if isinstance(target, CandidatePair):
+        task = queue.create_task_for_pair(session, target.id)
+    else:
+        task = queue.create_task_for_cluster(session, target.id)
+        target.status = "APPROVED"
     snapshot = capture_review_snapshot(session, task)
     task.status = "RESOLVED"
     now = datetime.now(timezone.utc)
@@ -1432,6 +1443,7 @@ def test_act_snap_01(snapshot_db, snapshot_reviewers):
     assert decision_evidence["snapshot_fingerprint"]
     assert decision_evidence["candidate_pair_id"] == str(pair.id)
     assert "reviewed_snapshot" not in decision_evidence
+    assert set(approved_snapshot(snapshot_db, decision).model_dump(mode="json")) == {"target", "target_id", "versions"}
 
 
 def test_act_snap_02(snapshot_db, snapshot_reviewers):
@@ -1522,7 +1534,7 @@ def test_act_snap_07(snapshot_db, snapshot_reviewers):
     _assert_no_activation(snapshot_db)
 
 
-def _snapshot_cluster(session, *, incomplete=False):
+def _snapshot_cluster(session, *, incomplete=False, missing_edge=False):
     _snapshot_intake(session, "SNAP_C", "Acme Gamma")
     _snapshot_intake(session, "SNAP_C", "Acme Gamma V2")
     first, second, third = _snapshot_inputs(session)
@@ -1530,6 +1542,8 @@ def _snapshot_cluster(session, *, incomplete=False):
     run = session.get(MatchingRun, pair.matching_run_id)
     endpoint = third.model_copy(update={"version_id": None}) if incomplete else third
     _snapshot_persist(session, second, endpoint, run=run)
+    if not missing_edge:
+        _snapshot_persist(session, first, third, run=run)
     cluster = CandidateCluster(cluster_code="CLUSTER-SNAPSHOT", entity_pool="ACCOUNT",
                                matching_run_id=run.id, suggested_action="MERGE")
     session.add(cluster)
@@ -1544,6 +1558,15 @@ def _snapshot_cluster(session, *, incomplete=False):
 def test_act_snap_08(snapshot_db, snapshot_reviewers):
     cluster = _snapshot_cluster(snapshot_db)
     decision = _snapshot_approve(snapshot_db, cluster, snapshot_reviewers)
+    decision_evidence = snapshot_db.get(ReviewDecision, decision).evidence_snapshot
+    assert decision_evidence["matching_run_id"] == str(cluster.matching_run_id)
+    assert approved_snapshot(snapshot_db, decision).cluster_evidence_fingerprint == (
+        decision_evidence["cluster_evidence_fingerprint"]
+    )
+    assert {edge["candidate_pair_id"] for edge in decision_evidence["candidate_edges"]} == {
+        str(pair.id) for pair in snapshot_db.query(CandidatePair).filter_by(matching_run_id=cluster.matching_run_id)
+    }
+    assert all(set(edge) == {"candidate_pair_id", "content_fingerprint"} for edge in decision_evidence["candidate_edges"])
     service = CanonicalActivationService()
     result = service.activate_from_decision(snapshot_db, decision)[0]
     snapshot_db.commit()
@@ -1560,10 +1583,972 @@ def test_act_snap_08(snapshot_db, snapshot_reviewers):
 
 def test_act_snap_09(snapshot_db, snapshot_reviewers):
     cluster = _snapshot_cluster(snapshot_db, incomplete=True)
-    decision = _snapshot_approve(snapshot_db, cluster, snapshot_reviewers)
+    validation = ClusterService().validate_cluster_transitive_consistency(snapshot_db, cluster.id)
+    assert not validation.is_valid
+    assert any("Unverifiable evidence" in reason for reason in validation.reasons)
+    with pytest.raises(RuntimeError, match="reviewed matching run is unverifiable"):
+        _snapshot_submit(snapshot_db, cluster, snapshot_reviewers[0])
+    assert snapshot_db.query(ReviewDecision).count() == 0
+    decision = _seed_historical_snapshot_approval(snapshot_db, cluster, snapshot_reviewers)
     with pytest.raises(ValueError, match="missing trustworthy snapshot lineage"):
         CanonicalActivationService().activate_from_decision(snapshot_db, decision)
     _assert_no_activation(snapshot_db)
+
+
+@pytest.mark.parametrize("other_run", [False, True], ids=["missing-edge", "support-from-another-run"])
+def test_ai31_01_missing_edge_holds_cluster_review(snapshot_db, snapshot_reviewers, other_run):
+    cluster = _snapshot_cluster(snapshot_db, missing_edge=True)
+    if other_run:
+        first, _, third = _snapshot_inputs(snapshot_db)
+        foreign = _snapshot_persist(snapshot_db, first, third)
+        assert foreign.matching_run_id != cluster.matching_run_id
+        assert not foreign.same_entity_blocked
+    validation = ClusterService().validate_cluster_transitive_consistency(snapshot_db, cluster.id)
+    assert not validation.is_valid
+    assert any("Missing direct candidate evidence" in reason for reason in validation.reasons)
+    with pytest.raises(RuntimeError, match="reviewed matching run is incomplete"):
+        _snapshot_submit(snapshot_db, cluster, snapshot_reviewers[0])
+    assert snapshot_db.query(ReviewDecision).count() == 0
+    _assert_no_activation(snapshot_db)
+
+
+def _cluster_name_evidence(session, cluster):
+    return session.query(CandidatePairEvidence).join(CandidatePair).filter(
+        CandidatePair.matching_run_id == cluster.matching_run_id,
+        CandidatePairEvidence.field_name == "company_name",
+    ).order_by(CandidatePairEvidence.id).first()
+
+
+@pytest.mark.parametrize("stage", ["approval", "activation"])
+def test_ai31_01_foreign_conflict_still_blocks_cluster(snapshot_db, snapshot_reviewers, stage):
+    cluster = _snapshot_cluster(snapshot_db)
+    maker, checker = snapshot_reviewers
+    task_id = _snapshot_submit(snapshot_db, cluster, maker)
+    if stage == "activation":
+        decision_id = _snapshot_adjudicate(snapshot_db, task_id, checker, AdjudicationAction.APPROVE)
+
+    first, _, third = _snapshot_inputs(snapshot_db)
+    foreign = _snapshot_persist(snapshot_db, first, third)
+    assert foreign.matching_run_id != cluster.matching_run_id
+    item = snapshot_db.query(CandidatePairEvidence).filter_by(
+        candidate_pair_id=foreign.id, field_name="company_name",
+    ).one()
+    item.blocks_same_entity = True
+    snapshot_db.commit()
+
+    if stage == "approval":
+        with pytest.raises(RuntimeError, match="Unresolved identity conflict"):
+            _snapshot_adjudicate(snapshot_db, task_id, checker, AdjudicationAction.APPROVE)
+        assert snapshot_db.query(ReviewDecision).count() == 0
+    else:
+        with pytest.raises(ValueError, match="blocking identifier conflict evidence"):
+            CanonicalActivationService().activate_from_decision(snapshot_db, decision_id)
+    _assert_no_activation(snapshot_db)
+
+
+@pytest.mark.parametrize("stage", ["approval", "activation"])
+@pytest.mark.parametrize("field", ["explanation", "left_raw_value"])
+def test_ai31_01_evidence_edits_invalidate_cluster_binding(snapshot_db, snapshot_reviewers, stage, field):
+    cluster = _snapshot_cluster(snapshot_db)
+    maker, checker = snapshot_reviewers
+    task_id = _snapshot_submit(snapshot_db, cluster, maker)
+    if stage == "activation":
+        decision_id = _snapshot_adjudicate(snapshot_db, task_id, checker, AdjudicationAction.APPROVE)
+
+    evidence = _cluster_name_evidence(snapshot_db, cluster)
+    changed_value = "Sensitive fixture value changed during review"
+    setattr(evidence, field, changed_value)
+    snapshot_db.commit()
+
+    if stage == "approval":
+        with pytest.raises(RuntimeError, match="Stale evidence conflict") as error:
+            _snapshot_adjudicate(snapshot_db, task_id, checker, AdjudicationAction.APPROVE)
+        assert snapshot_db.query(ReviewDecision).count() == 0
+    else:
+        with pytest.raises(ValueError, match="cluster evidence has changed or is unverifiable") as error:
+            CanonicalActivationService().activate_from_decision(snapshot_db, decision_id)
+    assert changed_value not in str(error.value)
+    _assert_no_activation(snapshot_db)
+
+
+@pytest.mark.parametrize("stage", ["approval", "activation"])
+def test_ai31_01_source_version_changes_block_cluster(snapshot_db, snapshot_reviewers, stage):
+    cluster = _snapshot_cluster(snapshot_db)
+    maker, checker = snapshot_reviewers
+    task_id = _snapshot_submit(snapshot_db, cluster, maker)
+    if stage == "activation":
+        decision_id = _snapshot_adjudicate(snapshot_db, task_id, checker, AdjudicationAction.APPROVE)
+    _snapshot_intake(snapshot_db, "CRM_A", "Alpha updated after review")
+
+    if stage == "approval":
+        with pytest.raises(RuntimeError, match="Stale evidence conflict"):
+            _snapshot_adjudicate(snapshot_db, task_id, checker, AdjudicationAction.APPROVE)
+        assert snapshot_db.query(ReviewDecision).count() == 0
+    else:
+        with pytest.raises(ValueError, match="no longer current"):
+            CanonicalActivationService().activate_from_decision(snapshot_db, decision_id)
+    _assert_no_activation(snapshot_db)
+
+
+def test_ai31_01_cluster_self_approval_stays_blocked(snapshot_db, snapshot_reviewers):
+    cluster = _snapshot_cluster(snapshot_db)
+    maker, _ = snapshot_reviewers
+    _grant_approver_role(snapshot_db, maker)
+    task_id = _snapshot_submit(snapshot_db, cluster, maker)
+    with pytest.raises(PermissionError, match="Self-approval"):
+        _snapshot_adjudicate(snapshot_db, task_id, maker, AdjudicationAction.APPROVE)
+    assert snapshot_db.query(ReviewDecision).count() == 0
+    _assert_no_activation(snapshot_db)
+
+
+def test_ai31_01_replacing_candidate_edge_invalidates_activation(snapshot_db, snapshot_reviewers):
+    cluster = _snapshot_cluster(snapshot_db)
+    decision = _snapshot_approve(snapshot_db, cluster, snapshot_reviewers)
+    first, _, third = _snapshot_inputs(snapshot_db)
+    run = snapshot_db.get(MatchingRun, cluster.matching_run_id)
+    pair = snapshot_db.query(CandidatePair).filter_by(
+        matching_run_id=run.id, left_source_record_id=first.source_record_id, right_source_record_id=third.source_record_id,
+    ).one()
+    original_pair_id = pair.id
+    snapshot_db.delete(pair)
+    snapshot_db.commit()
+    replacement = _snapshot_persist(snapshot_db, first, third, run=run)
+    assert replacement.id != original_pair_id
+    assert ClusterService().validate_cluster_transitive_consistency(snapshot_db, cluster.id).is_valid
+    with pytest.raises(ValueError, match="cluster evidence has changed or is unverifiable"):
+        CanonicalActivationService().activate_from_decision(snapshot_db, decision)
+    _assert_no_activation(snapshot_db)
+
+
+def _submit_pair_lifecycle(
+    session, maker, *, task_id=None, candidate_id=None, decision_type="DUPLICATE", evidence_refs=None,
+):
+    fields = {"decision_type": decision_type, "decision_rationale": "Reviewed the current matching evidence."}
+    if evidence_refs is not None:
+        fields["evidence_refs"] = evidence_refs
+    service = ProposalService()
+    if candidate_id is not None:
+        return service.submit_proposal_for_candidate(
+            session, candidate_id, CandidateProposalRequest(**fields), maker.id, maker.username,
+        )
+    return service.submit_proposal(
+        session, ProposalSubmissionRequest(task_id=str(task_id), **fields), maker.id, maker.username,
+    )
+
+
+def _adjudicate_pair_lifecycle(session, checker, proposal, action):
+    request = AdjudicationRequest(
+        task_id=proposal.task_id, action=action, expected_proposal_id=proposal.proposal_id,
+        rejection_reason="Independent rejection of this match." if action == AdjudicationAction.REJECT else None,
+    )
+    return ApprovalService().adjudicate_task(session, request, checker.id, checker.username)
+
+
+def _active_pair_review_tasks(session):
+    return session.query(ReviewTask).filter(ReviewTask.status.in_(ACTIVE_PAIR_REVIEW_STATUSES)).all()
+
+
+def test_ai31_03_match_all_tracks_incremental_versions_and_lost_blockers(
+    snapshot_db, snapshot_reviewers, governance_http,
+):
+    session = snapshot_db
+    maker, checker = snapshot_reviewers
+    headers = _governance_token(maker, "DATA_STEWARD")
+    assert session.scalar(text("SELECT version_num FROM alembic_version")) == "0016"
+
+    def run(mode=None):
+        params = {"run_type": mode} if mode else {}
+        response = governance_http.post("/api/canonical/match-all", headers=headers, params=params)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["status"] == "SUCCESS", body
+        report = body["report"]
+        session.expire_all()
+        assert report["run_type"] == (mode or "FULL")
+        for step in ("account_internal_a", "account_internal_b", "account_cross_ab", "contact_internal_c"):
+            assert report[step]["run_type"] == report["run_type"]
+        return report
+
+    def cross_pair(report):
+        run_id = uuid.UUID(report["account_cross_ab"]["run_id"])
+        return session.query(CandidatePair).filter_by(matching_run_id=run_id).one()
+
+    initial = cross_pair(run())
+    first_proposal = _submit_pair_lifecycle(session, maker, candidate_id=initial.id)
+    task_id = uuid.UUID(first_proposal.task_id)
+    record_id, changed_version = _snapshot_intake(session, "CRM_A", "Acme Alpha amended")
+    assert _pair_version_map(initial)[record_id] != changed_version
+
+    incremental = run("INCREMENTAL")
+    assert incremental["account_cross_ab"]["delta_records_count"] == 1
+    assert incremental["account_internal_a"]["delta_records_count"] == 1
+    assert incremental["account_internal_b"]["delta_records_count"] == 0
+    reassessed = cross_pair(incremental)
+    assert reassessed.id != initial.id
+    assert _pair_version_map(reassessed) == {**_pair_version_map(initial), record_id: changed_version}
+    assert reassessed.proposed_category == "MERGE_CANDIDATE"
+    assert session.get(ReviewTask, task_id).candidate_pair_id == reassessed.id
+    superseded = session.query(AuditEvent).filter_by(
+        event_type="PROPOSAL_SUPERSEDED", target_entity_id=str(task_id),
+    ).one()
+    assert superseded.details_payload["proposal_id"] == first_proposal.proposal_id
+    new_proposal = _submit_pair_lifecycle(session, maker, candidate_id=reassessed.id)
+    assert new_proposal.task_id == first_proposal.task_id
+    assert new_proposal.proposal_id != first_proposal.proposal_id
+
+    assert _snapshot_intake(session, "CRM_A", "Acme Alpha amended") == (record_id, changed_version)
+    unchanged = run("INCREMENTAL")
+    assert unchanged["account_cross_ab"]["delta_records_count"] == 0
+    assert unchanged["total_candidate_pairs"] == 0
+    assert [task.id for task in _active_pair_review_tasks(session)] == [task_id]
+
+    payload = (
+        "source_key,source_system,entity_type,legal_name,tax_code,phone,email,address\n"
+        "shared,CRM_A,ACCOUNT,Other Harbor,0498765432,02437779999,harbor@example.test,74 Harbor Avenue\n"
+    )
+    result = IntakeService().ingest_csv_file(session, payload.encode(), "CRM_A")
+    assert result.total_rows_valid == 1
+    version = session.query(SourceRecordVersion).filter_by(source_record_id=record_id, is_current=True).one()
+    lost = run("INCREMENTAL")
+    assert lost["account_cross_ab"]["lost_blocker_count"] == 1
+    assessment = cross_pair(lost)
+    assert assessment.proposed_category == "HOLD_LOST_BLOCKER"
+    assert assessment.decision_tier == "REVIEW_REQUIRED"
+    assert _pair_version_map(assessment) == {**_pair_version_map(initial), record_id: version.id}
+    assert session.query(CandidateBlockingPath).filter_by(candidate_pair_id=assessment.id).count() == 0
+    worklist = governance_http.get("/api/candidates").json()["candidates"]
+    current, = worklist
+    assert current["id"] == str(assessment.id)
+    assert current["is_current_assessment"] is True and current["is_actionable"] is False
+    assert current["evidence_is_stale"] is False
+    assert "lost_blocking_key" in current["matching_evidence"]["conflict_flags"]
+    evidence_response = governance_http.get(f"/api/candidates/{assessment.id}/evidence", headers=headers)
+    assert evidence_response.status_code == 200, evidence_response.text
+    assert evidence_response.json()["hold_reasons"] == current["hold_reasons"]
+    assert evidence_response.json()["proposed_category"] == "HOLD_LOST_BLOCKER"
+    assert session.get(ReviewTask, task_id).status == "CANCELLED"
+    assert session.query(AuditEvent).filter_by(
+        event_type="REVIEW_TASK_SUPERSEDED", target_entity_id=str(task_id),
+    ).one().details_payload["replacement_candidate_pair_id"] == str(assessment.id)
+    with pytest.raises(RuntimeError, match="blocking key"):
+        _submit_pair_lifecycle(session, maker, candidate_id=assessment.id)
+    with pytest.raises(RuntimeError):
+        _adjudicate_pair_lifecycle(session, checker, new_proposal, AdjudicationAction.APPROVE)
+    assert session.query(ReviewDecision).count() == 0
+    assert session.query(PairDecisionConstraint).count() == 0
+    assert session.get(CandidatePair, initial.id) is not None
+    assert session.get(CandidatePair, reassessed.id) is not None
+    repeated = run("INCREMENTAL")
+    assert repeated["total_candidate_pairs"] == 0
+    assert repeated["account_cross_ab"]["lost_blocker_count"] == 0
+    assert session.query(ReviewTask).count() == 1
+    assert _active_pair_review_tasks(session) == []
+    _assert_no_activation(session)
+
+
+def test_ai31_03_failed_incremental_run_preserves_checkpoint_and_review(snapshot_db, snapshot_reviewers, monkeypatch):
+    session = snapshot_db
+    maker, _ = snapshot_reviewers
+    pipeline = CanonicalMatchingPipelineService()
+    full = pipeline.run_account_cross_source_ab(session)
+    assert full.status == "COMPLETED"
+    pair = session.query(CandidatePair).filter_by(matching_run_id=uuid.UUID(full.matching_run_id)).one()
+    proposal = _submit_pair_lifecycle(session, maker, candidate_id=pair.id)
+    task_id = uuid.UUID(proposal.task_id)
+    source_id, version_id = _snapshot_intake(session, "CRM_A", "Acme Alpha corrected")
+    checkpoint = pipeline.engine.service.last_canonical_versions(session, "A-B")
+    assert checkpoint[str(source_id)] != str(version_id)
+
+    def fail_completion(*_args, **_kwargs):
+        raise RuntimeError("Simulated matching completion failure")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(pipeline.engine.service, "complete_matching_run", fail_completion)
+        with pytest.raises(RuntimeError, match="Simulated matching completion failure"):
+            pipeline.run_account_cross_source_ab(session, run_type=MatchingRunType.INCREMENTAL)
+
+    failed = session.query(MatchingRun).filter_by(status="FAILED").one()
+    assert session.query(CandidatePair).filter_by(matching_run_id=failed.id).count() == 0
+    assert pipeline.engine.service.last_canonical_versions(session, "A-B") == checkpoint
+    assert session.get(ReviewTask, task_id).candidate_pair_id == pair.id
+    assert session.query(AuditEvent).filter_by(event_type="PROPOSAL_SUPERSEDED").count() == 0
+    started = session.query(AuditEvent).filter_by(
+        target_entity_id=str(failed.id), event_type="MATCHING_RUN_STARTED",
+    ).one()
+    failed_event = session.query(AuditEvent).filter_by(
+        target_entity_id=str(failed.id), event_type="MATCHING_RUN_FAILED",
+    ).one()
+    assert failed_event.previous_event_hash == started.event_hash
+    retry = pipeline.run_account_cross_source_ab(session, run_type=MatchingRunType.INCREMENTAL)
+    assert retry.status == "COMPLETED" and retry.reconciliation.delta_records_count == 1
+    reassessed = session.query(CandidatePair).filter_by(matching_run_id=uuid.UUID(retry.matching_run_id)).one()
+    assert _pair_version_map(reassessed)[source_id] == version_id
+    assert session.get(ReviewTask, task_id).candidate_pair_id == reassessed.id
+    assert session.query(AuditEvent).filter_by(event_type="PROPOSAL_SUPERSEDED").count() == 1
+    _assert_no_activation(session)
+
+
+@pytest.mark.parametrize("action", ["SPLIT", "UNLINK"])
+@pytest.mark.parametrize("explicit_constraint", [False, True])
+def test_ai31_04_temporal_separation_holds_only_former_peers(
+    snapshot_db, snapshot_reviewers, action, explicit_constraint,
+):
+    from dataclasses import replace
+    from datetime import timedelta
+
+    from backend.canonical.reversal_persistence import (
+        ReversalAuthorizationError,
+        ReversalValidationError,
+        TemporalCorrectionCommand,
+        TemporalReversalPersistence,
+    )
+    from backend.models.governance import ChangedMappingManifest
+
+    session = snapshot_db
+    maker, checker = snapshot_reviewers
+    assert session.scalar(text("SELECT version_num FROM alembic_version")) == "0016"
+    inputs = _snapshot_inputs(session)
+    origin = _snapshot_match(session, inputs)
+    original_decision = _snapshot_approve(session, origin, snapshot_reviewers)
+    activation = CanonicalActivationService()
+    activation.activate_from_decision(session, original_decision)
+    session.commit()
+
+    former_record = next(item for item in inputs if item.source_system_code == "CRM_A")
+    peer_record = next(item for item in inputs if item.source_system_code == "CRM_B")
+    former_id, peer_id = (uuid.UUID(item.source_record_id) for item in (former_record, peer_record))
+    old = session.query(CanonicalMembership).filter_by(source_record_id=former_id, valid_to=None).one()
+    peer = session.query(CanonicalMembership).filter_by(source_record_id=peer_id, valid_to=None).one()
+    assert peer.canonical_entity_id == old.canonical_entity_id
+    old_canonical, old_id, old_version = old.canonical_entity_id, old.id, old.source_record_version_id
+    effective = datetime.now(timezone.utc)
+    new_code = f"CAN-ACCOUNT-AI31-{uuid.uuid4().hex[:10]}" if action == "SPLIT" else None
+    # Live W08 correction submission is guarded. Seed the independently approved,
+    # bound decision consumed by the supported 0016 persistence service.
+    correction_task = ReviewTask(
+        task_code=f"CORRECTION-{uuid.uuid4().hex}", task_type="PAIR_REVIEW",
+        candidate_pair_id=origin.id, status="RESOLVED",
+    )
+    session.add(correction_task)
+    session.flush()
+    decision = ReviewDecision(
+        review_task_id=correction_task.id, decision_type=action, status="APPROVED",
+        proposed_by=maker.id, approved_by=checker.id, proposed_at=effective - timedelta(seconds=2),
+        approved_at=effective - timedelta(seconds=1), decision_rationale="Independently approved correction.",
+        evidence_snapshot={"correction": {
+            "source_record_id": str(former_id), "membership_id": str(old_id),
+            "version_id": str(old_version), "new_code": new_code, "target_id": None,
+            "persist_must_not_merge": explicit_constraint, "effective_at": effective.isoformat(),
+        }},
+    )
+    session.add(decision)
+    session.commit()
+    command = TemporalCorrectionCommand(
+        source_record_id=former_id, expected_active_membership_id=old_id,
+        expected_source_record_version_id=old_version, change_type=action,
+        reason="Apply the approved correction.", actor_user_id=checker.id, actor_username=checker.username,
+        review_decision_id=decision.id, effective_at=effective,
+        create_new_canonical_code=new_code, persist_must_not_merge=explicit_constraint,
+    )
+    reversal = TemporalReversalPersistence()
+    with pytest.raises(ReversalAuthorizationError) as self_execution:
+        reversal.apply_temporal_correction(session, replace(
+            command, actor_user_id=maker.id, actor_username=maker.username,
+        ))
+    assert self_execution.value.code == "SELF_EXECUTION_BLOCKED"
+    with pytest.raises(ReversalValidationError) as unbound:
+        reversal.apply_temporal_correction(session, replace(command, persist_must_not_merge=not explicit_constraint))
+    assert unbound.value.code == "DECISION_SCOPE_MISMATCH"
+    assert session.query(ChangedMappingManifest).count() == 0
+    result = reversal.apply_temporal_correction(session, command)
+    session.commit()
+    before = reversal.query_membership_as_of(session, former_id, effective - timedelta(microseconds=1))
+    after = reversal.query_membership_as_of(session, former_id, effective)
+    assert before.membership_id == str(old_id)
+    assert after.canonical_entity_id == result.new_canonical_entity_id
+    assert bool(after.membership_id) == (action == "SPLIT")
+    assert session.get(CanonicalMembership, old_id).status == "SUPERSEDED"
+    assert session.get(CanonicalEntity, old_canonical).status == "ACTIVE"
+    assert session.query(ChangedMappingManifest).filter_by(review_decision_id=decision.id).count() == 1
+    assert session.get(AuditEvent, uuid.UUID(result.audit_event_id)).event_type == f"TEMPORAL_REVERSAL_{action}"
+    assert len(result.created_constraint_ids) == int(explicit_constraint)
+
+    def usable_memberships():
+        return {
+            row.source_record_id: (row.id, row.canonical_entity_id)
+            for row in session.query(CanonicalMembership).filter_by(status="USABLE", valid_to=None)
+        }
+
+    expected = usable_memberships()
+    history_count = session.query(CanonicalMembership).count()
+    fresh = _snapshot_match(session, _snapshot_inputs(session))
+    assert fresh.id != origin.id and fresh.total_score == origin.total_score
+    assert fresh.proposed_category == "HOLD_CONFLICT" and fresh.same_entity_blocked
+    assert ClusterService().create_clusters_from_pairs(session, fresh.matching_run_id, "ACCOUNT") == []
+    with pytest.raises(RuntimeError, match="MUST_NOT_MERGE"):
+        ReviewQueueService().create_task_for_pair(session, fresh.id)
+    with pytest.raises(RuntimeError, match="MUST_NOT_MERGE"):
+        _submit_pair_lifecycle(session, maker, candidate_id=fresh.id)
+    with pytest.raises(ValueError, match="MUST_NOT_MERGE"):
+        activation.activate_from_decision(session, original_decision)
+    assert session.query(ReviewTask).filter_by(candidate_pair_id=fresh.id).count() == 0
+    assert session.query(PairDecisionConstraint).filter_by(is_active=True).count() == int(explicit_constraint)
+    assert usable_memberships() == expected
+
+    third_id, _ = _snapshot_intake(session, "CRM_A", "Acme Alpha", key="unrelated-third")
+    third_pair = _snapshot_match(session, [
+        record for record in _snapshot_inputs(session) if record.source_record_id in {str(former_id), str(third_id)}
+    ])
+    assert third_pair.proposed_category == "MERGE_CANDIDATE" and not third_pair.same_entity_blocked
+    assert len(ClusterService().create_clusters_from_pairs(session, third_pair.matching_run_id, "ACCOUNT")) == 1
+    assert _submit_pair_lifecycle(session, maker, candidate_id=third_pair.id).task_id
+    assert usable_memberships() == expected
+    assert session.query(CanonicalMembership).count() == history_count
+
+    if action == "UNLINK" and not explicit_constraint:
+        # A valid third-record pair must not indirectly put the former peers back in one identity.
+        bridge = _snapshot_match(session, [
+            record for record in _snapshot_inputs(session) if record.source_record_id in {str(peer_id), str(third_id)}
+        ])
+        bridge_decision = _snapshot_approve(session, bridge, snapshot_reviewers)
+        activation.activate_from_decision(session, bridge_decision)
+        session.commit()
+        expected_with_bridge = usable_memberships()
+        new_history_count = session.query(CanonicalMembership).count()
+        third_decision = _snapshot_adjudicate(
+            session, session.query(ReviewTask).filter_by(candidate_pair_id=third_pair.id).one().id,
+            checker, AdjudicationAction.APPROVE,
+        )
+        with pytest.raises(ValueError, match="persisted separation"):
+            activation.activate_from_decision(session, third_decision)
+        assert usable_memberships() == expected_with_bridge
+        assert session.query(CanonicalMembership).count() == new_history_count
+
+
+def test_ai31_04_audited_candidate_split_does_not_veto_unrelated_pair(snapshot_db, snapshot_reviewers):
+    from backend.review.resolution_service import ResolutionService, SplitClusterRequest
+
+    session = snapshot_db
+    maker, checker = snapshot_reviewers
+    inputs = _snapshot_inputs(session)
+    origin = _snapshot_match(session, inputs)
+    cluster, = ClusterService().create_clusters_from_pairs(session, origin.matching_run_id, "ACCOUNT")
+    request = SplitClusterRequest(
+        cluster_id=str(cluster.id), split_rationale="Separate the verified candidate partitions.",
+        groups=[{"group_label": f"group {i}", "source_record_ids": [record.source_record_id]}
+                for i, record in enumerate(inputs)],
+    )
+    with pytest.raises(PermissionError):
+        ResolutionService().split_cluster(session, request, maker.id, maker.username)
+    assert ResolutionService().split_cluster(session, request, checker.id, checker.username).status == "SPLIT"
+    assert session.query(PairDecisionConstraint).count() == 0
+    former_pair = _snapshot_match(session, inputs)
+    assert former_pair.proposed_category == "HOLD_CONFLICT"
+    assert ClusterService().create_clusters_from_pairs(session, former_pair.matching_run_id, "ACCOUNT") == []
+
+    third_id, _ = _snapshot_intake(session, "CRM_A", "Acme Alpha", key="third")
+    third = next(record for record in _snapshot_inputs(session) if record.source_record_id == str(third_id))
+    shared_run = MatchingRunService().create_matching_run(session, f"SNAP-{uuid.uuid4().hex}", "ACCOUNT")
+    separation = _snapshot_persist(session, *inputs, run=shared_run)
+    unrelated = _snapshot_persist(session, inputs[0], third, run=shared_run)
+    assert separation.proposed_category == "HOLD_CONFLICT" and separation.total_score >= 60
+    assert unrelated.proposed_category == "MERGE_CANDIDATE"
+    eligible, = ClusterService().create_clusters_from_pairs(session, shared_run.id, "ACCOUNT")
+    assert {str(member.source_record_id) for member in session.query(CandidateClusterMember).filter_by(
+        candidate_cluster_id=eligible.id, status="ACTIVE",
+    )} == {inputs[0].source_record_id, str(third_id)}
+    _assert_no_activation(session)
+
+
+def test_ai31_06_current_assessment_history_and_constraint_filters(snapshot_db, snapshot_reviewers, governance_http):
+    session = snapshot_db
+    maker, checker = snapshot_reviewers
+    headers = _governance_token(maker, "DATA_STEWARD")
+    _snapshot_intake(session, "CRM_A", "Acme Integration")
+    _snapshot_intake(session, "CRM_B", "Acme Integration")
+    prior = _snapshot_match(session, _snapshot_inputs(session))
+    assert prior.total_score == 100.0
+    update_csv = (
+        "source_key,source_system,entity_type,legal_name,tax_code,phone,email,address\n"
+        "shared,CRM_A,ACCOUNT,Acme Integration,0312345678,02435559999,changed@example.test,Main Street\n"
+    )
+    intake = IntakeService().ingest_csv_file(session, update_csv.encode(), "CRM_A")
+    assert intake.total_rows_valid == 1
+    updated_id = uuid.UUID(intake.row_results[0].source_record_id)
+    current = _snapshot_match(session, _snapshot_inputs(session))
+    assert current.total_score == 75.0
+    assert _pair_version_map(prior)[updated_id] != _pair_version_map(current)[updated_id]
+
+    def list_rows(**params):
+        response = governance_http.get("/api/candidates", params=params)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def summary(**params):
+        response = governance_http.get("/api/candidates/summary", params=params, headers=headers)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    row, = list_rows()["candidates"]
+    assert row["id"] == str(current.id) and row["similarity_score"] == 75.0
+    assert row["evidence_freshness_status"] == "VERIFIED_FRESH"
+    assert row["is_actionable"] and row["is_current_assessment"]
+    assert str(_pair_version_map(current)[updated_id]) in row["matching_evidence"]["source_versions"]["matching"].values()
+    history = list_rows(include_history=True)["candidates"]
+    assert [item["id"] for item in history] == [str(current.id), str(prior.id)]
+    old, = list_rows(matching_run_id=str(prior.matching_run_id))["candidates"]
+    assert old["evidence_is_stale"] and old["similarity_score"] == 100.0
+    assert not old["is_current_assessment"] and not old["is_actionable"]
+    assert old["evidence"]
+    old_evidence = governance_http.get(f"/api/candidates/{prior.id}/evidence", headers=headers).json()
+    assert old_evidence["matching_evidence"] == old["matching_evidence"]
+    assert old_evidence["evidence_is_stale"] is True
+    old_version = next(old_evidence[f"{side}_source_record_version"] for side in ("left", "right")
+                       if old_evidence[f"{side}_source_record_id"] == str(updated_id))
+    assert old_version["id"] == str(_pair_version_map(prior)[updated_id])
+    assert old_version["is_current"] is False
+
+    proposal = _submit_pair_lifecycle(session, maker, candidate_id=current.id, decision_type="DISTINCT")
+    _adjudicate_pair_lifecycle(session, checker, proposal, AdjudicationAction.APPROVE)
+    third_id, _ = _snapshot_intake(session, "CRM_A", "Acme Integration", key="third")
+    unrelated = _snapshot_match(session, [
+        item for item in _snapshot_inputs(session)
+        if item.source_record_id == str(third_id) or item.source_system_code == "CRM_B"
+    ])
+    assert unrelated.total_score == 100.0
+    page_one = list_rows(limit=1, offset=0)
+    page_two = list_rows(limit=1, offset=1)
+    assert page_one["total_candidates"] == page_two["total_candidates"] == summary()["total_candidates"] == 2
+    assert [page["candidates"][0]["id"] for page in (page_one, page_two)] == [str(unrelated.id), str(current.id)]
+
+    held, = list_rows(has_conflicts=True, same_entity_blocked=False, limit=1)["candidates"]
+    assert held["id"] == str(current.id)
+    assert held["evidence_freshness_status"] == "VERIFIED_FRESH"
+    assert held["has_conflicts"] and not held["same_entity_blocked"] and not held["is_actionable"]
+    assert held["conflicts"] == []
+    assert "active_pair_decision_constraint" in held["matching_evidence"]["conflict_flags"]
+    assert summary(has_conflicts=True)["held_and_conflict_counts"]["with_conflicts_count"] == 1
+    assert list_rows(has_conflicts=True, offset=1)["candidates"] == []
+    assert list_rows(has_conflicts=False)["candidates"][0]["id"] == str(unrelated.id)
+    for suffix in ("", "/evidence"):
+        response = governance_http.get(f"/api/candidates/{current.id}{suffix}", headers=headers)
+        assert response.status_code == 200, response.text
+        for field in ("matching_evidence", "hold_reasons", "has_conflicts", "is_actionable"):
+            assert response.json()[field] == held[field]
+    assert governance_http.get("/api/candidates/summary").status_code == 401
+    assert governance_http.get(f"/api/candidates/{current.id}/evidence").status_code == 401
+
+
+@pytest.mark.parametrize("variant,pair_score", [("missing-side", 90.0), ("province-only", 92.0)])
+def test_ai31_07_raw_address_evidence_from_intake(migrated_db, variant, pair_score):
+    _, _, session = migrated_db
+    header = "source_key,source_system,entity_type,legal_name,tax_code,phone,email,address,province_city\n"
+    if variant == "missing-side":
+        addresses, provinces = ("  12 Example Street  ", ""), ("", "")
+        expected_raw = {addresses[0], None}
+        expected_normalized = {":12 EXAMPLE STREET", None}
+        expected_similarity = None
+    else:
+        addresses, provinces = ("", ""), ("  Ho Chi Minh  ", "Ho Chi Minh")
+        expected_raw = set(provinces)
+        expected_normalized = {"HO CHI MINH"}
+        expected_similarity = 20.0
+    for system, address, province in zip(("CRM_A", "CRM_B"), addresses, provinces):
+        row = f"record,{system},ACCOUNT,Acme Integration,0312345678,02838881111,match@example.com,{address},{province}\n"
+        intake = IntakeService().ingest_csv_file(session, (header + row).encode(), system)
+        assert intake.total_rows_valid == 1
+        version = session.query(SourceRecordVersion).filter_by(
+            source_record_id=uuid.UUID(intake.row_results[0].source_record_id), is_current=True,
+        ).one()
+        assert version.raw_payload["address"] == address and version.raw_payload["province_city"] == province
+    result = CanonicalMatchingPipelineService().run_account_cross_source_ab(session)
+    assert result.status == "COMPLETED"
+    pair = session.query(CandidatePair).filter_by(matching_run_id=uuid.UUID(result.matching_run_id)).one()
+    item = session.query(CandidatePairEvidence).filter_by(candidate_pair_id=pair.id, field_name="address").one()
+    assert pair.total_score == pair_score
+    assert item.similarity_score == expected_similarity
+    assert item.evidence_weight == 0.1 and item.evidence_direction == "NEUTRAL"
+    assert {item.left_raw_value, item.right_raw_value} == expected_raw
+    assert {item.left_normalized_value, item.right_normalized_value} == expected_normalized
+
+
+@pytest.mark.parametrize("affiliation_field", ["company_name", "account_name"])
+def test_ai31_07_contact_affiliation_uses_trimmed_csv_header(migrated_db, affiliation_field):
+    _, _, session = migrated_db
+    content = (
+        f"source_key,source_system,entity_type,full_name,phone,email,  {affiliation_field}  \n"
+        "contact-1,CRM_C,CONTACT,Integration Contact,0901234567,match@example.com,  Acme Integration  \n"
+        "contact-2,CRM_C,CONTACT,Integration Contact,0901234567,match@example.com,  Acme Integration  \n"
+    )
+    intake = IntakeService().ingest_csv_file(
+        session, content.encode(), "CRM_C", entity_pool="CONTACT", strict_header=True,
+    )
+    assert intake.total_rows_valid == 2
+    versions = session.query(SourceRecordVersion).all()
+    assert len(versions) == 2
+    for version in versions:
+        assert version.raw_payload[f"  {affiliation_field}  "] == "  Acme Integration  "
+        assert affiliation_field not in version.raw_payload
+    result = CanonicalMatchingPipelineService().run_contact_internal_c(session)
+    assert result.status == "COMPLETED"
+    pair = session.query(CandidatePair).one()
+    item = session.query(CandidatePairEvidence).filter_by(candidate_pair_id=pair.id, field_name="company_affiliation").one()
+    assert pair.total_score == 100.0
+    assert item.similarity_score == 100.0 and item.evidence_weight == 0.1
+    assert item.left_raw_value == item.right_raw_value == "  Acme Integration  "
+    assert item.left_normalized_value == item.right_normalized_value == "ACME INTEGRATION"
+    assert "RELATIONAL_ONLY" in item.explanation
+
+
+def test_ai31_07_restricted_address_values_are_redacted(snapshot_db, snapshot_reviewers, governance_http):
+    session = snapshot_db
+    maker, _ = snapshot_reviewers
+    headers = _governance_token(maker, "DATA_STEWARD")
+    address = "17 Restricted Avenue"
+    content = (
+        "source_key,source_system,entity_type,legal_name,tax_code,phone,email,address\n"
+        f"shared,CRM_A,ACCOUNT,Acme Alpha,0312345678,02838881111,crm@example.com,{address}\n"
+    )
+    intake = IntakeService().ingest_csv_file(session, content.encode(), "CRM_A")
+    record = session.get(SourceRecord, uuid.UUID(intake.row_results[0].source_record_id))
+    record.access_label = "restricted"
+    session.commit()
+    pair = _snapshot_match(session, _snapshot_inputs(session))
+    item = session.query(CandidatePairEvidence).filter_by(candidate_pair_id=pair.id, field_name="address").one()
+    assert address in (item.left_raw_value, item.right_raw_value)
+    for path in ("/api/candidates", f"/api/candidates/{pair.id}", f"/api/candidates/{pair.id}/evidence"):
+        response = governance_http.get(path, headers={} if path == "/api/candidates" else headers)
+        assert response.status_code == 200, response.text
+        assert address.casefold() not in response.text.casefold()
+        body = response.json()
+        evidence = body["candidates"][0]["evidence"] if path == "/api/candidates" else body["evidence"]
+        returned = next(row for row in evidence if row["field_name"] == "address")
+        assert returned["left_raw_value"] is None and returned["right_raw_value"] is None
+        assert returned["left_normalized_value"] is None and returned["right_normalized_value"] is None
+    session.refresh(item)
+    assert address in (item.left_raw_value, item.right_raw_value)
+
+
+def test_ai31_02_reuses_task_and_ignores_late_older_run(snapshot_db, snapshot_reviewers):
+    session = snapshot_db
+    maker, _ = snapshot_reviewers
+    pair_inputs = _snapshot_inputs(session)
+    original = _snapshot_persist(session, *pair_inputs)
+    queue = ReviewQueueService()
+    original_task_id = queue.create_task_for_pair(session, original.id).id
+    late_run = MatchingRunService().create_matching_run(session, f"LATE-{uuid.uuid4().hex}", "ACCOUNT")
+    current = _snapshot_persist(session, *pair_inputs)
+    updated = queue.create_task_for_pair(session, current.id)
+    assert updated.id == original_task_id and updated.candidate_pair_id == current.id
+
+    late_pair = _snapshot_persist(session, *pair_inputs, run=late_run)
+    assert late_pair.created_at > current.created_at
+    MatchingRunService().start_matching_run(session, late_run.id)
+    assert late_run.started_at > current.created_at
+    for assessment in (original, late_pair, current):
+        task = queue.create_task_for_pair(session, assessment.id)
+        assert task.id == original_task_id
+        assert task.candidate_pair_id == current.id
+    with pytest.raises(RuntimeError, match="newer matching assessment"):
+        _submit_pair_lifecycle(session, maker, candidate_id=late_pair.id)
+    assert _submit_pair_lifecycle(session, maker, candidate_id=current.id).task_id == str(original_task_id)
+    assert len(_active_pair_review_tasks(session)) == session.query(ReviewTask).count() == 1
+
+
+def test_ai31_02_supersedes_stale_proposal_without_a_rejection(snapshot_db, snapshot_reviewers):
+    session = snapshot_db
+    maker, checker = snapshot_reviewers
+    old_pair = _snapshot_persist(session, *_snapshot_inputs(session))
+    old_proposal = _submit_pair_lifecycle(session, maker, candidate_id=old_pair.id)
+    _snapshot_intake(session, "CRM_A", "Acme Alpha updated")
+    with pytest.raises(RuntimeError, match="Stale evidence conflict"):
+        _adjudicate_pair_lifecycle(session, checker, old_proposal, AdjudicationAction.REJECT)
+    assert session.query(ReviewDecision).count() == session.query(PairDecisionConstraint).count() == 0
+
+    new_pair = _snapshot_match(session, _snapshot_inputs(session))
+    task = ReviewQueueService().create_task_for_pair(session, new_pair.id)
+    assert str(task.id) == old_proposal.task_id
+    assert task.candidate_pair_id == new_pair.id and task.assigned_to == maker.id
+    assert ProposalService().get_active_proposal(session, task.id) is None
+    history = session.query(AuditEvent).filter_by(target_entity_id=str(task.id)).order_by(AuditEvent.created_at).all()
+    proposal_event = next(item for item in history if item.event_type == "PROPOSAL_SUBMITTED")
+    supersession = next(item for item in history if item.event_type == PROPOSAL_SUPERSEDED)
+    assert proposal_event.details_payload["candidate_pair_id"] == str(old_pair.id)
+    assert supersession.details_payload["proposal_id"] == old_proposal.proposal_id
+    assert supersession.previous_event_hash == proposal_event.event_hash
+    assert session.query(ReviewDecision).count() == session.query(PairDecisionConstraint).count() == 0
+
+    with pytest.raises(RuntimeError, match="Review the refreshed assessment"):
+        _submit_pair_lifecycle(session, maker, task_id=task.id)
+    new_evidence = session.query(CandidatePairEvidence).filter_by(candidate_pair_id=new_pair.id).first()
+    fresh = _submit_pair_lifecycle(session, maker, task_id=task.id, evidence_refs=[str(new_evidence.id)])
+    assert fresh.task_id == old_proposal.task_id
+    assert fresh.candidate_pair_id == str(new_pair.id)
+    with pytest.raises(RuntimeError, match="reviewed proposal has changed"):
+        _adjudicate_pair_lifecycle(session, checker, old_proposal, AdjudicationAction.APPROVE)
+    _grant_approver_role(session, maker)
+    with pytest.raises(PermissionError, match="Self-approval"):
+        _adjudicate_pair_lifecycle(session, maker, fresh, AdjudicationAction.APPROVE)
+    assert _adjudicate_pair_lifecycle(session, checker, fresh, AdjudicationAction.APPROVE).status == "APPROVED"
+    assert session.query(ReviewTask).count() == 1
+    _assert_no_activation(session)
+
+
+@pytest.mark.parametrize(("decision_type", "action"), [
+    ("DUPLICATE", AdjudicationAction.REJECT),
+    ("DISTINCT", AdjudicationAction.APPROVE),
+])
+def test_ai31_05_matching_and_review_keep_terminal_pair_on_hold(snapshot_db, snapshot_reviewers, decision_type, action):
+    session = snapshot_db
+    maker, checker = snapshot_reviewers
+    original = _snapshot_match(session, _snapshot_inputs(session))
+    proposal = _submit_pair_lifecycle(session, maker, candidate_id=original.id, decision_type=decision_type)
+    result = _adjudicate_pair_lifecycle(session, checker, proposal, action)
+    constraint = session.query(PairDecisionConstraint).filter_by(is_active=True).one()
+    assert str(constraint.review_decision_id) == result.decision_id
+    assert constraint.constraint_type == "MUST_NOT_MERGE"
+    if action == AdjudicationAction.APPROVE:
+        assert result.evidence_snapshot["snapshot_fingerprint"] == (
+            build_pair_evidence_snapshot(session, original.id)["snapshot_fingerprint"]
+        )
+
+    _snapshot_intake(session, "CRM_A", "Acme Alpha updated after adjudication")
+    rerun = _snapshot_match(session, _snapshot_inputs(session))
+    assert rerun.id != original.id
+    assert rerun.same_entity_blocked and rerun.proposed_category == "HOLD_CONFLICT"
+    held = ReviewQueueService().create_task_for_pair(session, rerun.id)
+    assert str(held.id) == proposal.task_id and held.status == "RESOLVED"
+    for decision in ("DUPLICATE", "INSUFFICIENT_EVIDENCE"):
+        with pytest.raises(RuntimeError, match="MUST_NOT_MERGE"):
+            _submit_pair_lifecycle(session, maker, candidate_id=rerun.id, decision_type=decision)
+    assert not _active_pair_review_tasks(session)
+    assert session.query(ReviewTask).count() == session.query(ReviewDecision).count() == 1
+    assert session.query(ReviewDecision).one().status == result.status
+    _assert_no_activation(session)
+
+
+def test_ai31_05_legacy_distinct_is_held_even_with_an_already_open_task(snapshot_db, snapshot_reviewers):
+    session = snapshot_db
+    maker, checker = snapshot_reviewers
+    origin = _snapshot_persist(session, *_snapshot_inputs(session))
+    original_task = ReviewQueueService().create_task_for_pair(session, origin.id)
+    original_task.status = "RESOLVED"
+    now = datetime.now(timezone.utc)
+    history = ReviewDecision(
+        review_task_id=original_task.id, decision_type="DISTINCT", status="APPROVED",
+        proposed_by=maker.id, approved_by=checker.id, proposed_at=now, approved_at=now,
+        decision_rationale="Legacy distinct decision before explicit pair holds.",
+    )
+    other = _snapshot_persist(session, *_snapshot_inputs(session))
+    legacy_open = ReviewTask(task_code="LEGACY-OPEN", task_type="PAIR_REVIEW", candidate_pair_id=other.id)
+    session.add_all([history, legacy_open])
+    session.commit()
+
+    rerun = _snapshot_match(session, _snapshot_inputs(session))
+    assert rerun.proposed_category == "HOLD_CONFLICT"
+    assert ReviewQueueService().get_queue(session, TaskFilterParams(status="OPEN")).total_count == 0
+    assert ReviewQueueService().create_task_for_pair(session, rerun.id).id == original_task.id
+    with pytest.raises(RuntimeError, match="MUST_NOT_MERGE"):
+        _submit_pair_lifecycle(session, maker, task_id=legacy_open.id, decision_type="INSUFFICIENT_EVIDENCE")
+    assert history.status == "APPROVED"
+    assert session.query(PairDecisionConstraint).count() == 0
+    assert session.query(ReviewTask).count() == 2
+
+
+@pytest.mark.parametrize("revision", ["0014", "0015"])
+def test_ai31_pre_w08_application_verification_preserves_pair_guards(tmp_path, sqlite_migrate, revision):
+    path = tmp_path / "historical-w08-compatibility.db"
+    sqlite_migrate(path, revision)
+    engine = _build_sqlite_engine(path)
+    try:
+        with sessionmaker(bind=engine, autoflush=False)() as session:
+            assert session.scalar(text("SELECT version_num FROM alembic_version")) == revision
+            assert not inspect(engine).has_table("changed_mapping_manifests")
+            maker, checker, _ = _seed_steward_and_approver(session)
+            session.commit()
+            _snapshot_intake(session, "CRM_A", "Acme Integration")
+            _snapshot_intake(session, "CRM_B", "Acme Integration")
+            original = _snapshot_match(session, _snapshot_inputs(session))
+            proposal = _submit_pair_lifecycle(session, maker, candidate_id=original.id, decision_type="DISTINCT")
+            assert _adjudicate_pair_lifecycle(session, checker, proposal, AdjudicationAction.APPROVE).status == "APPROVED"
+            refresh = _snapshot_match(session, _snapshot_inputs(session))
+            assert refresh.proposed_category == "HOLD_CONFLICT"
+            assert ReviewQueueService().get_queue(session, TaskFilterParams(status="OPEN")).total_count == 0
+            with pytest.raises(RuntimeError, match="MUST_NOT_MERGE"):
+                _submit_pair_lifecycle(session, maker, candidate_id=refresh.id)
+            _assert_no_activation(session)
+
+            third_id, _ = _snapshot_intake(session, "CRM_A", "Acme Integration", key="unrelated-legacy")
+            eligible = _snapshot_match(session, [
+                item for item in _snapshot_inputs(session)
+                if item.source_record_id == str(third_id) or item.source_system_code == "CRM_B"
+            ])
+            decision_id = _snapshot_approve(session, eligible, (maker, checker))
+            CanonicalActivationService().activate_from_decision(session, decision_id)
+            session.commit()
+            assert session.query(CanonicalMembership).filter_by(status="USABLE", valid_to=None).count() == 2
+    finally:
+        engine.dispose()
+
+
+def test_ai31_05_new_hold_preserves_superseded_history(snapshot_db, snapshot_reviewers):
+    session = snapshot_db
+    maker, checker = snapshot_reviewers
+    original = _snapshot_persist(session, *_snapshot_inputs(session))
+    old_task = ReviewQueueService().create_task_for_pair(session, original.id)
+    old_task.status = "RESOLVED"
+    now = datetime.now(timezone.utc)
+    historical_decision = ReviewDecision(
+        review_task_id=old_task.id, decision_type="DISTINCT", status="SUPERSEDED", is_latest=False,
+        proposed_by=maker.id, approved_by=checker.id, proposed_at=now, approved_at=now,
+        decision_rationale="Historical superseded decision.",
+    )
+    session.add(historical_decision)
+    session.flush()
+    historical_hold = PairDecisionConstraint(
+        source_record_a_id=original.left_source_record_id, source_record_b_id=original.right_source_record_id,
+        review_decision_id=historical_decision.id, is_active=False,
+    )
+    session.add(historical_hold)
+    session.commit()
+
+    current = _snapshot_match(session, _snapshot_inputs(session))
+    assert current.proposed_category == "MERGE_CANDIDATE"
+    proposal = _submit_pair_lifecycle(session, maker, candidate_id=current.id, decision_type="DISTINCT")
+    result = _adjudicate_pair_lifecycle(session, checker, proposal, AdjudicationAction.APPROVE)
+    assert historical_decision.status == "SUPERSEDED" and not historical_decision.is_latest
+    assert not historical_hold.is_active and historical_hold.review_decision_id == historical_decision.id
+    active = session.query(PairDecisionConstraint).filter_by(is_active=True).one()
+    assert active.id != historical_hold.id and str(active.review_decision_id) == result.decision_id
+    assert session.query(PairDecisionConstraint).count() == 2
+    _assert_no_activation(session)
+
+
+def test_ai31_02_retires_legacy_duplicate_tasks_without_rewriting_history(snapshot_db, snapshot_reviewers):
+    session = snapshot_db
+    maker, _ = snapshot_reviewers
+    previous_pair = _snapshot_persist(session, *_snapshot_inputs(session))
+    previous_proposal = _submit_pair_lifecycle(session, maker, candidate_id=previous_pair.id)
+    current_pair = _snapshot_persist(session, *_snapshot_inputs(session))
+    duplicate = ReviewTask(task_code="DUPLICATE-TASK", task_type="PAIR_REVIEW", candidate_pair_id=current_pair.id)
+    session.add(duplicate)
+    session.commit()
+
+    resolved = ReviewQueueService().create_task_for_pair(session, previous_pair.id)
+    assert resolved.id == duplicate.id and resolved.candidate_pair_id == current_pair.id
+    old_task = session.get(ReviewTask, previous_proposal.task_id)
+    assert old_task.status == "CANCELLED" and old_task.candidate_pair_id == previous_pair.id
+    assert ProposalService().get_active_proposal(session, old_task.id) is None
+    events = session.query(AuditEvent).filter_by(target_entity_id=str(old_task.id)).all()
+    assert any(item.event_type == "PROPOSAL_SUBMITTED" for item in events)
+    assert any(item.event_type == TASK_SUPERSEDED for item in events)
+    assert len(_active_pair_review_tasks(session)) == 1
+    assert session.query(ReviewDecision).count() == 0
+
+
+def _interleave_sqlite_writers(engine, first, second, paused, release):
+    """Attempt the second SQLite writer while the first is paused before commit."""
+    second_attempt = Event()
+    thread_state = local()
+
+    def observe_writer(_conn, _cursor, statement, _parameters, _context, _executemany):
+        if getattr(thread_state, "second", False) and statement == "BEGIN IMMEDIATE":
+            second_attempt.set()
+
+    def second_writer():
+        thread_state.second = True
+        return second()
+
+    event.listen(engine, "before_cursor_execute", observe_writer)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            first_result = executor.submit(first)
+            try:
+                assert paused.wait(10)
+                second_result = executor.submit(second_writer)
+                assert second_attempt.wait(10)
+                assert not second_result.done()
+            finally:
+                release.set()
+            return first_result.result(timeout=10), second_result.result(timeout=10)
+    finally:
+        event.remove(engine, "before_cursor_execute", observe_writer)
+
+
+@pytest.mark.parametrize("entrypoint", ["older-queue-retry", "candidate-proposal"])
+def test_ai31_02_concurrent_task_creation_serializes_across_runs(snapshot_db, snapshot_reviewers, monkeypatch, entrypoint):
+    session = snapshot_db
+    maker, _ = snapshot_reviewers
+    maker_id = maker.id
+    older_id = _snapshot_persist(session, *_snapshot_inputs(session)).id
+    candidate_id = _snapshot_persist(session, *_snapshot_inputs(session)).id
+    sessions = sessionmaker(bind=session.get_bind(), autoflush=False)
+    paused, release = Event(), Event()
+    original_audit = ReviewQueueService._record_audit
+
+    def hold_create(service, session, **values):
+        if values["event_type"] == "REVIEW_TASK_CREATED" and values["actor"] == "first worker":
+            paused.set()
+            assert release.wait(10)
+        return original_audit(service, session, **values)
+
+    monkeypatch.setattr(ReviewQueueService, "_record_audit", hold_create)
+
+    def queue_first():
+        with sessions() as tx:
+            return str(ReviewQueueService().create_task_for_pair(tx, candidate_id, actor_username="first worker").id)
+
+    def retry():
+        with sessions() as tx:
+            if entrypoint == "older-queue-retry":
+                return str(ReviewQueueService().create_task_for_pair(tx, older_id).id)
+            return _submit_pair_lifecycle(tx, tx.get(type(maker), maker_id), candidate_id=candidate_id).task_id
+
+    ids = _interleave_sqlite_writers(session.get_bind(), queue_first, retry, paused, release)
+    assert ids[0] == ids[1]
+    task, = _active_pair_review_tasks(session)
+    assert task.candidate_pair_id == candidate_id
+    assert session.query(ReviewTask).count() == 1
+
+
+def test_ai31_02_concurrent_refresh_supersedes_previous_proposal(snapshot_db, snapshot_reviewers, monkeypatch):
+    session = snapshot_db
+    maker, checker = snapshot_reviewers
+    maker_id = maker.id
+    original_id = _snapshot_persist(session, *_snapshot_inputs(session)).id
+    task_id = ReviewQueueService().create_task_for_pair(session, original_id).id
+    current_id = _snapshot_persist(session, *_snapshot_inputs(session)).id
+    sessions = sessionmaker(bind=session.get_bind(), autoflush=False)
+    paused, release = Event(), Event()
+    original_audit = ProposalService._record_audit
+
+    def hold_submission(service, session, **values):
+        if values["event_type"] == "PROPOSAL_SUBMITTED":
+            paused.set()
+            assert release.wait(10)
+        return original_audit(service, session, **values)
+
+    monkeypatch.setattr(ProposalService, "_record_audit", hold_submission)
+
+    def submit_old():
+        with sessions() as tx:
+            return _submit_pair_lifecycle(tx, tx.get(type(maker), maker_id), task_id=task_id)
+
+    def refresh():
+        with sessions() as tx:
+            return ReviewQueueService().create_task_for_pair(tx, current_id).id
+
+    old, refreshed_id = _interleave_sqlite_writers(session.get_bind(), submit_old, refresh, paused, release)
+    assert refreshed_id == task_id
+    assert old.candidate_pair_id == str(original_id)
+    assert ProposalService().get_active_proposal(session, task_id) is None
+    with pytest.raises(RuntimeError, match="no longer active"):
+        _adjudicate_pair_lifecycle(session, checker, old, AdjudicationAction.APPROVE)
+    fresh = _submit_pair_lifecycle(session, maker, candidate_id=current_id)
+    assert fresh.task_id == old.task_id and fresh.candidate_pair_id == str(current_id)
+    assert len(_active_pair_review_tasks(session)) == 1
+    assert session.query(ReviewDecision).count() == 0
+    _assert_no_activation(session)
 
 
 def test_act_snap_10(snapshot_db):
@@ -2145,8 +3130,20 @@ def _governance_token(user, role):
     return {"Authorization": "Bearer " + create_access_token(user.id, user.username, roles=[role])}
 
 
-def _new_http_review_task(session):
-    pair = _snapshot_persist(session, *_snapshot_inputs(session))
+def _new_http_review_task(session, *, distinct_pair=False):
+    if distinct_pair:
+        left_id, _ = _snapshot_intake(
+            session, "CRM_A", f"HTTP review left {uuid.uuid4().hex}", key=f"http-left-{uuid.uuid4().hex}",
+        )
+        right_id, _ = _snapshot_intake(
+            session, "CRM_B", f"HTTP review right {uuid.uuid4().hex}", key=f"http-right-{uuid.uuid4().hex}",
+        )
+        inputs = _snapshot_inputs(session)
+        left = next(item for item in inputs if item.source_record_id == str(left_id))
+        right = next(item for item in inputs if item.source_record_id == str(right_id))
+        pair = _snapshot_persist(session, left, right)
+    else:
+        pair = _snapshot_persist(session, *_snapshot_inputs(session))
     task = ReviewQueueService().create_task_for_pair(session, pair.id)
     session.commit()
     return task.id
@@ -2253,7 +3250,7 @@ def test_http_def_rejects_unbound_proposal(snapshot_db, http_review, resumed_htt
     p1, _ = resumed_http_review
     proposal_ids = {"deferred": p1, "missing": None, "malformed": "not-a-uuid"}
     if selection == "other-task":
-        other = _new_http_review_task(snapshot_db)
+        other = _new_http_review_task(snapshot_db, distinct_pair=True)
         proposal_ids["other-task"] = _http_submit_proposal(governance_http, other, maker, "Reviewed another task.")
     response = _http_adjudicate(governance_http, task, checker, "APPROVE", proposal_ids[selection])
     if selection == "malformed":

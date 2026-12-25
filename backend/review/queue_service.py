@@ -27,12 +27,28 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, and_, or_, desc, func
 from sqlalchemy.orm import Session
 
+from backend.canonical.snapshot_transactions import reserve_sqlite_writer
 from backend.models.access_control import User, Role, UserRole
 from backend.models.governance import AuditEvent
+from backend.models.intake import MatchingRun
 from backend.models.matching import CandidatePair
-from backend.models.review import CandidateCluster, ReviewTask
-from backend.review.evidence_snapshot import verify_active_db_user
-from backend.review.task_transactions import lock_review_task
+from backend.models.review import CandidateCluster, ReviewDecision, ReviewTask
+from backend.review.evidence_snapshot import build_pair_evidence_snapshot, verify_active_db_user
+from backend.review.pair_protection import (
+    HOLD_LOST_BLOCKER, PAIR_LOST_BLOCKER, PAIR_ON_HOLD, effective_hold_decision, held_review_task, pair_is_held,
+)
+from backend.review.task_transactions import (
+    ACTIVE_PAIR_REVIEW_STATUSES,
+    ASSESSMENT_TIME,
+    PAIR_TASK_REFRESHED,
+    PROPOSAL_SUPERSEDED,
+    TASK_SUPERSEDED,
+    active_pair_tasks,
+    latest_task_proposal_event,
+    lock_pair_review_scope,
+    lock_review_task,
+    pair_scope,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -95,21 +111,77 @@ class ReviewQueueService:
         priority: str = "MEDIUM",
         actor_username: str = "system",
     ) -> ReviewTask:
-        """Create a dedicated ReviewTask for a single candidate pair."""
+        """Resolve and commit a pair task for queue processing."""
+        try:
+            task = self.resolve_pair_task(session, candidate_pair_id, priority, actor_username)
+            session.commit()
+            return task
+        except Exception:
+            session.rollback()
+            raise
+
+    def resolve_pair_task(
+        self,
+        session: Session,
+        candidate_pair_id: Union[str, UUID],
+        priority: str = "MEDIUM",
+        actor_username: str = "system",
+        *,
+        actor_id: UUID | None = None,
+        require_requested_assessment: bool = False,
+    ) -> ReviewTask:
+        """Resolve the shared pair task within the caller's write transaction."""
+        reserve_sqlite_writer(session)
         p_uuid = UUID(str(candidate_pair_id))
-        pair = session.execute(
-            select(CandidatePair).where(CandidatePair.id == p_uuid)
-        ).scalar_one_or_none()
+        pair = session.get(CandidatePair, p_uuid, populate_existing=True)
+        if pair is None:
+            raise LookupError(f"CandidatePair '{candidate_pair_id}' not found.")
+        lock_pair_review_scope(session, pair.left_source_record_id, pair.right_source_record_id, pair.entity_type)
 
-        if not pair:
-            raise ValueError(f"CandidatePair '{candidate_pair_id}' not found.")
+        if pair.proposed_category == HOLD_LOST_BLOCKER:
+            raise RuntimeError(PAIR_LOST_BLOCKER)
+        if pair_is_held(session, pair):
+            if not require_requested_assessment:
+                history = session.scalar(select(ReviewTask)
+                    .join(CandidatePair, ReviewTask.candidate_pair_id == CandidatePair.id)
+                    .join(ReviewDecision, ReviewDecision.review_task_id == ReviewTask.id)
+                    .where(*pair_scope(pair), ReviewTask.status == "RESOLVED", effective_hold_decision())
+                    .order_by(ReviewDecision.approved_at.desc(), ReviewTask.id.desc()).limit(1))
+                if history:
+                    return history
+            raise RuntimeError(PAIR_ON_HOLD)
 
-        # Check if task already exists for this pair
-        existing = session.execute(
-            select(ReviewTask).where(ReviewTask.candidate_pair_id == p_uuid)
-        ).scalar_one_or_none()
-        if existing:
-            return existing
+        active = active_pair_tasks(session, pair, lock=True)
+        candidate_time = session.scalar(select(ASSESSMENT_TIME).where(MatchingRun.id == pair.matching_run_id))
+        latest_time = session.scalar(select(func.max(ASSESSMENT_TIME))
+            .select_from(CandidatePair).join(MatchingRun, MatchingRun.id == CandidatePair.matching_run_id)
+            .where(*pair_scope(pair)))
+        if require_requested_assessment and candidate_time < latest_time:
+            raise RuntimeError("A newer matching assessment exists. Review the latest candidate before submitting.")
+
+        if active:
+            task, task_time = active[0]
+            for duplicate, _ in active[1:]:
+                self._supersede_pair_task(session, duplicate, actor_username, actor_id, replacement_task_id=task.id)
+
+            newer = task.candidate_pair_id != p_uuid and candidate_time > task_time and candidate_time == latest_time
+            if not newer or not build_pair_evidence_snapshot(session, p_uuid)["matching_evidence_freshness"]["is_fresh"]:
+                return task
+
+            # A historical decision owns its original task and target.
+            decision_id = session.scalar(select(ReviewDecision.id).where(ReviewDecision.review_task_id == task.id))
+            if decision_id is None:
+                self._refresh_pair_task(session, task, p_uuid, actor_username, actor_id)
+                return task
+            self._supersede_pair_task(session, task, actor_username, actor_id, replacement_candidate_id=p_uuid)
+        else:
+            existing = session.scalar(select(ReviewTask).where(
+                ReviewTask.candidate_pair_id == p_uuid,
+            ).order_by(ReviewTask.created_at.desc(), ReviewTask.id.desc()).limit(1))
+            if existing:
+                return existing
+            if candidate_time < latest_time:
+                raise RuntimeError("A newer matching assessment exists. Queue the latest candidate.")
 
         now_dt = datetime.now(timezone.utc)
         task_id = uuid.uuid4()
@@ -136,11 +208,77 @@ class ReviewQueueService:
             event_type="REVIEW_TASK_CREATED",
             target_id=str(task_id),
             actor=actor_username,
+            actor_id=actor_id,
             details={"task_code": task_code, "candidate_pair_id": str(p_uuid)},
         )
 
-        session.commit()
         return task
+
+    def reconcile_pair_assessment(self, session: Session, pair: CandidatePair, actor: str) -> None:
+        """Invalidate or refresh existing review work in the matching transaction."""
+        lock_pair_review_scope(session, pair.left_source_record_id, pair.right_source_record_id, pair.entity_type)
+        active = active_pair_tasks(session, pair, lock=True)
+        if not active:
+            return
+        if pair.proposed_category != HOLD_LOST_BLOCKER and not pair_is_held(session, pair):
+            self.resolve_pair_task(session, pair.id, actor_username=actor)
+            return
+
+        assessment_time = session.scalar(select(ASSESSMENT_TIME).where(MatchingRun.id == pair.matching_run_id))
+        if not build_pair_evidence_snapshot(session, pair.id)["matching_evidence_freshness"]["is_fresh"]:
+            return
+        reason = PAIR_LOST_BLOCKER if pair.proposed_category == HOLD_LOST_BLOCKER else PAIR_ON_HOLD
+        for task, task_time in active:
+            if task_time < assessment_time:
+                self._supersede_pair_task(
+                    session, task, actor, None, replacement_candidate_id=pair.id, reason=reason,
+                )
+
+    def _refresh_pair_task(
+        self, session: Session, task: ReviewTask, candidate_id: UUID, actor: str, actor_id: UUID | None,
+    ) -> None:
+        previous_id = task.candidate_pair_id
+        proposal_event = latest_task_proposal_event(session, task.id)
+        if proposal_event and proposal_event.event_type == "PROPOSAL_SUBMITTED":
+            self._record_audit(
+                session=session, action="UPDATE", event_type=PROPOSAL_SUPERSEDED,
+                target_id=str(task.id), actor=actor, actor_id=actor_id,
+                details={
+                    "proposal_id": proposal_event.details_payload.get("proposal_id", str(proposal_event.id)),
+                    "previous_candidate_pair_id": str(previous_id),
+                    "candidate_pair_id": str(candidate_id),
+                    "reason": "A newer matching assessment requires fresh review.",
+                },
+            )
+        task.candidate_pair_id = candidate_id
+        task.updated_at = datetime.now(timezone.utc)
+        self._record_audit(
+            session=session, action="UPDATE", event_type=PAIR_TASK_REFRESHED,
+            target_id=str(task.id), actor=actor, actor_id=actor_id,
+            details={
+                "previous_candidate_pair_id": str(previous_id),
+                "candidate_pair_id": str(candidate_id),
+                "reason": "A newer matching run reassessed the same source record pair.",
+            },
+        )
+
+    def _supersede_pair_task(
+        self, session: Session, task: ReviewTask, actor: str, actor_id: UUID | None, *,
+        replacement_task_id: UUID | None = None, replacement_candidate_id: UUID | None = None,
+        reason: str = "Review work moved to the current pair assessment.",
+    ) -> None:
+        task.status = "CANCELLED"
+        task.updated_at = datetime.now(timezone.utc)
+        self._record_audit(
+            session=session, action="UPDATE", event_type=TASK_SUPERSEDED,
+            target_id=str(task.id), actor=actor, actor_id=actor_id,
+            details={
+                "candidate_pair_id": str(task.candidate_pair_id),
+                "replacement_task_id": str(replacement_task_id) if replacement_task_id else None,
+                "replacement_candidate_pair_id": str(replacement_candidate_id) if replacement_candidate_id else None,
+                "reason": reason,
+            },
+        )
 
     def create_task_for_cluster(
         self,
@@ -203,7 +341,7 @@ class ReviewQueueService:
         """Retrieve paginated and filtered tasks from the review queue."""
         query = select(ReviewTask, User.username).outerjoin(User, ReviewTask.assigned_to == User.id)
 
-        conditions = []
+        conditions = [or_(~ReviewTask.status.in_(ACTIVE_PAIR_REVIEW_STATUSES), ~held_review_task(session))]
         if filters.status:
             conditions.append(ReviewTask.status == filters.status.upper())
         if filters.task_type:
@@ -305,6 +443,10 @@ class ReviewQueueService:
             raise RuntimeError(
                 f"Cannot assign task '{task.task_code}': task is already {task.status}."
             )
+        if task.candidate_pair_id and session.scalar(select(ReviewTask.id).where(
+            ReviewTask.id == task.id, held_review_task(session),
+        )):
+            raise RuntimeError(PAIR_ON_HOLD)
 
         # Optimistic locking check
         if expected_updated_at and task.updated_at != expected_updated_at:

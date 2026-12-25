@@ -43,9 +43,18 @@ from backend.review.evidence_snapshot import (
     check_pair_duplicate_safety,
     verify_active_db_user,
 )
+from backend.review.pair_protection import HOLD_LOST_BLOCKER, PAIR_LOST_BLOCKER, PAIR_ON_HOLD, held_review_task, pair_is_held
+from backend.review.queue_service import ReviewQueueService
 from backend.review.security import verify_independent_approver
 from backend.review.snapshots import ReviewedSnapshot, capture_review_snapshot
-from backend.review.task_transactions import last_review_deferral, lock_review_task
+from backend.review.task_transactions import (
+    PROPOSAL_SUPERSEDED,
+    active_pair_tasks,
+    last_review_deferral,
+    latest_task_proposal_event,
+    lock_review_task,
+    pair_task_was_refreshed,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -182,7 +191,7 @@ class ProposalService:
         actor_username: str,
     ) -> ProposalView:
         reserve_sqlite_writer(session)
-        verify_active_db_user(
+        actor, _, _ = verify_active_db_user(
             session=session,
             user_id=proposer_user_id,
             required_roles={"DATA_STEWARD", "ADMINISTRATOR"},
@@ -190,39 +199,13 @@ class ProposalService:
             enforce_configured_permissions=True,
         )
 
-        try:
-            p_uuid = UUID(str(candidate_pair_id))
-        except ValueError:
-            raise ValueError(f"Invalid candidate_pair_id UUID: '{candidate_pair_id}'.")
-
-        pair_stmt = select(CandidatePair).where(CandidatePair.id == p_uuid).with_for_update()
-        pair = session.execute(pair_stmt).scalar_one_or_none()
-        if pair is None:
-            raise LookupError(f"CandidatePair '{candidate_pair_id}' not found.")
-
-        task = session.execute(
-            select(ReviewTask)
-            .where(ReviewTask.candidate_pair_id == p_uuid)
-            .order_by(ReviewTask.created_at.desc(), ReviewTask.id.desc())
-            .limit(1)
-        ).scalar_one_or_none()
-
-        if task is None:
-            now_dt = datetime.now(timezone.utc)
-            task = ReviewTask(
-                id=uuid.uuid4(),
-                task_code=f"TSK-PAIR-{now_dt.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6]}",
-                task_type="PAIR_REVIEW",
-                candidate_pair_id=p_uuid,
-                candidate_cluster_id=None,
-                assigned_to=None,
-                status="OPEN",
-                priority=(request.priority or "MEDIUM").upper(),
-                created_at=now_dt,
-                updated_at=now_dt,
-            )
-            session.add(task)
-            session.flush()
+        p_uuid = UUID(str(candidate_pair_id))
+        task = ReviewQueueService().resolve_pair_task(
+            session, p_uuid, request.priority or "MEDIUM", actor.username, actor_id=actor.id,
+            require_requested_assessment=True,
+        )
+        if task.candidate_pair_id != p_uuid:
+            raise RuntimeError("The review task uses a different assessment. Reload the candidate before submitting.")
 
         wrapped_req = ProposalSubmissionRequest(
             task_id=str(task.id),
@@ -237,6 +220,7 @@ class ProposalService:
             request=wrapped_req,
             proposer_user_id=proposer_user_id,
             actor_username=actor_username,
+            reviewed_candidate_id=p_uuid,
         )
 
     def submit_proposal(
@@ -266,7 +250,10 @@ class ProposalService:
         request: ProposalSubmissionRequest,
         proposer_user_id: Union[str, UUID],
         actor_username: str,
+        *,
+        reviewed_candidate_id: UUID | None = None,
     ) -> ProposalView:
+        reserve_sqlite_writer(session)
         db_user, db_roles, _ = verify_active_db_user(
             session=session,
             user_id=proposer_user_id,
@@ -296,6 +283,16 @@ class ProposalService:
 
         if task.status in ("RESOLVED", "CANCELLED"):
             raise RuntimeError(f"Cannot submit proposal: Task '{task.task_code}' is already {task.status}.")
+
+        if task.candidate_pair_id:
+            pair = session.get(CandidatePair, task.candidate_pair_id, populate_existing=True)
+            if pair.proposed_category == HOLD_LOST_BLOCKER:
+                raise RuntimeError(PAIR_LOST_BLOCKER)
+            if pair_is_held(session, pair):
+                raise RuntimeError(PAIR_ON_HOLD)
+            active = active_pair_tasks(session, pair)
+            if active and active[0][0].id != task.id:
+                raise RuntimeError("This task was superseded by another review of the same pair.")
 
         existing_decision = session.execute(
             select(ReviewDecision).where(ReviewDecision.review_task_id == t_uuid)
@@ -339,7 +336,17 @@ class ProposalService:
             raise ValueError("When proposing RELATED, relationship_type must be explicitly provided.")
 
         # Build authoritative server-side evidence snapshot from DB
-        server_snapshot = build_task_evidence_snapshot(session, task)
+        server_snapshot = build_task_evidence_snapshot(session, task, lock_cluster=True)
+        freshness = server_snapshot.get("matching_evidence_freshness")
+        if freshness is not None and not freshness.get("is_fresh", False):
+            blocker = "; ".join(freshness.get("reasons") or []) or "Matching evidence is stale."
+            raise RuntimeError(
+                "Proposal held because source evidence is stale: " + blocker
+            )
+        reviewed_snapshot = capture_review_snapshot(session, task, cluster_snapshot=server_snapshot)
+        if task.candidate_cluster_id and reviewed_snapshot is None:
+            status = server_snapshot["cluster_evidence_status"].lower()
+            raise RuntimeError(f"Proposal held because evidence from the reviewed matching run is {status}.")
 
         # Verify client-supplied version/fingerprint expectations against DB (never trust blindly)
         if request.expected_candidate_version is not None:
@@ -349,6 +356,7 @@ class ProposalService:
                     f"Stale candidate version: expected {request.expected_candidate_version}, found {current_ver}."
                 )
 
+        client_fp = None
         if request.evidence_snapshot:
             client_ver = request.evidence_snapshot.get("candidate_version")
             if client_ver is None:
@@ -364,6 +372,10 @@ class ProposalService:
                 raise RuntimeError(
                     "Stale snapshot_fingerprint: candidate or evidence has changed in Database."
                 )
+
+        if (task.candidate_pair_id and reviewed_candidate_id is None and not validated_refs
+                and not client_fp and pair_task_was_refreshed(session, task.id)):
+            raise RuntimeError("Review the refreshed assessment and reference its current evidence before submitting.")
 
         if validated_refs:
             server_snapshot["evidence_refs"] = validated_refs
@@ -390,9 +402,20 @@ class ProposalService:
 
         now_dt = datetime.now(timezone.utc)
         proposal_id = str(uuid.uuid4())
-        reviewed_snapshot = capture_review_snapshot(session, task)
-
         try:
+            previous = latest_task_proposal_event(session, task.id) if task.candidate_pair_id else None
+            if previous and previous.event_type == "PROPOSAL_SUBMITTED":
+                prior_snapshot = previous.details_payload.get("evidence_snapshot") or {}
+                if prior_snapshot.get("snapshot_fingerprint") != server_snapshot["snapshot_fingerprint"]:
+                    self._record_audit(
+                        session=session, action="UPDATE", event_type=PROPOSAL_SUPERSEDED,
+                        target_id=str(task.id), actor=db_user.username, actor_id=db_user.id,
+                        details={
+                            "proposal_id": previous.details_payload.get("proposal_id", str(previous.id)),
+                            "candidate_pair_id": str(task.candidate_pair_id),
+                            "reason": "The Maker reviewed changed evidence before resubmitting.",
+                        },
+                    )
             task.assigned_to = db_user.id
             task.status = "IN_PROGRESS"
             task.updated_at = now_dt
@@ -453,29 +476,15 @@ class ProposalService:
         session: Session,
         task_id: Union[str, UUID],
     ) -> Optional[ProposalView]:
-        """Fetch the latest active proposal submitted for a ReviewTask (returns None if invalidated by EVIDENCE_REQUESTED)."""
+        """Fetch the active proposal, accounting for later review transitions."""
         t_uuid = UUID(str(task_id))
         task = session.execute(select(ReviewTask).where(ReviewTask.id == t_uuid)).scalar_one_or_none()
-        audit = session.execute(
-            select(AuditEvent)
-            .where(
-                and_(
-                    AuditEvent.target_entity_type.in_(["review_tasks", "review_decisions"]),
-                    AuditEvent.target_entity_id == str(t_uuid),
-                    AuditEvent.event_type.in_(["PROPOSAL_SUBMITTED", "EVIDENCE_REQUESTED"]),
-                )
-            )
-            .order_by(desc(AuditEvent.created_at), desc(AuditEvent.id))
-            .limit(1)
-        ).scalar_one_or_none()
+        audit = latest_task_proposal_event(session, t_uuid)
 
-        if not audit or audit.event_type == "EVIDENCE_REQUESTED":
+        if not audit or audit.event_type != "PROPOSAL_SUBMITTED":
             return None
 
         details = audit.details_payload or {}
-        deferred = last_review_deferral(session, t_uuid)
-        if deferred is not None and deferred["proposal_id"] == details.get("proposal_id"):
-            return None
         reviewed_snapshot = details.get("reviewed_snapshot")
         return ProposalView(
             proposal_id=details.get("proposal_id", str(audit.id)),
@@ -524,7 +533,7 @@ class ProposalService:
         )
         open_tasks = session.execute(
             select(ReviewTask)
-            .where(ReviewTask.status.in_(["IN_PROGRESS", "ESCALATED", "OPEN"]))
+            .where(ReviewTask.status.in_(["IN_PROGRESS", "ESCALATED", "OPEN"]), ~held_review_task(session))
             .order_by(
                 desc(ReviewTask.priority == "HIGH"),
                 desc(ReviewTask.priority == "MEDIUM"),

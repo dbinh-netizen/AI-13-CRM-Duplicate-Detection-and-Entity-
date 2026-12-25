@@ -37,19 +37,21 @@ from backend.models.governance import AuditEvent
 from backend.models.matching import CandidatePair
 from backend.models.review import (
     CandidateCluster,
-    PairDecisionConstraint,
     ReviewDecision,
     ReviewTask,
 )
 from backend.review.cluster_service import ClusterService
 from backend.review.evidence_snapshot import (
+    bind_approved_pair_hold,
     build_task_evidence_snapshot,
     check_pair_duplicate_safety,
     verify_active_db_user,
 )
 from backend.review.proposal_service import ProposalService
+from backend.review.pair_protection import HOLD_LOST_BLOCKER, PAIR_LOST_BLOCKER, PAIR_ON_HOLD, new_pair_hold, pair_is_held
 from backend.review.security import verify_independent_approver
-from backend.review.task_transactions import count_task_proposals, last_review_deferral, lock_review_task
+from backend.review.snapshots import capture_review_snapshot
+from backend.review.task_transactions import active_pair_tasks, count_task_proposals, last_review_deferral, lock_review_task
 
 logger = logging.getLogger(__name__)
 
@@ -254,7 +256,9 @@ class ApprovalService:
             )
 
         # 5. Build live DB evidence snapshot and verify freshness
-        current_snapshot = build_task_evidence_snapshot(session, task)
+        current_snapshot = build_task_evidence_snapshot(
+            session, task, lock_cluster=request.action == AdjudicationAction.APPROVE,
+        )
 
         if request.expected_candidate_version is not None:
             curr_ver = current_snapshot.get("candidate_version")
@@ -272,6 +276,22 @@ class ApprovalService:
         prop_snapshot = proposal.evidence_snapshot or {}
         prop_fp = prop_snapshot.get("snapshot_fingerprint")
         prop_ver = prop_snapshot.get("candidate_version")
+
+        pair = session.get(CandidatePair, task.candidate_pair_id) if task.candidate_pair_id else None
+        if pair is not None:
+            active = active_pair_tasks(session, pair)
+            if active and active[0][0].id != task.id:
+                raise RuntimeError("This task was superseded by another review of the same pair.")
+            if request.action in (AdjudicationAction.APPROVE, AdjudicationAction.REJECT):
+                if pair.proposed_category == HOLD_LOST_BLOCKER:
+                    raise RuntimeError(PAIR_LOST_BLOCKER)
+                if request.action == AdjudicationAction.APPROVE and pair_is_held(session, pair):
+                    raise RuntimeError(PAIR_ON_HOLD)
+            if request.action == AdjudicationAction.REJECT and (
+                not current_snapshot["matching_evidence_freshness"]["is_fresh"]
+                or prop_fp != current_snapshot["snapshot_fingerprint"]
+            ):
+                raise RuntimeError("Stale evidence conflict. Submit a fresh proposal before adjudicating this pair.")
 
         if request.action == AdjudicationAction.APPROVE:
             if not prop_fp:
@@ -400,6 +420,12 @@ class ApprovalService:
         # Action: APPROVE
         # -------------------------------------------------------------------
         if request.action == AdjudicationAction.APPROVE:
+            reviewed = proposal.reviewed_snapshot
+            if task.candidate_cluster_id:
+                reviewed = capture_review_snapshot(session, task, cluster_snapshot=current_snapshot)
+                if reviewed is None or reviewed != proposal.reviewed_snapshot:
+                    raise RuntimeError("Cannot approve cluster without verified reviewed evidence. Submit a fresh proposal.")
+
             if proposal.decision_type in ("DUPLICATE", "MERGE"):
                 if task.candidate_pair_id:
                     is_safe, conflict_reasons = check_pair_duplicate_safety(
@@ -439,6 +465,12 @@ class ApprovalService:
                         f"Concurrent modification conflict: Task '{task.task_code}' was already adjudicated."
                     )
 
+                hold = None
+                if pair is not None and proposal.decision_type == "DISTINCT":
+                    hold = new_pair_hold(session, pair, decision_id, now_dt)
+                    if hold is not None:
+                        current_snapshot = bind_approved_pair_hold(current_snapshot, hold)
+
                 decision = ReviewDecision(
                     id=decision_id,
                     review_task_id=t_uuid,
@@ -458,6 +490,9 @@ class ApprovalService:
                 session.add(decision)
                 session.flush()
 
+                if hold is not None:
+                    session.add(hold)
+
                 if task.candidate_cluster_id:
                     cluster = session.execute(
                         select(CandidateCluster).where(CandidateCluster.id == task.candidate_cluster_id)
@@ -466,9 +501,9 @@ class ApprovalService:
                         cluster.status = "APPROVED"
                         cluster.updated_at = now_dt
 
-                if proposal.reviewed_snapshot is not None:
+                if reviewed is not None:
                     reviewed_snapshot = {
-                        "reviewed_snapshot": proposal.reviewed_snapshot.model_dump(mode="json"),
+                        "reviewed_snapshot": reviewed.model_dump(mode="json"),
                     }
                 else:
                     reviewed_snapshot = {}
@@ -563,39 +598,10 @@ class ApprovalService:
                 session.add(decision)
                 session.flush()
 
-                # Create or ensure MUST_NOT_MERGE constraint for candidate pair
-                if task.candidate_pair_id:
-                    pair = session.execute(
-                        select(CandidatePair).where(CandidatePair.id == task.candidate_pair_id)
-                    ).scalar_one_or_none()
-                    if pair:
-                        left_id = pair.left_source_record_id
-                        right_id = pair.right_source_record_id
-                        src_a, src_b = (left_id, right_id) if left_id < right_id else (right_id, left_id)
-
-                        existing_con = session.execute(
-                            select(PairDecisionConstraint).where(
-                                and_(
-                                    PairDecisionConstraint.source_record_a_id == src_a,
-                                    PairDecisionConstraint.source_record_b_id == src_b,
-                                )
-                            )
-                        ).scalar_one_or_none()
-                        if existing_con is None:
-                            session.add(
-                                PairDecisionConstraint(
-                                    id=uuid.uuid4(),
-                                    source_record_a_id=src_a,
-                                    source_record_b_id=src_b,
-                                    constraint_type="MUST_NOT_MERGE",
-                                    review_decision_id=decision_id,
-                                    is_active=True,
-                                    created_at=now_dt,
-                                )
-                            )
-                        else:
-                            existing_con.constraint_type = "MUST_NOT_MERGE"
-                            existing_con.is_active = True
+                if pair is not None:
+                    hold = new_pair_hold(session, pair, decision_id, now_dt)
+                    if hold is not None:
+                        session.add(hold)
 
                 if task.candidate_cluster_id:
                     cluster = session.execute(

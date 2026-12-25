@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from itertools import combinations
 import json
 import re
 from datetime import datetime, timedelta, timezone
@@ -23,6 +24,7 @@ from backend.models.review import (
     ReviewTask,
 )
 from backend.review.security import UserContext
+from backend.review.pair_protection import HOLD_LOST_BLOCKER, PAIR_LOST_BLOCKER, pair_is_held
 
 NON_BLOCKING_CONFLICT_FIELDS = {"brand_match_legal_variance"}
 
@@ -207,6 +209,8 @@ def evaluate_matching_version_freshness(
     evidences: List[CandidatePairEvidence],
     left_rec: Optional[SourceRecord] = None,
     right_rec: Optional[SourceRecord] = None,
+    *,
+    latest_versions: Optional[Dict[UUID, SourceRecordVersion]] = None,
 ) -> Dict[str, Any]:
     """
     Distinguish matching-time source record versions vs latest SourceRecordVersion / SourceRecord state.
@@ -223,18 +227,16 @@ def evaluate_matching_version_freshness(
             select(SourceRecord).where(SourceRecord.id == pair.right_source_record_id)
         ).scalar_one_or_none()
 
-    left_latest = _get_latest_version_info(session, pair.left_source_record_id)
-    right_latest = _get_latest_version_info(session, pair.right_source_record_id)
-    left_ver_count = len(
-        session.execute(
-            select(SourceRecordVersion.id).where(SourceRecordVersion.source_record_id == pair.left_source_record_id)
-        ).scalars().all()
-    )
-    right_ver_count = len(
-        session.execute(
-            select(SourceRecordVersion.id).where(SourceRecordVersion.source_record_id == pair.right_source_record_id)
-        ).scalars().all()
-    )
+    if latest_versions is None:
+        latest_versions = {
+            record_id: version
+            for record_id in (pair.left_source_record_id, pair.right_source_record_id)
+            if (version := _get_latest_version(session, record_id)) is not None
+        }
+    left_version = latest_versions.get(pair.left_source_record_id)
+    right_version = latest_versions.get(pair.right_source_record_id)
+    left_latest = source_version_info(left_version)
+    right_latest = source_version_info(right_version)
 
     matching_prov = extract_matching_version_provenance(pair, evidences)
     match_ts = _normalize_dt_utc(pair.created_at)
@@ -253,11 +255,13 @@ def evaluate_matching_version_freshness(
                 )
 
     # 2. Check latest SourceRecordVersion.created_at / version drift relative to matching provenance
-    if left_ver_count > 0 or right_ver_count > 0:
-        for side_label, latest_info, m_ver, m_complete in (
-            ("left", left_latest, matching_prov["left_version_id"], matching_prov["left_complete"]),
-            ("right", right_latest, matching_prov["right_version_id"], matching_prov["right_complete"]),
+    if left_version is not None or right_version is not None:
+        for side_label, latest_info, latest_version in (
+            ("left", left_latest, left_version),
+            ("right", right_latest, right_version),
         ):
+            m_ver = matching_prov[f"{side_label}_version_id"]
+            m_complete = matching_prov[f"{side_label}_complete"]
             if latest_info is None:
                 status_code = "STALE_SOURCE_UPDATED_SINCE_MATCHING"
                 reasons.append(f"Missing latest SourceRecordVersion for {side_label} record.")
@@ -279,11 +283,8 @@ def evaluate_matching_version_freshness(
                         )
             else:
                 # No provenance version ID; check timestamp/version drift
-                latest_ver_obj = session.execute(
-                    select(SourceRecordVersion).where(SourceRecordVersion.id == UUID(latest_info["version_id"]))
-                ).scalar_one_or_none()
-                if latest_ver_obj is not None and match_ts is not None:
-                    v_ts = _normalize_dt_utc(latest_ver_obj.created_at)
+                if latest_version is not None and match_ts is not None:
+                    v_ts = _normalize_dt_utc(latest_version.created_at)
                     if v_ts is not None and v_ts > match_ts:
                         status_code = "STALE_SOURCE_UPDATED_SINCE_MATCHING"
                         reasons.append(
@@ -322,19 +323,49 @@ def evaluate_matching_version_freshness(
 
 
 def _get_latest_version_info(session: Session, record_id: UUID) -> Optional[Dict[str, Any]]:
-    ver = session.execute(
+    return source_version_info(_get_latest_version(session, record_id))
+
+
+def _get_latest_version(session: Session, record_id: UUID) -> Optional[SourceRecordVersion]:
+    return session.execute(
         select(SourceRecordVersion)
         .where(SourceRecordVersion.source_record_id == record_id)
         .order_by(SourceRecordVersion.version_number.desc(), SourceRecordVersion.id.desc())
         .limit(1)
     ).scalar_one_or_none()
-    if ver is None:
+
+
+def source_version_info(version: Optional[SourceRecordVersion]) -> Optional[Dict[str, Any]]:
+    if version is None:
         return None
     return {
-        "version_id": str(ver.id),
-        "version_number": ver.version_number,
-        "checksum": ver.checksum,
+        "version_id": str(version.id),
+        "version_number": version.version_number,
+        "checksum": version.checksum,
     }
+
+
+def _pair_snapshot_fingerprint(snapshot: Dict[str, Any]) -> str:
+    state = {
+        key: value for key, value in snapshot.items()
+        if key not in {"matching_evidence_freshness", "evidence_ids", "policy_versions", "snapshot_fingerprint"}
+    }
+    freshness = snapshot["matching_evidence_freshness"]
+    state["matching_evidence_freshness"] = {"status": freshness["status"], "is_fresh": freshness["is_fresh"]}
+    return _compute_fingerprint(state)
+
+
+def bind_approved_pair_hold(snapshot: Dict[str, Any], hold: PairDecisionConstraint) -> Dict[str, Any]:
+    """Bind the already reviewed evidence to a hold created by its approval transaction."""
+    updated = {
+        **snapshot,
+        "active_constraints": sorted(
+            [*snapshot["active_constraints"], {"id": str(hold.id), "constraint_type": hold.constraint_type}],
+            key=lambda constraint: constraint["id"],
+        ),
+    }
+    updated["snapshot_fingerprint"] = _pair_snapshot_fingerprint(updated)
+    return updated
 
 
 def build_pair_evidence_snapshot(
@@ -419,32 +450,116 @@ def build_pair_evidence_snapshot(
         "matching_evidence_freshness": freshness,
         "evidence_ids": [str(ev.id) for ev in evidence_rows],
         "policy_versions": sorted({ev.policy_version for ev in evidence_rows if ev.policy_version}),
-        "snapshot_fingerprint": _compute_fingerprint(core_state),
+        "snapshot_fingerprint": _pair_snapshot_fingerprint(core_state),
     }
+
+
+def matches_reviewed_version_provenance(pair: CandidatePair, provenance: list[str]) -> bool:
+    left, right = pair.left_source_record_version_id, pair.right_source_record_version_id
+    if left is None or right is None or not provenance:
+        return False
+    current = f"left={left}:right={right}"
+    legacy = f"PIPELINE_CALCULATED:left_ver={left}:right_ver={right}:norm_ver="
+    return all(item and (item == current or item.startswith((current + ":norm_ver=", legacy))) for item in provenance)
+
+
+def load_cluster_matching_evidence(
+    session: Session, run_id: UUID, entity_pool: str, member_ids: list[UUID], *, lock: bool = False,
+) -> tuple[list[CandidatePair], dict[UUID, list[CandidatePairEvidence]]]:
+    pair_query = select(CandidatePair).where(
+        CandidatePair.matching_run_id == run_id,
+        CandidatePair.entity_type == entity_pool,
+        CandidatePair.left_source_record_id.in_(member_ids),
+        CandidatePair.right_source_record_id.in_(member_ids),
+    ).order_by(CandidatePair.id).execution_options(populate_existing=True)
+    pairs = list(session.scalars(pair_query.with_for_update() if lock else pair_query))
+    evidence_by_pair: dict[UUID, list[CandidatePairEvidence]] = {}
+    if pairs:
+        evidence_query = select(CandidatePairEvidence).where(
+            CandidatePairEvidence.candidate_pair_id.in_([pair.id for pair in pairs]),
+        ).order_by(CandidatePairEvidence.id).execution_options(populate_existing=True)
+        for item in session.scalars(evidence_query.with_for_update() if lock else evidence_query):
+            evidence_by_pair.setdefault(item.candidate_pair_id, []).append(item)
+    return pairs, evidence_by_pair
 
 
 def build_cluster_evidence_snapshot(
     session: Session,
     cluster_id: Union[str, UUID],
+    *,
+    lock: bool = False,
 ) -> Dict[str, Any]:
     """Build deterministic server-side snapshot & SHA-256 fingerprint for a CandidateCluster."""
     c_uuid = UUID(str(cluster_id))
-    cluster = session.execute(select(CandidateCluster).where(CandidateCluster.id == c_uuid)).scalar_one_or_none()
+    cluster_query = select(CandidateCluster).where(
+        CandidateCluster.id == c_uuid,
+    ).execution_options(populate_existing=True)
+    cluster = session.scalar(cluster_query.with_for_update() if lock else cluster_query)
     if cluster is None:
         raise ValueError(f"CandidateCluster '{cluster_id}' not found.")
 
-    members = session.execute(
-        select(CandidateClusterMember)
-        .where(
-            and_(
-                CandidateClusterMember.candidate_cluster_id == cluster.id,
-                CandidateClusterMember.status == "ACTIVE",
-            )
-        )
+    members_query = (
+        select(CandidateClusterMember.source_record_id)
+        .where(CandidateClusterMember.candidate_cluster_id == cluster.id,
+               CandidateClusterMember.status == "ACTIVE")
         .order_by(CandidateClusterMember.source_record_id)
-    ).scalars().all()
+    )
+    member_ids = list(session.scalars(members_query.with_for_update() if lock else members_query))
+    source_query = select(SourceRecord.id, SourceRecord.updated_at).where(
+        SourceRecord.id.in_(member_ids),
+    ).order_by(SourceRecord.id)
+    source_updates = {
+        record_id: _normalize_dt_utc(updated_at)
+        for record_id, updated_at in session.execute(source_query.with_for_update() if lock else source_query)
+    }
+    latest_versions = {record_id: _get_latest_version_info(session, record_id) for record_id in member_ids}
+    current_version_rows = session.execute(
+        select(SourceRecordVersion.source_record_id, SourceRecordVersion.id)
+        .where(SourceRecordVersion.source_record_id.in_(member_ids), SourceRecordVersion.is_current.is_(True))
+    ).all()
+    current_versions = {record_id: str(version_id) for record_id, version_id in current_version_rows}
+    pairs, evidence_by_pair = load_cluster_matching_evidence(
+        session, cluster.matching_run_id, cluster.entity_pool, member_ids, lock=lock,
+    )
+    expected_pairs = set(combinations(member_ids, 2))
+    persisted_pairs = {(pair.left_source_record_id, pair.right_source_record_id) for pair in pairs}
+    if len(member_ids) < 2 or persisted_pairs != expected_pairs or len(pairs) != len(expected_pairs):
+        status = "INCOMPLETE"
+    elif (len(source_updates) != len(member_ids) or len(current_version_rows) != len(member_ids)
+          or len(current_versions) != len(member_ids)
+          or any(not matches_reviewed_version_provenance(
+              pair, [item.provenance for item in evidence_by_pair.get(pair.id, [])],
+          ) for pair in pairs)):
+        status = "UNVERIFIABLE"
+    elif any(
+        (latest_versions[record_id] or {}).get("version_id") != str(matched_version)
+        or current_versions.get(record_id) != str(matched_version)
+        or (source_updates[record_id] is not None
+            and source_updates[record_id] > _normalize_dt_utc(pair.created_at))
+        for pair in pairs
+        for record_id, matched_version in (
+            (pair.left_source_record_id, pair.left_source_record_version_id),
+            (pair.right_source_record_id, pair.right_source_record_version_id),
+        )
+    ):
+        status = "STALE"
+    else:
+        status = "VERIFIED"
 
-    member_ids = [m.source_record_id for m in members]
+    # Keep evidence values inside the digest. The audit and API carry candidate IDs and digests.
+    edges = [
+        {
+            "candidate_pair_id": str(pair.id),
+            "content_fingerprint": _compute_fingerprint({
+                "candidate": {column.key: getattr(pair, column.key) for column in CandidatePair.__table__.columns},
+                "evidence": [
+                    {column.key: getattr(item, column.key) for column in CandidatePairEvidence.__table__.columns}
+                    for item in evidence_by_pair.get(pair.id, [])
+                ],
+            }),
+        }
+        for pair in pairs
+    ]
     constraints = []
     if len(member_ids) >= 2:
         constraints = session.execute(
@@ -459,18 +574,25 @@ def build_cluster_evidence_snapshot(
             .order_by(PairDecisionConstraint.id)
         ).scalars().all()
 
+    evidence_state = {
+        "matching_run_id": str(cluster.matching_run_id),
+        "entity_pool": cluster.entity_pool,
+        "members": [
+            {
+                "source_record_id": str(record_id),
+                "latest_version": latest_versions[record_id],
+            }
+            for record_id in member_ids
+        ],
+        "candidate_edges": edges,
+    }
     core_state = {
         "target_type": "CANDIDATE_CLUSTER",
         "candidate_cluster_id": str(cluster.id),
         "cluster_status": cluster.status,
-        "entity_pool": cluster.entity_pool,
-        "members": [
-            {
-                "source_record_id": str(m.source_record_id),
-                "latest_version": _get_latest_version_info(session, m.source_record_id),
-            }
-            for m in members
-        ],
+        **evidence_state,
+        "cluster_evidence_status": status,
+        "cluster_evidence_fingerprint": _compute_fingerprint(evidence_state),
         "active_constraints": [
             {
                 "id": str(con.id),
@@ -488,11 +610,13 @@ def build_cluster_evidence_snapshot(
     }
 
 
-def build_task_evidence_snapshot(session: Session, task: ReviewTask) -> Dict[str, Any]:
+def build_task_evidence_snapshot(
+    session: Session, task: ReviewTask, *, lock_cluster: bool = False,
+) -> Dict[str, Any]:
     if task.candidate_pair_id:
         return build_pair_evidence_snapshot(session, task.candidate_pair_id)
     if task.candidate_cluster_id:
-        return build_cluster_evidence_snapshot(session, task.candidate_cluster_id)
+        return build_cluster_evidence_snapshot(session, task.candidate_cluster_id, lock=lock_cluster)
     raise ValueError(f"ReviewTask '{task.id}' has neither candidate_pair_id nor candidate_cluster_id.")
 
 
@@ -515,6 +639,8 @@ def check_pair_duplicate_safety(
 
     reasons: List[str] = []
 
+    if pair.proposed_category == HOLD_LOST_BLOCKER:
+        reasons.append(PAIR_LOST_BLOCKER)
     if pair.same_entity_blocked:
         reasons.append("CandidatePair has same_entity_blocked=True.")
 
@@ -540,23 +666,8 @@ def check_pair_duplicate_safety(
         ):
             reasons.append("Tax ID indicates Branch/Headquarter relationship (PAIR-002).")
 
-    rec_a, rec_b = (
-        (pair.left_source_record_id, pair.right_source_record_id)
-        if pair.left_source_record_id < pair.right_source_record_id
-        else (pair.right_source_record_id, pair.left_source_record_id)
-    )
-    active_must_not_merge = session.execute(
-        select(PairDecisionConstraint).where(
-            and_(
-                PairDecisionConstraint.source_record_a_id == rec_a,
-                PairDecisionConstraint.source_record_b_id == rec_b,
-                PairDecisionConstraint.constraint_type == "MUST_NOT_MERGE",
-                PairDecisionConstraint.is_active == True,
-            )
-        )
-    ).scalars().all()
-    if active_must_not_merge:
-        reasons.append("Active PairDecisionConstraint MUST_NOT_MERGE exists.")
+    if pair_is_held(session, pair):
+        reasons.append("Effective MUST_NOT_MERGE protection exists.")
 
     left_rec = session.execute(
         select(SourceRecord).where(SourceRecord.id == pair.left_source_record_id)

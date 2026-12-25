@@ -289,3 +289,62 @@ def test_real_w06_proposal_and_independent_approval(page, server, monkeypatch):
             _assert_no_identity_activation(db)
     finally:
         engine.dispose()
+
+
+def test_live_lost_blocker_shows_reason_and_never_posts_proposal(page, server, monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from backend.models import Role, User, UserRole
+    from backend.review import security
+    from backend.review.pair_protection import HOLD_LOST_BLOCKER, PAIR_LOST_BLOCKER
+    from test_w06_review_approval_api import _create_pair_fixture, _headers
+
+    origin, database, key = server
+    monkeypatch.setattr(security, "JWT_SECRET_KEY", key)
+    engine = create_engine(database)
+    try:
+        with Session(engine) as db:
+            steward = User(username="lost_blocker_steward", email="lost_blocker@example.test",
+                           full_name="Lost Blocker Steward", password_hash="disabled",
+                           status="ACTIVE", is_active=True)
+            db.add(steward)
+            db.flush()
+            role = db.query(Role).filter_by(role_code="DATA_STEWARD").one()
+            db.add(UserRole(user_id=steward.id, role_id=role.id))
+            token = _headers(steward, ["DATA_STEWARD"])["Authorization"].split()[1]
+            held = _create_pair_fixture(db, code_suffix="KAN86-LOST", with_task=False)["pair"]
+            held.proposed_category = HOLD_LOST_BLOCKER
+            held_id = str(held.id)
+            eligible = _create_pair_fixture(db, code_suffix="KAN86-ELIGIBLE", with_task=False)["pair"]
+            eligible_id = str(eligible.id)
+            db.commit()
+
+        proposal_posts = []
+
+        def record_proposal(route):
+            if route.request.method == "POST":
+                proposal_posts.append(route.request.url)
+            route.abort()
+
+        page.route("**/api/review/candidates/*/proposal", record_proposal)
+        page.evaluate("(token) => localStorage.setItem('ai13-w06-bearer-token', token)", token)
+        page.goto(origin + f"/duplicate_review.html?mode=live&id={held_id}")
+        reason = page.locator("#proposal-hold-reason")
+        submit_button = page.locator('#proposal-form button[type="submit"]')
+        pw.expect(reason).to_have_text(PAIR_LOST_BLOCKER)
+        pw.expect(reason).to_be_visible()
+        pw.expect(submit_button).to_be_disabled()
+
+        page.locator('input[name="decision_category"][value="insufficient"]').check()
+        page.locator("#field-reason").fill("Reviewed the newly held assessment.")
+        page.locator("#proposal-form").dispatch_event("submit")
+        pw.expect(page.locator("#form-error")).to_have_text(PAIR_LOST_BLOCKER)
+        assert proposal_posts == []
+
+        page.goto(origin + f"/duplicate_review.html?mode=live&id={eligible_id}")
+        pw.expect(page.locator("#pair-heading")).to_contain_text(eligible_id)
+        pw.expect(reason).to_have_text("")
+        pw.expect(submit_button).to_be_enabled()
+        assert proposal_posts == []
+    finally:
+        engine.dispose()

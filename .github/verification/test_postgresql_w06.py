@@ -20,7 +20,7 @@ from backend.canonical.activation_service import CanonicalActivationService
 from backend.canonical.contact_account_resolver import ContactAccountResolver
 from backend.canonical.golden_record_service import FieldConsolidationPolicy, GoldenRecordService
 from backend.database import get_db
-from backend.models.access_control import RolePermission, UserRole
+from backend.models.access_control import RolePermission, User, UserRole
 from backend.models.canonical import (
     CanonicalEntity, CanonicalField, CanonicalFieldProvenance, CanonicalMembership, EntityRelationship,
 )
@@ -28,7 +28,11 @@ from backend.models.governance import AuditEvent
 from backend.models.intake import ImportBatch, SourceRecord, SourceRecordVersion, SourceSystem
 from backend.models.matching import CandidatePair, CandidatePairEvidence
 from backend.models.review import PairDecisionConstraint, ReviewDecision, ReviewTask
-from backend.review.approval_service import AdjudicationAction
+from backend.review.approval_service import AdjudicationAction, ApprovalService
+from backend.review.pair_protection import pair_is_held
+from backend.review.proposal_service import ProposalService
+from backend.review.queue_service import ReviewQueueService
+from backend.review.task_transactions import PAIR_TASK_REFRESHED, PROPOSAL_SUPERSEDED, lock_pair_review_scope
 from backend.services.source_record_versioning import payload_checksum, save_version
 from scripts.verify_postgresql_intake_concurrency import seed_historical_evidence, sqlstate
 from scripts.verify_postgresql_triggers import (
@@ -37,9 +41,10 @@ from scripts.verify_postgresql_triggers import (
 from test_historical_f2_migration import verify_historical_f2
 from test_w06_migration_safety import NEW_FOREIGN_KEYS, seed_w06_history, table_rows
 from test_w06_review_persistence import (
-    _gold_fixture, _gold_name, _gold_provenance, _pair_version_map, _relationship_candidates,
+    _adjudicate_pair_lifecycle, _gold_fixture, _gold_name, _gold_provenance, _pair_version_map, _relationship_candidates,
     _relationship_prior, _snapshot_adjudicate, _snapshot_approve, _snapshot_inputs, _snapshot_intake,
-    _snapshot_persist, _snapshot_submit, migrated_db, snapshot_db, snapshot_reviewers,
+    _snapshot_match, _snapshot_persist, _snapshot_submit, _submit_pair_lifecycle, migrated_db, snapshot_db,
+    snapshot_reviewers,
 )
 from test_w07_canonical_activation_api import (
     _hdr as _w07_hdr,
@@ -2120,3 +2125,183 @@ def test_w08_postgresql_attach_vs_retire(postgres):
                 retire.get(CanonicalEntity, target_id).status = "RETIRED"
                 retire.flush()
             retire.rollback()
+
+
+def _wait_for_pair_advisory_lock(engine, waiter_pid, owner_pid):
+    """Observe the actual lock wait before permitting the owner to commit or roll back."""
+    deadline = monotonic() + 7
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as observer:
+        while monotonic() < deadline:
+            waiting = observer.scalar(text("""
+                SELECT :owner = ANY(pg_blocking_pids(:waiter)) AND EXISTS (
+                    SELECT 1 FROM pg_locks
+                    WHERE pid = :waiter AND locktype = 'advisory' AND NOT granted
+                )
+            """), {"owner": owner_pid, "waiter": waiter_pid})
+            if waiting:
+                return
+            sleep(0.04)
+    pytest.fail("Expected PostgreSQL pair advisory lock contention was not observed")
+
+
+@pytest.mark.parametrize("owner_action", ["commit", "rollback"])
+def test_ai31_postgresql_pair_creation_contends_across_runs(snapshot_db, snapshot_reviewers, owner_action):
+    engine = snapshot_db.bind
+    sessions = sessionmaker(bind=engine, autoflush=False)
+    maker_id = snapshot_reviewers[0].id
+    inputs = _snapshot_inputs(snapshot_db)
+    previous = _snapshot_match(snapshot_db, inputs)
+    latest = _snapshot_match(snapshot_db, inputs)
+    assert previous.matching_run_id != latest.matching_run_id
+    previous_id, latest_id = previous.id, latest.id
+    snapshot_db.rollback()
+    contender_pids = Queue()
+
+    def contend():
+        with sessions() as session:
+            contender_pids.put(_backend_pid(session))
+            if owner_action == "commit":
+                return ReviewQueueService().create_task_for_pair(session, previous_id).id
+            maker = session.get(User, maker_id)
+            return UUID(_submit_pair_lifecycle(session, maker, candidate_id=latest_id).task_id)
+
+    with sessions() as owner, ThreadPoolExecutor(max_workers=1) as workers:
+        owner_pid = _backend_pid(owner)
+        pending = ReviewQueueService().resolve_pair_task(owner, latest_id)
+        pending_id = pending.id
+        owner.flush()
+        contender = workers.submit(contend)
+        try:
+            _wait_for_pair_advisory_lock(engine, contender_pids.get(timeout=7), owner_pid)
+            if owner_action == "commit":
+                owner.commit()
+            else:
+                owner.rollback()
+        finally:
+            owner.rollback()
+        surviving_id = contender.result(timeout=10)
+
+    with sessions() as observer:
+        task, = observer.scalars(select(ReviewTask)).all()
+        assert task.id == surviving_id and task.candidate_pair_id == latest_id
+        assert (task.id == pending_id) == (owner_action == "commit")
+        assert task.status == ("OPEN" if owner_action == "commit" else "IN_PROGRESS")
+        task_audits = observer.scalars(select(AuditEvent).where(
+            AuditEvent.event_type == "REVIEW_TASK_CREATED",
+        )).all()
+        assert [row.target_entity_id for row in task_audits] == [str(task.id)]
+        assert observer.query(AuditEvent).filter_by(event_type="PROPOSAL_SUBMITTED").count() == (
+            0 if owner_action == "commit" else 1
+        )
+        assert observer.query(ReviewDecision).count() == 0
+        assert observer.query(PairDecisionConstraint).count() == 0
+
+
+@pytest.mark.parametrize("contender_action", ["submit", "adjudicate"])
+def test_ai31_postgresql_refresh_locks_before_task_mutation(snapshot_db, snapshot_reviewers, contender_action):
+    engine = snapshot_db.bind
+    sessions = sessionmaker(bind=engine, autoflush=False)
+    maker, checker = snapshot_reviewers
+    maker_id, checker_id = maker.id, checker.id
+    previous = _snapshot_match(snapshot_db, _snapshot_inputs(snapshot_db))
+    prior = _submit_pair_lifecycle(snapshot_db, maker, candidate_id=previous.id)
+    task_id = UUID(prior.task_id)
+    previous_evidence = snapshot_db.scalars(select(CandidatePairEvidence.id).where(
+        CandidatePairEvidence.candidate_pair_id == previous.id,
+    ).order_by(CandidatePairEvidence.id)).first()
+    assert previous_evidence is not None
+    _snapshot_intake(snapshot_db, "CRM_A", "Acme Alpha revised")
+    latest = _snapshot_match(snapshot_db, _snapshot_inputs(snapshot_db))
+    latest_id = latest.id
+    endpoints = (latest.right_source_record_id, latest.left_source_record_id, latest.entity_type)
+    snapshot_db.rollback()
+    contender_pids = Queue()
+
+    def contend():
+        with sessions() as session:
+            contender_pids.put(_backend_pid(session))
+            if contender_action == "submit":
+                actor = session.get(User, maker_id)
+                with pytest.raises(ValueError, match="evidence IDs do not belong"):
+                    _submit_pair_lifecycle(session, actor, task_id=task_id, evidence_refs=[str(previous_evidence)])
+            else:
+                actor = session.get(User, checker_id)
+                with pytest.raises(RuntimeError, match="no longer active"):
+                    _adjudicate_pair_lifecycle(session, actor, prior, AdjudicationAction.APPROVE)
+
+    with sessions() as owner, ThreadPoolExecutor(max_workers=1) as workers:
+        owner_pid = _backend_pid(owner)
+        lock_pair_review_scope(owner, *endpoints)
+        contender = workers.submit(contend)
+        try:
+            _wait_for_pair_advisory_lock(engine, contender_pids.get(timeout=7), owner_pid)
+            # The owner holds only the pair lock. The contender must not have locked the task row first.
+            owner.execute(text("SET LOCAL lock_timeout = '1500ms'"))
+            refreshed = ReviewQueueService().resolve_pair_task(owner, latest_id)
+            assert refreshed.id == task_id and refreshed.candidate_pair_id == latest_id
+            owner.commit()
+        finally:
+            owner.rollback()
+        contender.result(timeout=10)
+
+    with sessions() as observer:
+        task, = observer.scalars(select(ReviewTask)).all()
+        assert task.id == task_id and task.candidate_pair_id == latest_id
+        assert ProposalService().get_active_proposal(observer, task_id) is None
+        assert observer.query(ReviewDecision).count() == 0
+        assert observer.query(PairDecisionConstraint).count() == 0
+        assert observer.query(CanonicalMembership).count() == 0
+        for event_type in (PAIR_TASK_REFRESHED, PROPOSAL_SUPERSEDED, "PROPOSAL_SUBMITTED"):
+            assert observer.query(AuditEvent).filter_by(event_type=event_type, target_entity_id=str(task_id)).count() == 1
+        fresh = _submit_pair_lifecycle(observer, observer.get(User, maker_id), candidate_id=latest_id)
+        assert fresh.task_id == prior.task_id and fresh.proposal_id != prior.proposal_id
+        assert fresh.candidate_pair_id == str(latest_id)
+
+
+def test_ai31_postgresql_rejection_rolls_back_task_hold_and_audit(snapshot_db, snapshot_reviewers, monkeypatch):
+    engine = snapshot_db.bind
+    sessions = sessionmaker(bind=engine, autoflush=False)
+    maker, checker = snapshot_reviewers
+    checker_id = checker.id
+    candidate = _snapshot_match(snapshot_db, _snapshot_inputs(snapshot_db))
+    candidate_id = candidate.id
+    proposal = _submit_pair_lifecycle(snapshot_db, maker, candidate_id=candidate_id)
+    task_id = UUID(proposal.task_id)
+    snapshot_db.rollback()
+    record_audit = ApprovalService._record_audit
+
+    def assert_pending_proposal(session):
+        assert session.get(ReviewTask, task_id).status == "IN_PROGRESS"
+        assert session.query(ReviewDecision).count() == 0
+        assert session.query(PairDecisionConstraint).count() == 0
+        assert session.query(AuditEvent).filter_by(event_type="DECISION_REJECTED").count() == 0
+        assert ProposalService().get_active_proposal(session, task_id).proposal_id == proposal.proposal_id
+
+    def fail_after_writing(service, session, **values):
+        record_audit(service, session, **values)
+        if values["event_type"] == "DECISION_REJECTED":
+            session.flush()
+            assert session.get(ReviewTask, task_id, populate_existing=True).status == "RESOLVED"
+            assert session.query(ReviewDecision).filter_by(status="REJECTED").count() == 1
+            assert session.query(PairDecisionConstraint).filter_by(is_active=True).count() == 1
+            assert session.query(AuditEvent).filter_by(event_type="DECISION_REJECTED").count() == 1
+            with sessions() as observer:
+                assert _backend_pid(observer) != _backend_pid(session)
+                assert_pending_proposal(observer)
+            raise RuntimeError("Injected rejection commit failure")
+
+    with sessions() as session, monkeypatch.context() as patched:
+        patched.setattr(ApprovalService, "_record_audit", fail_after_writing)
+        with pytest.raises(RuntimeError, match="Injected rejection commit failure"):
+            _adjudicate_pair_lifecycle(session, session.get(User, checker_id), proposal, AdjudicationAction.REJECT)
+        assert not session.in_transaction()
+
+    with sessions() as observer:
+        assert_pending_proposal(observer)
+        result = _adjudicate_pair_lifecycle(observer, observer.get(User, checker_id), proposal, AdjudicationAction.REJECT)
+        assert result.status == "REJECTED"
+        assert observer.get(ReviewTask, task_id).status == "RESOLVED"
+        assert pair_is_held(observer, observer.get(CandidatePair, candidate_id))
+        assert observer.query(PairDecisionConstraint).filter_by(is_active=True).count() == 1
+        assert observer.query(AuditEvent).filter_by(event_type="DECISION_REJECTED").count() == 1
+        assert observer.query(CanonicalMembership).count() == 0

@@ -17,6 +17,7 @@ Responsibilities:
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from itertools import combinations
 from typing import Any, Dict, List, Optional, Set, Tuple
 from uuid import UUID
 
@@ -40,7 +41,6 @@ from backend.models.intake import SourceRecord, SourceRecordVersion
 from backend.models.matching import CandidatePair, CandidatePairEvidence
 from backend.models.review import (
     CandidateClusterMember,
-    PairDecisionConstraint,
     ReviewDecision,
     ReviewTask,
 )
@@ -50,6 +50,7 @@ from backend.review.evidence_snapshot import (
     evaluate_matching_version_freshness,
     verify_active_db_user,
 )
+from backend.review.pair_protection import protected_pairs
 from backend.review.security import verify_independent_approver
 from backend.review.snapshots import approved_snapshot
 from backend.review.task_transactions import lock_review_task
@@ -643,21 +644,10 @@ class CanonicalActivationApiService:
             pair.right_source_record_id,
         })
 
-        conflict = session.execute(
-            select(PairDecisionConstraint.id)
-            .where(
-                PairDecisionConstraint.is_active.is_(True),
-                PairDecisionConstraint.constraint_type == "MUST_NOT_MERGE",
-                PairDecisionConstraint.source_record_a_id.in_(member_ids),
-                PairDecisionConstraint.source_record_b_id.in_(member_ids),
-            )
-            .limit(1)
-        ).scalar_one_or_none()
-
-        if conflict is not None:
+        if protected_pairs(session, set(combinations(sorted(member_ids), 2))):
             raise ActivationConflictError(
                 "CANONICAL_MEMBERSHIP_CONFLICT",
-                "Activation blocked by an active MUST_NOT_MERGE constraint within the resulting canonical membership.",
+                "The resulting canonical membership would violate MUST_NOT_MERGE protection or a persisted separation.",
             )
 
     @staticmethod
