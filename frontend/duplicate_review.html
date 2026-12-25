@@ -343,7 +343,7 @@
           Chỉ ghi đề xuất
         </span>
         <span id="sidebar-api-tag"
-          class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">MOCK</span>
+          class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300">ĐANG TẢI</span>
       </div>
       <p class="text-[10px] text-slate-400 leading-relaxed">
         Cố định vai trò <strong>Data Steward</strong> (REV-03). Lưu đề xuất
@@ -359,9 +359,8 @@
       class="h-16 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 px-6 flex items-center justify-between shrink-0 z-10 gap-3">
       <div class="flex items-center gap-2 text-xs min-w-0">
         <span id="badge-data"
-          class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700 shrink-0">
-          <i class="fa-solid fa-flask"></i>
-          <span>DỮ LIỆU MINH HỌA (MOCK)</span>
+          class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-sky-100 dark:bg-sky-950/80 text-sky-800 dark:text-sky-300 border border-sky-300 dark:border-sky-700 shrink-0">
+          ĐANG TẢI LIVE API
         </span>
         <i class="fa-solid fa-chevron-right text-[10px] text-slate-300 shrink-0"></i>
         <span class="font-extrabold text-slate-900 dark:text-white truncate">
@@ -378,7 +377,7 @@
 
         <button type="button" id="btn-sync-api"
           class="btn-secondary-hover px-3 py-1.5 rounded-xl text-xs font-bold border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5"
-          title="Đồng bộ lại dữ liệu từ FastAPI (/api/records & /api/candidates)">
+          title="Đồng bộ hàng đợi Review và Candidate Detail từ FastAPI">
           <i id="icon-sync" class="fa-solid fa-rotate"></i>
           <span>Sync API</span>
         </button>
@@ -491,7 +490,10 @@
         <div id="missing-banner"
           class="hidden bento-card p-4 border-l-4 border-l-amber-500 text-xs text-amber-900 dark:text-amber-100 flex items-center gap-2.5">
         </div>
-        <div id="review-runtime-state" class="bento-card p-4 text-xs text-slate-700 dark:text-slate-200" role="status" aria-live="polite"></div>
+        <div id="same-entity-blocked-banner"
+          class="hidden bento-card p-4 border-l-4 border-l-rose-600 bg-rose-50 dark:bg-rose-950/40 text-xs font-bold text-rose-800 dark:text-rose-200"
+          role="alert">
+        </div>
 
         <!-- BỐ CỤC 2 CỘT: HÀNG ĐỢI TRÁI + ĐỐI CHIẾU PHẢI -->
         <div class="grid grid-cols-1 xl:grid-cols-[300px_minmax(0,1fr)] gap-5 items-start">
@@ -584,10 +586,23 @@
               </div>
               <div class="bento-card p-4 sm:p-5 space-y-3">
                 <h2 class="text-sm font-extrabold text-slate-700 dark:text-slate-200 flex items-center gap-2">
-                  <i class="fa-solid fa-circle-minus"></i> Trung tính / thiếu dữ liệu
+                  <i class="fa-solid fa-circle-minus"></i> Trung tính
                 </h2>
                 <div id="evidence-neutral" class="space-y-2"></div>
               </div>
+            </section>
+            <section id="matching-evidence-panel" class="bento-card p-4 sm:p-5 space-y-3">
+              <h2 class="text-sm font-extrabold text-slate-700 dark:text-slate-200">Score components &amp; conflict flags</h2>
+              <div id="matching-evidence-details" class="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs"></div>
+            </section>
+
+            <section id="canonical-identity-panel" class="bento-card p-4 sm:p-5 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="text-sm font-extrabold">Canonical Identity</h2>
+                <a href="/index.html#screen-canonical"
+                  class="text-xs font-bold text-indigo-600 dark:text-indigo-300 hover:underline">Mở Canonical Registry</a>
+              </div>
+              <div id="canonical-identity-content" class="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs"></div>
             </section>
 
             <!-- BIỂU MẪU ĐỀ XUẤT CỦA DATA STEWARD -->
@@ -601,12 +616,12 @@
                     </h2>
                     <p class="text-xs text-slate-500 mt-1 max-w-2xl">
                       Chọn 1 trong 4 danh mục quyết định và ghi lý do (tối
-                      thiểu 15 ký tự). Đề xuất được đồng bộ về trang Dashboard
-                      và chờ Approver phê duyệt độc lập.
+                      thiểu 15 ký tự). Đề xuất được gửi đến Review API để chờ
+                      Approver phê duyệt độc lập.
                     </p>
                   </div>
                   <span
-                    class="text-[11px] font-mono font-bold px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">ReviewDecisionRequest</span>
+                    class="text-[11px] font-mono font-bold px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">ProposalSubmissionRequest</span>
                 </div>
 
                 <fieldset>
@@ -664,6 +679,22 @@
                   </div>
                 </fieldset>
 
+                <label id="relationship-field" class="hidden block text-xs font-bold space-y-1.5">
+                  <span>relationship_type</span>
+                  <select id="relationship-type" name="relationship_type"
+                    class="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                    <option value="">Chọn loại quan hệ</option>
+                    <option value="PARENT_SUBSIDIARY">Công ty mẹ - công ty con</option>
+                    <option value="HEADQUARTERS_BRANCH">Trụ sở chính - chi nhánh</option>
+                    <option value="COMPANY_AFFILIATION">Công ty liên kết</option>
+                    <option value="LEGAL_REPRESENTATIVE">Người đại diện pháp lý</option>
+                  </select>
+                  <span id="relationship-preview" class="hidden block rounded-lg bg-indigo-50 dark:bg-indigo-950/50 p-2 text-[11px] font-medium">
+                    <span id="relationship-preview-direction"></span>
+                    <span class="mt-1 block text-slate-500">API backend hiện lưu <code>relationship_type</code>, chưa có field <code>relationship_direction</code> riêng.</span>
+                  </span>
+                </label>
+
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <label class="block text-xs font-bold space-y-1.5">
                     <span>left_source_key</span>
@@ -677,24 +708,11 @@
                   </label>
                 </div>
 
-                <label id="steward-user-field" class="block text-xs font-bold space-y-1.5">
-                  <span>steward_user</span>
-                  <input id="field-steward" name="steward_user" required value="data.steward" autocomplete="username"
+                <label class="block text-xs font-bold space-y-1.5">
+                  <span>Người đề xuất (lấy từ JWT)</span>
+                  <input id="field-steward" name="steward_user" readonly value="Theo tài khoản JWT" autocomplete="username"
                     class="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
-                  <span class="block font-medium text-slate-500">Người đề xuất. Vai trò trên màn hình này không đổi sang
-                    Approver.</span>
-                </label>
-
-                <label id="relationship-field" class="hidden block text-xs font-bold space-y-1.5">
-                  <span>relationship_type</span>
-                  <select id="field-relationship" name="relationship_type"
-                    class="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
-                    <option value="">Chọn loại quan hệ</option>
-                    <option value="PARENT_SUBSIDIARY">Công ty mẹ / công ty con</option>
-                    <option value="HEADQUARTERS_BRANCH">Trụ sở / chi nhánh</option>
-                    <option value="COMPANY_AFFILIATION">Liên kết công ty</option>
-                    <option value="LEGAL_REPRESENTATIVE">Đại diện pháp luật</option>
-                  </select>
+                  <span class="block font-medium text-slate-500">Backend xác định Maker theo JWT; màn hình này không đổi sang Approver.</span>
                 </label>
 
                 <label class="block text-xs font-bold space-y-1.5">
@@ -714,7 +732,7 @@
                       class="btn-secondary-hover px-3.5 py-2 rounded-xl text-xs font-semibold border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800">
                       Gỡ đề xuất cục bộ
                     </button>
-                    <button type="submit"
+                    <button type="submit" id="btn-submit-proposal" disabled
                       class="btn-shimmer btn-glow px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5">
                       <i class="fa-solid fa-paper-plane"></i>
                       <span>Ghi nhận đề xuất</span>
@@ -727,14 +745,20 @@
                 class="hidden mt-4 rounded-xl border border-emerald-300/70 dark:border-emerald-800 bg-emerald-50/80 dark:bg-emerald-950/30 p-4 space-y-2 animate-pair-enter">
                 <div class="flex items-center justify-between gap-2">
                   <p class="text-sm font-extrabold text-emerald-800 dark:text-emerald-200 flex items-center gap-1.5">
-                    <i class="fa-solid fa-circle-check"></i>
-                    <span id="proposal-result-title">Đã ghi nhận đề xuất.</span>
+                    <i id="proposal-result-icon" class="fa-solid fa-circle-check"></i>
+                    <span id="proposal-result-title">Đã gửi đề xuất đến Review API.</span>
                   </p>
                   <span
+                    id="proposal-result-status"
                     class="font-mono text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-sky-500/15 text-sky-800 dark:text-sky-200">PENDING</span>
                 </div>
+                <p id="proposal-submitted-at" class="text-[11px] text-slate-600 dark:text-slate-300"></p>
                 <p class="text-xs text-emerald-900/80 dark:text-emerald-100/80">
-                  <span id="proposal-result-detail">Đề xuất được gửi đến quy trình review có kiểm tra quyền phía máy chủ.</span>
+                  Payload theo schema
+                  <span class="font-mono font-bold">ProposalSubmissionRequest</span>;
+                  không gọi
+                  <span class="font-mono">POST /api/approve</span> hay
+                  <span class="font-mono">/api/export/crosswalk.csv</span>.
                 </p>
                 <pre id="proposal-json"
                   class="p-3 rounded-lg bg-white/70 dark:bg-slate-950/70 border border-emerald-200/70 dark:border-emerald-900 text-[11px] leading-relaxed font-mono whitespace-pre-wrap break-all text-slate-800 dark:text-slate-100"></pre>
@@ -756,6 +780,9 @@
   <script>
     const DECISIONS = ["same", "related", "distinct", "insufficient"];
     const STORE_KEY = "ai13-steward-proposals-w03";
+    const modeValues = new URLSearchParams(location.search).getAll("mode");
+    const REVIEW_MODE =
+      modeValues.length === 1 && modeValues[0] === "mock" ? "mock" : "live";
 
     const RAW_RECORDS = {
       "ACC-ERP-1042": rec({
@@ -981,6 +1008,13 @@
         tax_root: tax.root,
         tax_branch: tax.branch,
       };
+    }
+
+    function normalizedValue(row, key) {
+      if (row.origin === "api") {
+        return row.normalized_values?.[key] || "—";
+      }
+      return row[key] || "—";
     }
 
     function pair(spec) {
@@ -1278,21 +1312,10 @@
       }),
     ];
 
-    const mockPairs = pairs;
-    const reviewParams = new URLSearchParams(window.location.search);
-    const modeValues = reviewParams.getAll("mode");
-    const modeError = modeValues.length > 1 || (modeValues.length === 1 && !["live", "mock"].includes(modeValues[0]));
-    const REVIEW_MODE = modeError ? "invalid" : (modeValues[0] || "live");
-    if (REVIEW_MODE !== "mock") pairs = [];
-
     const state = {
       activeId: "",
       apiLoaded: false,
-      apiLoading: false,
-      apiError: "",
-      detailGeneration: 0,
-      detailLoaded: false,
-      selectionError: "",
+      apiStatus: REVIEW_MODE === "mock" ? "mock" : "loading",
       queuePool: "ALL",
       queueQuery: "",
     };
@@ -1306,7 +1329,112 @@
     }
 
     function displayName(row) {
-      return row.legal_name || row.full_name || row.source_key;
+      const legalName =
+        typeof row?.legal_name === "string" ? row.legal_name.trim() : "";
+      if (legalName) return row.legal_name;
+      const isContact = row?.entity_pool === "CONTACT" || row?.entity_type === "CONTACT";
+      const fullName =
+        isContact && typeof row.full_name === "string" ? row.full_name.trim() : "";
+      return fullName || "Chưa có tên pháp lý";
+    }
+
+    function hasLegalName(row) {
+      if (!row) return false;
+      const payloads = [row.record_payload, row.raw_payload, row].filter(Boolean);
+      const normalized = row.normalized_values || {};
+      const isContact = row.entity_pool === "CONTACT" || row.entity_type === "CONTACT";
+      const rawNames = [row.legal_name, ...payloads.map((payload) => payload.legal_name)];
+      if (isContact) {
+        rawNames.push(row.full_name, ...payloads.map((payload) => payload.full_name));
+      }
+      const normalizedNames = [
+        normalized.legal_name,
+        normalized.normalized_legal_name,
+      ];
+      const fields = (row.normalized_fields || [])
+        .filter((field) => ["legal_name", "normalized_legal_name"]
+          .includes(normalizeFeatureName(field.feature_name)))
+        .map((field) => field.normalized_value);
+      return [...rawNames, ...normalizedNames, ...fields].some(
+        (value) => typeof value === "string" && value.trim().length > 0,
+      );
+    }
+
+    function hasSameEntityBlock(item) {
+      const matching = item?.matching_evidence || {};
+      const evidenceEntries = [
+        ...(matching.supporting_evidence || []),
+        ...(matching.conflicting_evidence || []),
+        ...(matching.neutral_evidence || []),
+        ...(matching.evidence || []),
+        ...(matching.all_evidence || []),
+        ...(matching.score_components || []),
+        ...(matching.conflict_flags || []),
+      ];
+      return item?.same_entity_blocked === true ||
+        (item?.evidence || []).some((entry) => entry.blocks_same_entity === true) ||
+        (item?.conflicts || []).some((entry) => entry.blocks_same_entity === true) ||
+        evidenceEntries.some((entry) => entry.blocks_same_entity === true);
+    }
+
+    function hasPositiveNameEvidence(item) {
+      const matching = item?.matching_evidence || {};
+      const evidence = [
+        ...(matching.supporting_evidence || []).map((entry) => ({
+          ...entry,
+          supportingGroup: true,
+        })),
+        ...(matching.score_components || []),
+      ];
+      return evidence.some((entry) => {
+        const direction = String(entry.evidence_direction || "").toUpperCase();
+        const field = String(entry.field_name || "").toLowerCase();
+        const rule = String(entry.rule_name || "").toLowerCase();
+        return (entry.supportingGroup === true || direction === "POSITIVE") &&
+          (field.includes("name") || rule.includes("name"));
+      });
+    }
+
+    function decisionFromApi(decisionType) {
+      return ({
+        DUPLICATE: "same",
+        RELATED: "related",
+        DISTINCT: "distinct",
+        INSUFFICIENT_EVIDENCE: "insufficient",
+      })[String(decisionType || "").toUpperCase()] || "";
+    }
+
+    function proposalDisplayStatus(item) {
+      const decisionStatus = String(item?.reviewDecision?.status || "").toUpperCase();
+      if (decisionStatus === "APPROVED" || decisionStatus === "REJECTED") {
+        return decisionStatus;
+      }
+      const proposalStatus = String(item?.reviewProposal?.status || "").toUpperCase();
+      if (proposalStatus === "APPROVED" || proposalStatus === "REJECTED") {
+        return proposalStatus;
+      }
+      if (savedFor(item)) return "PENDING";
+      if (item?.reviewProposal || item?.proposalSubmitted) return "PENDING";
+      return item?.review_state || "NEW";
+    }
+
+    function styleProposalStatus(status) {
+      const badge = document.getElementById("proposal-result-status");
+      const icon = document.getElementById("proposal-result-icon");
+      const statusStyles = {
+        PENDING: "bg-sky-500/15 text-sky-800 dark:text-sky-200",
+        APPROVED: "bg-emerald-500/15 text-emerald-800 dark:text-emerald-200",
+        REJECTED: "bg-rose-500/15 text-rose-800 dark:text-rose-200",
+        MOCK: "bg-amber-500/15 text-amber-800 dark:text-amber-200",
+      };
+      badge.className =
+        `font-mono text-[10px] font-bold px-2.5 py-0.5 rounded-full ${statusStyles[status] || statusStyles.PENDING}`;
+      badge.textContent = status;
+      icon.className = status === "REJECTED"
+        ? "fa-solid fa-circle-xmark text-rose-600"
+        : status === "MOCK"
+          ? "fa-solid fa-eye text-amber-600"
+          : "fa-solid fa-circle-check text-emerald-600";
     }
 
     function tokenSim(a, b) {
@@ -1337,8 +1465,8 @@
           label: contact ? "Họ tên / Tên pháp lý" : "Tên pháp lý",
           raw: (row) => row.legal_name || row.full_name || "",
           norms: (row) => [
-            ["norm_name_accent", row.norm_name_accent || "—"],
-            ["norm_name_no_accent", row.norm_name_no_accent || "—"],
+            ["norm_name_accent", normalizedValue(row, "norm_name_accent")],
+            ["norm_name_no_accent", normalizedValue(row, "norm_name_no_accent")],
           ],
         },
       ];
@@ -1348,8 +1476,8 @@
           label: "Mã số thuế",
           raw: (row) => row.tax_code || "",
           norms: (row) => [
-            ["tax_root", row.tax_root || "—"],
-            ["tax_branch", row.tax_branch || "—"],
+            ["tax_root", normalizedValue(row, "tax_root")],
+            ["tax_branch", normalizedValue(row, "tax_branch")],
           ],
         });
       }
@@ -1358,13 +1486,13 @@
           key: "phone",
           label: "Số điện thoại",
           raw: (row) => row.phone || "",
-          norms: (row) => [["norm_phone", row.norm_phone || "—"]],
+          norms: (row) => [["norm_phone", normalizedValue(row, "norm_phone")]],
         },
         {
           key: "email",
           label: "Email",
           raw: (row) => row.email || "",
-          norms: (row) => [["norm_email", row.norm_email || "—"]],
+          norms: (row) => [["norm_email", normalizedValue(row, "norm_email")]],
         },
       );
       if (left.address || right.address) {
@@ -1382,7 +1510,9 @@
           label: "Đơn vị công tác",
           raw: (row) => row.company_name || "",
           norms: (row) => [
-            ["bỏ dấu", removeAccents(row.company_name || "") || "—"],
+            ["normalized", normalizedValue(row, "company_name") === "—"
+              ? (row.origin === "api" ? "—" : removeAccents(row.company_name || "") || "—")
+              : normalizedValue(row, "company_name")],
           ],
         });
       }
@@ -1400,33 +1530,73 @@
           key: "entity_type",
           label: "Loại thực thể",
           raw: (row) => row.entity_type || "",
-          norms: (row) => [
-            [
-              "normalized",
-              String(row.entity_type || "")
-                .trim()
-                .toUpperCase() || "—",
-            ],
-          ],
+          norms: (row) => [["normalized", normalizedValue(row, "entity_type")]],
         },
         {
           key: "source_system",
           label: "Hệ thống nguồn",
           raw: (row) => row.source_system || "",
-          norms: (row) => [
-            [
-              "normalized",
-              String(row.source_system || "")
-                .trim()
-                .toLowerCase() || "—",
-            ],
-          ],
+          norms: (row) => [["normalized", normalizedValue(row, "source_system")]],
         },
       );
       return fields;
     }
 
-    function signalFor(key, left, right) {
+    function signalFor(key, left, right, item) {
+      if (left.origin === "api" || right.origin === "api") {
+        if (key === "name") {
+          if (!hasLegalName(left) || !hasLegalName(right)) {
+            return { level: "missing", label: "NAME_MISSING · Thiếu tên pháp lý" };
+          }
+          return hasPositiveNameEvidence(item)
+            ? { level: "match", label: "Evidence API hỗ trợ tên" }
+            : { level: "missing", label: "Chưa có evidence API hỗ trợ tên" };
+        }
+        const rawValues = {
+          name: [left.legal_name || left.full_name, right.legal_name || right.full_name],
+          tax_code: [left.tax_code, right.tax_code],
+          phone: [left.phone, right.phone],
+          email: [left.email, right.email],
+          company_name: [left.company_name, right.company_name],
+          address: [left.address, right.address],
+          affiliation: [left.affiliation_dates, right.affiliation_dates],
+          entity_type: [left.entity_type, right.entity_type],
+          source_system: [left.source_system, right.source_system],
+        }[key] || ["", ""];
+        const normalizedKey = {
+          name: "norm_name_no_accent",
+          phone: "norm_phone",
+          email: "norm_email",
+        }[key];
+        let values = rawValues;
+        if (normalizedKey) {
+          const normalized = [
+            normalizedValue(left, normalizedKey),
+            normalizedValue(right, normalizedKey),
+          ];
+          if (normalized.every((value) => value !== "—")) values = normalized;
+        } else if (key === "tax_code") {
+          const roots = [normalizedValue(left, "tax_root"), normalizedValue(right, "tax_root")];
+          const branches = [normalizedValue(left, "tax_branch"), normalizedValue(right, "tax_branch")];
+          if (roots.every((value) => value !== "—") &&
+            branches.every((value) => value !== "—")) {
+            values = roots.map((root, index) =>
+              `${root}-${branches[index]}`,
+            );
+          }
+        }
+        if (!values[0] || !values[1]) {
+          return { level: "missing", label: "Thiếu giá trị từ API" };
+        }
+        const comparable = values.map((value) =>
+          key === "entity_type" || key === "source_system"
+            ? String(value).trim().toLowerCase()
+            : String(value).trim(),
+        );
+        return comparable[0] === comparable[1]
+          ? { level: "match", label: "Khớp theo dữ liệu API" }
+          : { level: "conflict", label: "Khác theo dữ liệu API" };
+      }
       if (key === "phone") {
         if (!left.norm_phone || !right.norm_phone)
           return { level: "missing", label: "Thiếu SĐT" };
@@ -1520,7 +1690,8 @@
     }
 
     function savedFor(item) {
-      return REVIEW_MODE === "mock" ? (readStore()[storeKey(item)] || null) : null;
+      if (!item || item.origin === "api") return null;
+      return readStore()[storeKey(item)] || null;
     }
 
     function activePair() {
@@ -1528,68 +1699,122 @@
     }
 
     function dashboardUrl() {
-      const returnValues = reviewParams.getAll("return_to");
-      const approver = returnValues.length === 1 && returnValues[0] === "approver";
-      const base = location.pathname.endsWith(".html") || location.protocol === "file:"
+      return location.pathname.endsWith(".html") ||
+        location.protocol === "file:"
         ? "index.html"
         : "/";
-      return approver ? `${base}?screen=approver` : base;
     }
 
     function findPairFromQuery() {
+      if (!pairs.length) return { pair: null, missing: false };
       const params = new URLSearchParams(location.search);
-      const values = (names) => {
-        const grouped = names.map((name) => params.getAll(name));
-        const unique = [...new Set(grouped.flat())];
-        return { malformed: grouped.some((items) => items.length > 1) || unique.length > 1, value: unique[0] || "" };
-      };
-      const id = values(["id", "pair_id", "pair"]);
-      const left = values(["source_a", "left", "left_source_key"]);
-      const right = values(["source_b", "right", "right_source_key"]);
-      if (id.malformed || left.malformed || right.malformed || Boolean(left.value) !== Boolean(right.value)) {
-        return { pair: null, missing: true, requested: "malformed or incomplete review parameters" };
+      const id =
+        params.get("id") || params.get("pair_id") || params.get("pair");
+      const left = params.get("left") || params.get("left_source_key");
+      const right = params.get("right") || params.get("right_source_key");
+      if (left && right) {
+        const both = pairs.find((item) => {
+          const keys = [item.left_source_key, item.right_source_key];
+          return keys.includes(left) && keys.includes(right);
+        });
+        if (both) return { pair: both, missing: false };
       }
-      if (!id.value && !left.value && !right.value) {
-        return { pair: pairs[0] || null, missing: false };
-      }
-      const byId = id.value
-        ? pairs.find((item) => item.candidate_id === id.value || item.pair_id === id.value || String(item.id) === id.value || (item.aliases || []).includes(id.value))
-        : null;
-      const bySources = left.value
-        ? pairs.find((item) => item.left_source_key === left.value && item.right_source_key === right.value)
-        : null;
-      if (id.value && left.value && (!bySources || (byId && byId !== bySources) || (REVIEW_MODE === "live" && !byId))) {
-        return { pair: null, missing: true, requested: id.value };
-      }
-      const found = byId || bySources;
-      return found
-        ? { pair: found, missing: false }
-        : { pair: null, missing: true, requested: id.value || `${left.value} / ${right.value}` };
+      if (!id) return { pair: pairs[0], missing: false };
+      const exact = pairs.find(
+        (item) =>
+          item.pair_id === id ||
+          String(item.id) === id ||
+          item.aliases.includes(id),
+      );
+      if (exact) return { pair: exact, missing: false };
+      const asLeft = pairs.find((item) => item.left_source_key === id);
+      if (asLeft) return { pair: asLeft, missing: false };
+      const asRight = pairs.find((item) => item.right_source_key === id);
+      if (asRight) return { pair: asRight, missing: false };
+      return { pair: pairs[0], missing: true, requested: id };
     }
 
     function setDataBadge(item) {
       const badge = document.getElementById("badge-data");
       const sideTag = document.getElementById("sidebar-api-tag");
+      if (REVIEW_MODE === "mock") {
+        badge.className =
+          "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700 shrink-0";
+        badge.textContent = "MOCK MODE";
+        if (sideTag) {
+          sideTag.className =
+            "font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300";
+          sideTag.textContent = "MOCK MODE";
+        }
+        return;
+      }
       if (item.origin === "api") {
         badge.className =
           "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 shrink-0";
         badge.innerHTML =
-          '<span class="w-2 h-2 rounded-full bg-emerald-500 live-dot"></span><span>LIVE API · FASTAPI</span>';
+          '<span class="w-2 h-2 rounded-full bg-emerald-500 live-dot"></span><span>LIVE MODE · API</span>';
         if (sideTag) {
           sideTag.className =
             "font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300";
           sideTag.textContent = "LIVE API";
         }
+      }
+    }
+
+    const API_STATUS_TEXT = {
+      loading: "Đang tải dữ liệu Live API…",
+      ready: "Đã kết nối Live API.",
+      mock: "Mock Mode — dữ liệu xem trước, không gọi API thật.",
+      network: "Mất kết nối mạng tới API. Kiểm tra server và kết nối rồi thử lại.",
+      missing_token: "Thiếu JWT: hãy đăng nhập để tải hàng đợi Review.",
+      http_401: "401 — Thiếu, hết hạn hoặc không hợp lệ Bearer Token. Hãy đăng nhập lại.",
+      http_403: "403 — Tài khoản không đủ quyền hoặc dữ liệu bị hạn chế.",
+      http_404: "404 — Không tìm thấy bản ghi, proposal hoặc task được yêu cầu.",
+      http_409: "409 — Xung đột trạng thái/dữ liệu; proposal có thể đã đóng hoặc DUPLICATE bị chặn do conflict.",
+      http_422: "422 — Dữ liệu request không đúng contract API.",
+      unauthorized: "401 — Thiếu, hết hạn hoặc không hợp lệ Bearer Token. Hãy đăng nhập lại.",
+      forbidden: "403 — Tài khoản không đủ quyền hoặc dữ liệu bị hạn chế.",
+      error: "Không tải được Live API. Kiểm tra kết nối và thử đồng bộ lại.",
+    };
+
+    function setApiStatus(status, detail = "") {
+      state.apiStatus = status;
+      const badge = document.getElementById("badge-data");
+      const sideTag = document.getElementById("sidebar-api-tag");
+      const banner = document.getElementById("missing-banner");
+      if (REVIEW_MODE === "mock") {
+        setDataBadge(activePair() || {});
+        banner.classList.remove("hidden");
+        banner.textContent = "Chế độ xem trước MOCK — không gọi Live API và không gửi đề xuất.";
+        return;
+      }
+      const message = detail || API_STATUS_TEXT[status] || API_STATUS_TEXT.error;
+      const tone = status === "ready"
+        ? "bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700"
+        : status === "loading"
+          ? "bg-sky-100 dark:bg-sky-950/80 text-sky-800 dark:text-sky-300 border-sky-300 dark:border-sky-700"
+          : "bg-rose-100 dark:bg-rose-950/80 text-rose-800 dark:text-rose-300 border-rose-300 dark:border-rose-700";
+      badge.className = `inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold border shrink-0 ${tone}`;
+      badge.textContent = status === "ready"
+        ? "LIVE MODE · API"
+        : status === "loading"
+          ? "LIVE MODE · ĐANG TẢI"
+          : status === "missing_token"
+            ? "LIVE MODE · CẦN JWT"
+            : status.startsWith("http_")
+              ? `LIVE MODE · ${status.slice(5)}`
+              : status === "network"
+                ? "LIVE MODE · MẤT KẾT NỐI"
+                : "LIVE MODE · LỖI";
+      if (sideTag) {
+        sideTag.textContent = status === "ready" ? "LIVE MODE" : `LIVE · ${status.toUpperCase()}`;
+        sideTag.className = "font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-slate-200";
+      }
+      if (status === "ready") {
+        banner.classList.add("hidden");
       } else {
-        badge.className =
-          "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700 shrink-0";
-        badge.innerHTML =
-          '<i class="fa-solid fa-flask"></i><span>DỮ LIỆU MINH HỌA (MOCK)</span>';
-        if (sideTag) {
-          sideTag.className =
-            "font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300";
-          sideTag.textContent = "MOCK";
-        }
+        banner.classList.remove("hidden");
+        banner.innerHTML = `<i class="fa-solid ${status === "loading" ? "fa-spinner fa-spin" : "fa-triangle-exclamation"} text-amber-500 text-base"></i><span>${esc(message)}</span>`;
       }
     }
 
@@ -1605,6 +1830,15 @@
 
     function renderQueue() {
       const host = document.getElementById("pair-queue");
+      if (!pairs.length) {
+        const emptyMessage = state.apiStatus === "ready"
+          ? "Không có Review Task phù hợp."
+          : API_STATUS_TEXT[state.apiStatus] || "Không có Review Task phù hợp.";
+        host.innerHTML = `<div class="py-8 text-center text-xs text-slate-400">${esc(emptyMessage)}</div>`;
+        document.getElementById("queue-count").textContent = "0 cặp";
+        updateSidebarProgress();
+        return;
+      }
       const q = removeAccents(state.queueQuery);
       const filtered = pairs.filter((item) => {
         const matchPool =
@@ -1627,14 +1861,8 @@
         `${filtered.length} / ${pairs.length} cặp`;
 
       if (!filtered.length) {
-        const message = state.apiError
-          ? "Không thể tải hàng đợi từ API. Kiểm tra trạng thái kết nối ở trên."
-          : state.apiLoaded
-            ? "API không trả về cặp ứng viên nào."
-            : REVIEW_MODE === "mock"
-              ? "Không tìm thấy cặp phù hợp."
-              : "Đang chờ dữ liệu từ API.";
-        host.innerHTML = `<div class="py-8 text-center text-xs text-slate-400">${esc(message)}</div>`;
+        host.innerHTML =
+          '<div class="py-8 text-center text-xs text-slate-400">Không tìm thấy cặp phù hợp.</div>';
         updateSidebarProgress();
         return;
       }
@@ -1651,7 +1879,7 @@
               <button type="button" data-pair="${esc(item.pair_id)}" class="queue-item w-full text-left px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700/80 hover:border-indigo-400 hover:bg-indigo-50/70 dark:hover:bg-slate-800/80 ${active ? "active" : "bg-white/60 dark:bg-slate-900/40 text-slate-800 dark:text-slate-100"}">
                 <div class="flex items-center justify-between gap-2">
                   <span class="font-mono text-[11px] font-extrabold">${esc(item.pair_id)}</span>
-                  <span class="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded ${active ? "bg-white/20 text-white" : "bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-300"}">${esc(item.similarity_score)}%</span>
+                  <span class="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded ${active ? "bg-white/20 text-white" : "bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-300"}">${esc(item.similarity_score ?? "—")}${item.similarity_score != null ? "%" : ""}</span>
                 </div>
                 <div class="text-[11px] font-semibold mt-1 leading-snug truncate ${active ? "text-indigo-50" : "text-slate-700 dark:text-slate-200"}">${esc(displayName(item.left))}</div>
                 <div class="text-[10px] mt-1.5 flex items-center justify-between gap-1.5 ${active ? "text-indigo-100" : "text-slate-500"}">
@@ -1688,10 +1916,29 @@
               </div>
             </div>
             <h3 class="text-base font-extrabold leading-snug text-slate-900 dark:text-white">${esc(displayName(row))}</h3>
+            ${hasLegalName(row) ? "" : '<span class="inline-block rounded-full bg-rose-500/15 px-2 py-1 text-[10px] font-bold text-rose-700 dark:text-rose-300">NAME_MISSING · Thiếu tên pháp lý</span>'}
             <div class="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
               <p class="font-mono text-xs font-bold text-indigo-600 dark:text-indigo-300">#${esc(row.source_key)}</p>
               <p class="text-[11px] font-mono text-slate-500 truncate">${esc(row.source_system)} · ${esc(row.source_file || "nguồn mẫu")}</p>
             </div>
+            <p class="text-[10px] font-mono text-slate-500 break-all">source_record_id: ${esc(row.source_record_id || "chưa tải")}</p>
+            <details class="pt-1 text-[11px]">
+              <summary class="cursor-pointer font-bold text-indigo-600 dark:text-indigo-300">Payload, phiên bản, chuẩn hóa &amp; provenance</summary>
+              <dl class="mt-2 space-y-1">
+                <div><dt class="font-bold">Nguồn hệ thống</dt><dd>${esc(row.source_system_name || row.source_system || "—")} (${esc(row.source_system || "—")})</dd></div>
+                <div><dt class="font-bold">File import</dt><dd class="break-all">${esc(row.source_file || "—")}</dd></div>
+                <div><dt class="font-bold">Import batch</dt><dd class="break-all">${esc(row.import_batch?.batch_code || row.import_batch?.id || "—")}</dd></div>
+                <div><dt class="font-bold">Phiên bản</dt><dd>${esc(row.version?.version_number ?? "—")} · ${row.version?.is_current ? "hiện hành" : "lịch sử"}</dd></div>
+              </dl>
+              <p class="mt-2 font-bold">record_payload</p>
+              <pre class="mt-1 max-h-48 overflow-auto rounded-lg bg-slate-100 dark:bg-slate-950 p-2 text-[10px] whitespace-pre-wrap break-all">${esc(JSON.stringify(row.record_payload || {}, null, 2))}</pre>
+              <p class="mt-2 font-bold">Payload phiên bản</p>
+              <pre class="mt-1 max-h-48 overflow-auto rounded-lg bg-slate-100 dark:bg-slate-950 p-2 text-[10px] whitespace-pre-wrap break-all">${esc(JSON.stringify(row.raw_payload || {}, null, 2))}</pre>
+              <p class="mt-2 font-bold">Dữ liệu chuẩn hóa</p>
+              <pre class="mt-1 max-h-48 overflow-auto rounded-lg bg-slate-100 dark:bg-slate-950 p-2 text-[10px] whitespace-pre-wrap break-all">${esc(JSON.stringify(row.normalized_fields || [], null, 2))}</pre>
+              <p class="mt-2 font-bold">Provenance</p>
+              <pre class="mt-1 max-h-48 overflow-auto rounded-lg bg-slate-100 dark:bg-slate-950 p-2 text-[10px] whitespace-pre-wrap break-all">${esc(JSON.stringify(row.provenance || {}, null, 2))}</pre>
+            </details>
           </article>`;
     }
 
@@ -1720,7 +1967,7 @@
         header +
         fieldPlan(item.left, item.right)
           .map((field) => {
-            const signal = signalFor(field.key, item.left, item.right);
+            const signal = signalFor(field.key, item.left, item.right, item);
             const tone = SIGNAL_STYLE[signal.level];
             const cell = (row) => `
               <div class="rounded-xl border p-3.5 ${tone} transition-all">
@@ -1744,7 +1991,9 @@
 
     function renderEvidence(item) {
       const paint = (polarity, hostId) => {
-        const rows = (item.evidence || []).filter((entry) => entry.polarity === polarity);
+        const rows = item.evidence.filter(
+          (entry) => entry.polarity === polarity,
+        );
         const host = document.getElementById(hostId);
         if (!rows.length) {
           host.innerHTML =
@@ -1756,7 +2005,7 @@
             ? "border-l-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/20"
             : polarity === "negative"
               ? "border-l-rose-500 bg-rose-50/40 dark:bg-rose-950/20"
-              : "border-l-slate-400 bg-slate-50/60 dark:bg-slate-900/40";
+              : "border-l-slate-400 bg-slate-50 dark:bg-slate-900/50";
         host.innerHTML = rows
           .map(
             (entry) => `
@@ -1764,6 +2013,7 @@
                   <h3 class="text-xs font-extrabold">${esc(entry.title)}</h3>
                   <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">${esc(entry.detail)}</p>
                   <p class="text-[10px] font-mono text-indigo-600 dark:text-indigo-300 break-words pt-0.5">Nguồn: ${esc(entry.source)}</p>
+                  <p class="text-[10px] font-mono text-slate-500">${entry.similarity_score != null ? `Điểm tín hiệu: ${esc(entry.similarity_score)}` : ""}${entry.evidence_weight != null ? ` · Trọng số: ${esc(entry.evidence_weight)}` : ""}</p>
                 </article>`,
           )
           .join("");
@@ -1773,41 +2023,266 @@
       paint("neutral", "evidence-neutral");
     }
 
-    function syncDecisionFields(item = activePair()) {
-      const decision = document.querySelector('input[name="decision_category"]:checked')?.value || "";
-      document.getElementById("relationship-field").classList.toggle("hidden", REVIEW_MODE !== "live" || decision !== "related");
-      const sameInput = document.querySelector('input[name="decision_category"][value="same"]');
-      const blocked = Boolean(item?.same_entity_blocked) || (item?.active_constraints || []).some((constraint) => constraint.is_active);
-      if (sameInput) {
-        sameInput.disabled = REVIEW_MODE === "live" && blocked;
-        sameInput.title = sameInput.disabled ? "Backend đánh dấu cặp này bị chặn kết luận cùng thực thể." : "";
-        if (sameInput.disabled && sameInput.checked) sameInput.checked = false;
+    function renderMatchingEvidence(item) {
+      const matching = item.matching_evidence || {};
+      const components = matching.score_components || item.score_components || [];
+      const list = (items, empty) => items?.length
+        ? `<ul class="space-y-1">${items.map((value) => `<li>${esc(typeof value === "string" ? value : value.field_name || value.rule_name || JSON.stringify(value))}</li>`).join("")}</ul>`
+        : `<p class="text-slate-500 italic">${empty}</p>`;
+      const componentRows = components.length
+        ? `<ul class="space-y-2">${components.map((entry) => `
+            <li class="rounded-lg bg-slate-50 dark:bg-slate-900 p-2">
+              <strong>${esc(entry.field_name || entry.rule_name || "Score component")}</strong>
+              <span class="ml-1 font-mono">${entry.similarity_score != null ? esc(entry.similarity_score) : "—"}</span>
+              <p class="mt-1 text-slate-600 dark:text-slate-300">${esc(entry.explanation || entry.method || "Backend không có mô tả.")}</p>
+            </li>`).join("")}</ul>`
+        : '<p class="text-slate-500 italic">API chưa trả score components.</p>';
+      document.getElementById("matching-evidence-details").innerHTML = `
+        <div><h3 class="mb-2 font-bold">Score components</h3>${componentRows}</div>
+        <div class="space-y-3">
+          <div><h3 class="mb-1 font-bold">Conflict flags</h3>${list(matching.conflict_flags, "Không có conflict flag.")}</div>
+          <div><h3 class="mb-1 font-bold">Candidate generation reasons</h3>${list(matching.candidate_generation_reasons, "API không trả lý do tạo candidate.")}</div>
+          <div><h3 class="mb-1 font-bold">Evidence limitations</h3>${list(matching.evidence_limitations, "API không trả giới hạn evidence.")}</div>
+        </div>`;
+    }
+
+    function updateRelationshipPreview(item = activePair()) {
+      const type = document.getElementById("relationship-type").value;
+      const preview = document.getElementById("relationship-preview");
+      const direction = document.getElementById("relationship-preview-direction");
+      const isRelated = document.querySelector(
+        'input[name="decision_category"]:checked',
+      )?.value === "related";
+      if (!isRelated || !type || !item) {
+        preview.classList.add("hidden");
+        direction.textContent = "";
+        return;
+      }
+      const left = displayName(item.left);
+      const right = displayName(item.right);
+      const descriptions = {
+        PARENT_SUBSIDIARY: `${left} (bản ghi trái) — Công ty mẹ → ${right} (bản ghi phải) — Công ty con`,
+        HEADQUARTERS_BRANCH: `${left} (bản ghi trái) — Trụ sở chính → ${right} (bản ghi phải) — Chi nhánh`,
+        COMPANY_AFFILIATION: `${left} (bản ghi trái) ↔ ${right} (bản ghi phải) — Công ty liên kết`,
+        LEGAL_REPRESENTATIVE: `${left} (bản ghi trái) ↔ ${right} (bản ghi phải) — Người đại diện pháp lý`,
+      };
+      direction.textContent = descriptions[type] ||
+        `${left} (bản ghi trái) ↔ ${right} (bản ghi phải)`;
+      preview.classList.remove("hidden");
+    }
+
+    async function restoreTaskState(item) {
+      if (!item.task_id || REVIEW_MODE === "mock") return;
+      let proposal = null;
+      try {
+        const response = await authenticatedJson(
+          `/api/review/tasks/${encodeURIComponent(item.task_id)}/proposal`,
+        );
+        const body = response && typeof response === "object" ? response : {};
+        proposal = Object.prototype.hasOwnProperty.call(body, "proposal")
+          ? body.proposal
+          : body.decision_type
+            ? body
+            : null;
+      } catch (error) {
+        if (!(error instanceof ApiRequestError) || error.status !== 404) throw error;
+      }
+      if (proposal) {
+        item.reviewProposal = proposal;
+        item.proposalSubmitted = true;
+      }
+      const statuses = [
+        proposal?.status,
+        item.review_state,
+      ].map((value) => String(value || "").toUpperCase());
+      if (statuses.some((status) =>
+        ["APPROVED", "REJECTED", "ADJUDICATED", "DECIDED", "CLOSED", "COMPLETED"].includes(status),
+      )) {
+        try {
+          const response = await authenticatedJson(
+            `/api/review/tasks/${encodeURIComponent(item.task_id)}/decision`,
+          );
+          item.reviewDecision = response.decision || response;
+        } catch (error) {
+          if (!(error instanceof ApiRequestError) || error.status !== 404) throw error;
+        }
       }
     }
 
+    function canonicalEmptyMessage() {
+      return "Chưa có liên kết Canonical — chưa kích hoạt";
+    }
+
+    function canonicalCard(row, result) {
+      const heading = `${esc(row.source_key || row.source_record_id)} · ${esc(displayName(row))}`;
+      if (result.error) {
+        const status = result.error.status;
+        const message = status === 401 || status === 403
+          ? "Không đủ quyền xem Canonical Identity."
+          : status === 404
+            ? canonicalEmptyMessage()
+            : result.error.kind === "missing_token"
+              ? "Cần Bearer Token để xem Canonical Identity."
+              : result.error.kind === "network"
+                ? "Mất kết nối khi tải Canonical Identity."
+                : "Không tải được Canonical Identity.";
+        return `<article class="rounded-xl border border-slate-200 dark:border-slate-700 p-3 space-y-2"><h3 class="font-bold">${heading}</h3><p>${esc(message)}</p></article>`;
+      }
+      const response = result.payload || {};
+      const mappings = Array.isArray(response)
+        ? response
+        : Array.isArray(response.mappings)
+          ? response.mappings
+          : Array.isArray(response.items)
+            ? response.items
+            : [];
+      const candidates = [
+        ...mappings,
+        ...(response.active_canonical_entity ? [response.active_canonical_entity] : []),
+        ...(mappings.length === 0 && !response.active_canonical_entity &&
+          (response.status || response.canonical_entity_id) ? [response] : []),
+      ];
+      if (!candidates.length) {
+        return `<article class="rounded-xl border border-slate-200 dark:border-slate-700 p-3 space-y-2"><h3 class="font-bold">${heading}</h3><p>${esc(canonicalEmptyMessage())}</p><div><strong>Đề xuất (Proposal):</strong> Chưa có bằng chứng</div><div><strong>Phê duyệt (Approval):</strong> Chưa có bằng chứng</div><div><strong>Kích hoạt (Activation):</strong> Chưa có bằng chứng</div></article>`;
+      }
+      return candidates.map((mapping) => {
+        const activationStatus = String(mapping.activation_status || "");
+        const active = mapping.status === "ACTIVE" ||
+          ["ACTIVATED", "REUSED"].includes(activationStatus);
+        const proposalStatus = mapping.proposal_status || mapping.proposal?.status || "Chưa có bằng chứng";
+        const approvalStatus = mapping.approval_status || mapping.approval?.status || "Chưa có bằng chứng";
+        const activation = active
+          ? '<span class="rounded-full bg-emerald-500/15 px-2 py-1 font-bold text-emerald-700 dark:text-emerald-300">ACTIVE</span>'
+          : `<span>${esc(canonicalEmptyMessage())}</span>`;
+        return `<article class="rounded-xl border border-slate-200 dark:border-slate-700 p-3 space-y-2"><h3 class="font-bold">${heading}</h3><div><strong>Đề xuất (Proposal):</strong> ${esc(proposalStatus)}</div><div><strong>Phê duyệt (Approval):</strong> ${esc(approvalStatus)}</div><div class="flex items-center gap-1"><strong>Kích hoạt (Activation):</strong> ${activation}</div>${mapping.canonical_entity_id ? `<div><strong>Canonical Entity ID:</strong> <code>${esc(mapping.canonical_entity_id)}</code></div>` : ""}</article>`;
+      }).join("");
+    }
+
+    async function renderCanonicalIdentity(item) {
+      const host = document.getElementById("canonical-identity-content");
+      if (REVIEW_MODE === "mock") {
+        host.innerHTML = `<p class="text-slate-500">Mock Mode không gọi API Canonical.</p>`;
+        return;
+      }
+      if (!item || item.canonicalLoading) return;
+      const records = [item.left, item.right];
+      const recordIds = records.map((row) => String(row.source_record_id || ""));
+      if (recordIds.some((id) => !id)) {
+        host.innerHTML = records.map((row) =>
+          `<article class="rounded-xl border border-slate-200 dark:border-slate-700 p-3"><h3 class="font-bold">${esc(row.source_key || "Bản ghi nguồn")}</h3><p>Chưa tải được source_record_id.</p></article>`,
+        ).join("");
+        return;
+      }
+      if (item.canonicalResults) {
+        host.innerHTML = records.map((row, index) =>
+          canonicalCard(row, item.canonicalResults[index]),
+        ).join("");
+        return;
+      }
+      item.canonicalLoading = true;
+      host.innerHTML = records.map((row) =>
+        `<article class="rounded-xl border border-slate-200 dark:border-slate-700 p-3"><h3 class="font-bold">${esc(row.source_key)}</h3><p>Đang tải Canonical Identity…</p></article>`,
+      ).join("");
+      const results = await Promise.all(records.map(async (row) => {
+        try {
+          return {
+            payload: await authenticatedJson(
+              `/api/canonical/mappings?source_record_id=${encodeURIComponent(row.source_record_id)}`,
+            ),
+          };
+        } catch (error) {
+          return {
+            error: {
+              status: error instanceof ApiRequestError ? error.status : null,
+              kind: error instanceof ApiRequestError
+                ? error.kind
+                : error instanceof TypeError
+                  ? "network"
+                  : "error",
+            },
+          };
+        }
+      }));
+      item.canonicalLoading = false;
+      item.canonicalResults = results;
+      if (activePair()?.pair_id !== item.pair_id) return;
+      host.innerHTML = records.map((row, index) =>
+        canonicalCard(row, results[index]),
+      ).join("");
+    }
+
     function fillForm(item) {
+      if (!item) {
+        document.getElementById("field-left").value = "";
+        document.getElementById("field-right").value = "";
+        document.getElementById("field-steward").value = "Theo tài khoản JWT";
+        document.getElementById("field-reason").value = "";
+        document.getElementById("form-error").textContent = "";
+        document.getElementById("proposal-result").classList.add("hidden");
+        document.querySelectorAll('input[name="decision_category"]').forEach((input) => {
+          input.checked = false;
+          input.disabled = false;
+        });
+        document.getElementById("relationship-field").classList.add("hidden");
+        document.getElementById("relationship-type").required = false;
+        updateRelationshipPreview(null);
+        updateReasonCount();
+        return;
+      }
       const saved = savedFor(item);
       document.getElementById("field-left").value = item.left_source_key;
       document.getElementById("field-right").value = item.right_source_key;
-      const decision =
-        saved?.decision_category || item.suggested_decision || "";
+      let decision =
+        saved?.decision_category ||
+        decisionFromApi(item.reviewProposal?.decision_type) ||
+        item.suggested_decision || "";
+      if (hasSameEntityBlock(item) && decision === "same") decision = "";
       document
         .querySelectorAll('input[name="decision_category"]')
         .forEach((input) => {
           input.checked = input.value === decision;
         });
+      const isRelated = decision === "related";
+      document.getElementById("relationship-field").classList.toggle("hidden", !isRelated);
+      document.getElementById("relationship-type").required = isRelated;
+      document.getElementById("relationship-type").value =
+        saved?.relationship_type || item.reviewProposal?.relationship_type || "";
       document.getElementById("field-steward").value =
-        saved?.steward_user || "data.steward";
-      document.getElementById("steward-user-field").classList.toggle("hidden", REVIEW_MODE === "live");
-      document.getElementById("field-steward").required = REVIEW_MODE === "mock";
-      document.getElementById("field-relationship").value = saved?.relationship_type || "";
-      document.getElementById("field-reason").value = saved?.reason || "";
-      syncDecisionFields(item);
+        "Theo tài khoản JWT";
+      document.getElementById("field-reason").value =
+        saved?.reason || item.reviewProposal?.decision_rationale || "";
+      updateRelationshipPreview(item);
       updateReasonCount();
       document.getElementById("form-error").textContent = "";
       const result = document.getElementById("proposal-result");
-      if (saved) {
+      if (item.origin === "api" && (item.proposalResponse || item.reviewProposal)) {
         result.classList.remove("hidden");
+        const status = proposalDisplayStatus(item);
+        styleProposalStatus(status);
+        document.getElementById("proposal-result-title").textContent =
+          status === "APPROVED"
+            ? "Đề xuất đã được phê duyệt."
+            : status === "REJECTED"
+              ? "Đề xuất đã bị từ chối."
+              : "Đề xuất đã gửi, đang chờ duyệt.";
+        document.getElementById("proposal-submitted-at").textContent =
+          item.reviewProposal?.submitted_at
+            ? `Thời gian gửi: ${item.reviewProposal.submitted_at}`
+            : "";
+        document.getElementById("proposal-json").textContent = JSON.stringify(
+          item.proposalResponse || {
+            proposal: item.reviewProposal,
+            decision: item.reviewDecision || null,
+          },
+          null,
+          2,
+        );
+      } else if (saved) {
+        result.classList.remove("hidden");
+        styleProposalStatus("MOCK");
+        document.getElementById("proposal-result-title").textContent =
+          "Đề xuất lưu cục bộ trong trình duyệt.";
+        document.getElementById("proposal-submitted-at").textContent = "";
         document.getElementById("proposal-json").textContent = JSON.stringify(
           schemaPayload(saved),
           null,
@@ -1816,8 +2291,8 @@
       } else {
         result.classList.add("hidden");
         document.getElementById("proposal-json").textContent = "";
+        document.getElementById("proposal-submitted-at").textContent = "";
       }
-      document.getElementById("btn-clear").classList.toggle("hidden", REVIEW_MODE !== "mock");
     }
 
     function schemaPayload(record) {
@@ -1840,12 +2315,35 @@
 
     function renderPair() {
       const item = activePair();
-      const panel = document.getElementById("detail-panel");
-      if (!item || (REVIEW_MODE === "live" && !state.detailLoaded)) {
-        panel.classList.add("hidden");
+      const submitButton = document.getElementById("btn-submit-proposal");
+      if (!item) {
+        document.getElementById("pair-heading").textContent =
+          state.apiStatus === "ready"
+            ? "Không có Review Task đang chờ"
+            : state.apiStatus === "mock"
+              ? "Không có dữ liệu mẫu"
+              : "Đang chờ dữ liệu Live API";
+        document.getElementById("pair-summary").textContent =
+          API_STATUS_TEXT[state.apiStatus] || "Chưa có cặp để hiển thị.";
+        document.getElementById("hero-pool-pill").textContent = "REVIEW QUEUE";
+        document.getElementById("pair-score").textContent = "—";
+        document.getElementById("pair-score-bar").style.width = "0%";
+        document.getElementById("pair-category").textContent = "—";
+        document.getElementById("pair-state").textContent = "—";
+        document.getElementById("record-heads").innerHTML = "";
+        document.getElementById("field-compare").innerHTML = "";
+        document.getElementById("evidence-positive").innerHTML = "";
+        document.getElementById("evidence-negative").innerHTML = "";
+        document.getElementById("evidence-neutral").innerHTML = "";
+        document.getElementById("matching-evidence-details").innerHTML = "";
+        document.getElementById("same-entity-blocked-banner").classList.add("hidden");
+        document.getElementById("canonical-identity-content").innerHTML = "";
+        setApiStatus(state.apiStatus);
+        fillForm(null);
+        submitButton.disabled = true;
+        renderQueue();
         return;
       }
-      panel.classList.remove("hidden");
       const scoreVal = Math.min(
         100,
         Math.max(0, Number(item.similarity_score || 0)),
@@ -1853,29 +2351,47 @@
       document.getElementById("pair-heading").textContent =
         `${item.pair_id} · ${item.left_source_key} ↔ ${item.right_source_key}`;
       document.getElementById("pair-summary").textContent =
-        `${displayName(item.left)} đối chiếu với ${displayName(item.right)}. Gợi ý thuật toán: ${item.proposed_category} → ${item.suggested_decision}.`;
+        `${displayName(item.left)} đối chiếu với ${displayName(item.right)}. Gợi ý: ${item.proposed_category} → ${item.suggested_decision}.${item.detailLoading ? " Đang tải Candidate Detail, Evidence và hồ sơ nguồn…" : item.linkError ? ` ${item.linkError}` : ""}`;
       document.getElementById("hero-pool-pill").textContent =
         `${item.entity_pool} POOL`;
       document.getElementById("pair-score").textContent =
-        `${item.similarity_score}`;
+        `${item.similarity_score ?? "—"}`;
       document.getElementById("pair-score-bar").style.width = `${scoreVal}%`;
       document.getElementById("pair-category").textContent =
         item.proposed_category;
-      document.getElementById("pair-state").textContent = savedFor(item)
-        ? "PENDING (MOCK)"
-        : item.review_state || "NEW";
+      document.getElementById("pair-state").textContent =
+        proposalDisplayStatus(item);
       document.getElementById("record-heads").innerHTML =
         sideCard(item.left, "Bản ghi trái") +
         sideCard(item.right, "Bản ghi phải");
       setDataBadge(item);
       renderFields(item);
       renderEvidence(item);
-      fillForm(item);
-      if (item.same_entity_blocked) {
-        const banner = document.getElementById("missing-banner");
-        banner.classList.remove("hidden");
-        banner.textContent = "Backend đánh dấu cặp có xung đột chặn kết luận same. Hãy giữ nguyên giới hạn này; Approver vẫn phê duyệt độc lập.";
+      renderMatchingEvidence(item);
+      const sameBlocked = hasSameEntityBlock(item);
+      const blockedBanner = document.getElementById("same-entity-blocked-banner");
+      blockedBanner.classList.toggle("hidden", !sameBlocked);
+      if (sameBlocked) {
+        blockedBanner.textContent =
+          "Identifier Conflict / Chặn Same Entity — Backend đánh dấu cặp này không được đề xuất DUPLICATE.";
       }
+      document.querySelectorAll('input[name="decision_category"]').forEach((input) => {
+        input.disabled = sameBlocked && input.value === "same";
+      });
+      renderCanonicalIdentity(item);
+      fillForm(item);
+      document.getElementById("form-error").textContent = item.linkError || "";
+      submitButton.disabled =
+        state.apiStatus !== "ready" ||
+        !item.task_id ||
+        !item.left_source_record_id ||
+        !item.right_source_record_id ||
+        item.task_candidate_match !== true ||
+        item.detailLoading === true ||
+        item.proposalSubmitted === true ||
+        (sameBlocked && document.querySelector(
+          'input[name="decision_category"]:checked',
+        )?.value === "same");
       renderQueue();
       triggerPanelAnimation();
     }
@@ -1885,26 +2401,17 @@
       document.getElementById("missing-banner").classList.add("hidden");
       if (push) {
         const url = new URL(location.href);
-        const selected = activePair();
-        url.searchParams.set("id", selected?.candidate_id || pairId);
+        url.searchParams.set("id", pairId);
         url.searchParams.delete("pair_id");
         url.searchParams.delete("pair");
-        url.searchParams.delete("source_a");
-        url.searchParams.delete("source_b");
         url.searchParams.delete("left");
         url.searchParams.delete("right");
-        url.searchParams.delete("left_source_key");
-        url.searchParams.delete("right_source_key");
-        if (selected?.left_source_key && selected?.right_source_key) {
-          url.searchParams.set("source_a", selected.left_source_key);
-          url.searchParams.set("source_b", selected.right_source_key);
-        }
         history.pushState({ id: pairId }, "", url);
       }
-      if (REVIEW_MODE === "live") loadCandidateDetail(activePair());
-      else {
-        state.detailLoaded = Boolean(activePair());
-        renderPair();
+      renderPair();
+      const item = activePair();
+      if (item && item.origin === "api") {
+        loadPairDetails(item).catch((error) => handleApiError(error));
       }
     }
 
@@ -1934,223 +2441,390 @@
 
     function applyQuery() {
       const found = findPairFromQuery();
-      state.activeId = found.pair?.pair_id || "";
-      state.selectionError = found.missing ? found.requested : "";
-      state.detailLoaded = false;
+      if (!found.pair) {
+        state.activeId = "";
+        renderPair();
+        return;
+      }
+      state.activeId = found.pair.pair_id;
       const banner = document.getElementById("missing-banner");
       if (found.missing) {
         banner.classList.remove("hidden");
-        banner.textContent = `Không tìm thấy cặp khớp chính xác với tham số “${found.requested}”. Không có cặp khác được tự chọn.`;
-        setRuntime("Liên kết review không khớp dữ liệu API hiện tại. Hãy quay lại hàng đợi và mở đúng cặp.", "error");
-        renderQueue();
-        renderPair();
-        return;
+        banner.innerHTML = `<i class="fa-solid fa-circle-info text-amber-500 text-base"></i><span>Không tìm thấy cặp với mã <strong>“${esc(found.requested)}”</strong>. Đang mở cặp mặc định <strong>${esc(found.pair.pair_id)}</strong>.</span>`;
       } else {
         banner.classList.add("hidden");
       }
-      renderQueue();
-      if (!found.pair) {
-        renderPair();
-        if (REVIEW_MODE === "live" && state.apiLoaded) setRuntime("API trả về hàng đợi trống.", "empty");
-        return;
-      }
-      if (REVIEW_MODE === "mock") {
-        state.detailLoaded = true;
-        setRuntime("Chế độ minh họa cục bộ (MOCK). Không gửi đề xuất tới backend.", "mock");
-        renderPair();
-      } else {
-        loadCandidateDetail(found.pair);
+      renderPair();
+      if (found.pair.origin === "api") {
+        loadPairDetails(found.pair).catch((error) => handleApiError(error));
       }
     }
 
-    function setRuntime(message, kind = "info") {
-      const host = document.getElementById("review-runtime-state");
-      const styles = {
-        info: "bento-card p-4 text-xs text-slate-700 dark:text-slate-200",
-        loading: "bento-card p-4 text-xs text-indigo-800 dark:text-indigo-200 border border-indigo-300 dark:border-indigo-800",
-        error: "bento-card p-4 text-xs text-rose-800 dark:text-rose-200 border border-rose-300 dark:border-rose-800",
-        warn: "bento-card p-4 text-xs text-amber-900 dark:text-amber-100 border border-amber-300 dark:border-amber-800",
-        empty: "bento-card p-4 text-xs text-slate-600 dark:text-slate-300",
-        mock: "bento-card p-4 text-xs text-amber-900 dark:text-amber-100 border border-amber-300 dark:border-amber-800",
-        ready: "bento-card p-4 text-xs text-emerald-800 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-800",
-      };
-      host.className = styles[kind] || styles.info;
-      host.textContent = message;
-      host.classList.remove("hidden");
+    class ApiRequestError extends Error {
+      constructor(status, detail, kind = "error") {
+        super(detail || API_STATUS_TEXT[kind] || API_STATUS_TEXT.error);
+        this.status = status;
+        this.kind = kind;
+      }
     }
 
-    function recordFromDetail(record, pool) {
-      const payload = record.record_payload || {};
-      const name = pool === "CONTACT"
-        ? (payload.contact_name || payload.full_name || payload.name || "")
-        : (payload.legal_name || payload.company_name || payload.full_name || payload.name || "");
-      return enrich({
-        source_key: record.source_key,
-        source_system: record.source_system_code || record.source_system_name || "UNKNOWN",
-        entity_type: record.entity_subtype || record.entity_type || pool,
-        entity_pool: pool,
-        legal_name: pool === "CONTACT" ? "" : name,
-        full_name: pool === "CONTACT" ? name : "",
-        tax_code: payload.tax_code || payload.tax_id || payload.tax_identifier || "",
-        phone: payload.phone || payload.phone_number || "",
-        email: payload.email || "",
-        address: payload.address || payload.registered_address || "",
-        company_name: payload.company_name || payload.account_name || "",
-        affiliation_dates: payload.affiliation_dates || payload.employment_dates || "",
-        source_file: payload.source_file || record.source_system_code || "",
-      });
-    }
-
-    function evidenceFromApi(item, direction) {
-      const normalizedDirection = String(item.evidence_direction || direction || "NEUTRAL").toUpperCase();
-      const polarity = normalizedDirection === "POSITIVE" ? "positive" : normalizedDirection === "NEGATIVE" ? "negative" : "neutral";
-      return ev(
-        polarity,
-        item.field_name ? `${item.rule_name || "Evidence"} · ${item.field_name}` : (item.rule_name || "Evidence"),
-        item.explanation || item.explanation_source || "Backend đã lưu tín hiệu này; giá trị thiếu được xem là trung tính.",
-        [item.method, item.policy_version, item.explanation_source].filter(Boolean).join(" · ") || "Candidate detail API",
+    function apiError(status) {
+      const kind = [401, 403, 404, 409, 422].includes(status)
+        ? `http_${status}`
+        : "error";
+      return new ApiRequestError(
+        status,
+        API_STATUS_TEXT[kind] || `API trả HTTP ${status}.`,
+        kind,
       );
     }
 
-    async function loadCandidateDetail(item) {
-      if (!item || REVIEW_MODE !== "live") return;
-      const generation = ++state.detailGeneration;
-      state.detailLoaded = false;
-      renderPair();
-      const token = (() => { try { return localStorage.getItem("ai13-w06-bearer-token") || ""; } catch (_) { return ""; } })();
+    async function getReviewTokenValue() {
+      if (typeof window.getReviewToken !== "function") return "";
+      const token = await window.getReviewToken();
+      return typeof token === "string" ? token.trim() : "";
+    }
+
+    async function authenticatedJson(url, options = {}) {
+      const token = await getReviewTokenValue();
       if (!token) {
-        setRuntime("Cặp ứng viên đã tải, nhưng chi tiết yêu cầu đăng nhập có quyền xem bản ghi. Thiết lập Bearer token hợp lệ trong Dashboard để tiếp tục.", "warn");
+        throw new ApiRequestError(null, API_STATUS_TEXT.missing_token, "missing_token");
+      }
+      const headers = {
+        Accept: "application/json",
+        ...(options.body ? { "Content-Type": "application/json" } : {}),
+        ...(options.headers || {}),
+        Authorization: `Bearer ${token}`,
+      };
+      const response = await fetch(url, { ...options, headers });
+      if (!response.ok) throw apiError(response.status);
+      return response.json();
+    }
+
+    async function publicJson(url) {
+      const response = await fetch(url, { headers: { Accept: "application/json" } });
+      if (!response.ok) throw apiError(response.status);
+      return response.json();
+    }
+
+    function handleApiError(error) {
+      const kind = error instanceof ApiRequestError
+        ? error.kind
+        : error instanceof TypeError
+          ? "network"
+          : "error";
+      const message = error?.message || API_STATUS_TEXT.error;
+      setApiStatus(kind, message);
+      document.getElementById("form-error").textContent = message;
+      renderPair();
+      showToast(message, "warn");
+    }
+
+    function taskIdOf(task) {
+      return String(task.task_id || task.id || "");
+    }
+
+    function candidateForTask(task, candidatesById, candidates) {
+      const pairId = task.candidate_pair_id;
+      if (pairId) return candidatesById.get(String(pairId)) || null;
+      const taskId = taskIdOf(task);
+      return candidates.find((candidate) =>
+        (candidate.review_tasks || []).some((reviewTask) =>
+          String(reviewTask.task_id) === taskId,
+        ),
+      ) || null;
+    }
+
+    function displayEvidence(entry, polarity) {
+      const direction = String(entry.evidence_direction || "").toUpperCase();
+      const negative = polarity === "negative" || direction === "NEGATIVE" ||
+        entry.blocks_same_entity === true;
+      const neutral = !negative &&
+        (polarity === "neutral" || direction === "NEUTRAL");
+      const rawValues = [entry.left_raw_value, entry.right_raw_value]
+        .filter((value) => value != null && value !== "")
+        .join(" ↔ ");
+      const normalizedValues = [
+        entry.left_normalized_value,
+        entry.right_normalized_value,
+      ].filter((value) => value != null && value !== "").join(" ↔ ");
+      return {
+        ...entry,
+        polarity: negative ? "negative" : neutral ? "neutral" : "positive",
+        title: entry.field_name || entry.rule_name || "Bằng chứng",
+        detail: entry.explanation ||
+          [rawValues, normalizedValues].filter(Boolean).join(" · ") ||
+          "Backend không cung cấp mô tả chi tiết.",
+        source: entry.explanation_source || entry.method || entry.rule_name || "Candidate API",
+      };
+    }
+
+    function matchingEvidenceFrom(payload, candidate) {
+      const source = payload?.matching_evidence || payload || {};
+      const candidateMatching = candidate?.matching_evidence || {};
+      return {
+        ...candidateMatching,
+        ...source,
+        score_components: source.score_components || payload?.score_components ||
+          candidateMatching.score_components || candidate?.score_components || [],
+        conflict_flags: source.conflict_flags || payload?.conflict_flags ||
+          candidateMatching.conflict_flags || candidate?.conflict_flags || [],
+        candidate_generation_reasons:
+          source.candidate_generation_reasons || payload?.candidate_generation_reasons ||
+          candidateMatching.candidate_generation_reasons ||
+          candidate?.candidate_generation_reasons || [],
+        evidence_limitations: source.evidence_limitations || payload?.evidence_limitations ||
+          candidateMatching.evidence_limitations || [],
+        supporting_evidence: source.supporting_evidence || source.evidence ||
+          source.all_evidence || payload?.evidence ||
+          candidateMatching.supporting_evidence || candidate?.evidence || [],
+        conflicting_evidence: source.conflicting_evidence || payload?.conflicts ||
+          candidateMatching.conflicting_evidence || candidate?.conflicts || [],
+        neutral_evidence: source.neutral_evidence ||
+          candidateMatching.neutral_evidence || [],
+      };
+    }
+
+    function evidenceRows(matching) {
+      return [
+        ...(matching.supporting_evidence || []).map((entry) => displayEvidence(entry, "positive")),
+        ...(matching.conflicting_evidence || []).map((entry) => displayEvidence(entry, "negative")),
+        ...(matching.neutral_evidence || []).map((entry) => displayEvidence(entry, "neutral")),
+      ];
+    }
+
+    function makeApiPair(task, candidate) {
+      const taskId = taskIdOf(task);
+      const candidateId = candidate?.id ? String(candidate.id) : String(task.candidate_pair_id || "");
+      const leftKey = candidate?.left_source_key || "";
+      const rightKey = candidate?.right_source_key || "";
+      const leftId = candidate?.left_source_record_id || "";
+      const rightId = candidate?.right_source_record_id || "";
+      const suggested = candidate?.proposed_category === "SAME_ENTITY"
+        ? "same"
+        : candidate?.proposed_category === "RELATED_BUT_DISTINCT"
+          ? "related"
+          : candidate?.proposed_category === "DISTINCT"
+            ? "distinct"
+            : "insufficient";
+      return {
+        pair_id: task.task_code || taskId,
+        aliases: [taskId, candidateId, leftKey, rightKey].filter(Boolean),
+        task_id: taskId,
+        candidate_pair_id: candidateId,
+        task_candidate_match: false,
+        left_source_record_id: leftId,
+        right_source_record_id: rightId,
+        left_source_key: leftKey,
+        right_source_key: rightKey,
+        entity_pool: candidate?.entity_pool || task.entity_pool || "ACCOUNT",
+        similarity_score: candidate?.similarity_score ?? null,
+        proposed_category: candidate?.proposed_category || "—",
+        review_state: task.status || candidate?.review_state || "OPEN",
+        same_entity_blocked: candidate?.same_entity_blocked === true,
+        matching_evidence: matchingEvidenceFrom(candidate, candidate),
+        origin: "api",
+        suggested_decision: suggested,
+        left: enrich({
+          source_record_id: leftId,
+          source_key: leftKey || "Chưa ánh xạ candidate",
+          entity_type: candidate?.entity_pool || task.entity_pool || "ACCOUNT",
+          entity_pool: candidate?.entity_pool || task.entity_pool || "ACCOUNT",
+          source_system: candidate?.left_source_system_code || "",
+          origin: "api",
+        }),
+        right: enrich({
+          source_record_id: rightId,
+          source_key: rightKey || "Chưa ánh xạ candidate",
+          entity_type: candidate?.entity_pool || task.entity_pool || "ACCOUNT",
+          entity_pool: candidate?.entity_pool || task.entity_pool || "ACCOUNT",
+          source_system: candidate?.right_source_system_code || "",
+          origin: "api",
+        }),
+        evidence: evidenceRows(matchingEvidenceFrom(candidate, candidate)),
+        detailsLoaded: false,
+      };
+    }
+
+    function normalizeFeatureName(name) {
+      const key = String(name || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_");
+      const aliases = {
+        name_accent: "norm_name_accent",
+        normalized_name: "norm_name_accent",
+        name_no_accent: "norm_name_no_accent",
+        normalized_name_no_accent: "norm_name_no_accent",
+        phone: "norm_phone",
+        normalized_phone: "norm_phone",
+        email: "norm_email",
+        normalized_email: "norm_email",
+        tax_code_root: "tax_root",
+        tax_code_branch: "tax_branch",
+      };
+      return aliases[key] || key;
+    }
+
+    function adaptSourceRecord(response, candidateRecord, provenance) {
+      const record = response.record || {};
+      const payload = record.record_payload || {};
+      const normalizedFields = response.normalized_fields || [];
+      const normalizedValues = {};
+      normalizedFields.forEach((field) => {
+        normalizedValues[normalizeFeatureName(field.feature_name)] = field.normalized_value;
+      });
+      const sourceSystem = response.source_system || {};
+      return enrich({
+        ...payload,
+        source_record_id: String(record.id || candidateRecord.id || ""),
+        source_key: record.source_key || candidateRecord.source_key || "",
+        entity_type: record.entity_type || candidateRecord.entity_type || "",
+        entity_pool: record.entity_type === "CONTACT" ? "CONTACT" : "ACCOUNT",
+        source_system: sourceSystem.source_code || candidateRecord.source_system_code || "",
+        source_system_name: sourceSystem.source_name || candidateRecord.source_system_name || "",
+        source_file: response.import_batch?.file_name || "",
+        import_batch: response.import_batch || null,
+        record_payload: payload,
+        raw_payload: response.version?.raw_payload || payload,
+        version: response.version || null,
+        normalized_fields: normalizedFields,
+        normalized_values: normalizedValues,
+        provenance,
+        origin: "api",
+      });
+    }
+
+    async function loadPairDetails(item) {
+      if (item.detailsLoaded || item.detailLoading) return;
+      if (!item.candidate_pair_id) {
+        item.linkError = "Task chưa có candidate_pair_id để tải chi tiết.";
+        renderPair();
         return;
       }
-      setRuntime("Đang tải chi tiết bản ghi có kiểm tra quyền từ GET /api/candidates/{id}…", "loading");
+      item.detailLoading = true;
+      renderPair();
       try {
-        const response = await fetch(`/api/candidates/${encodeURIComponent(item.candidate_id)}`, {
-          headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
-          cache: "no-store",
-        });
-        if (generation !== state.detailGeneration) return;
-        if (response.status === 401) throw Object.assign(new Error("Phiên đăng nhập không hợp lệ hoặc đã hết hạn (401)."), { status: 401 });
-        if (response.status === 403) throw Object.assign(new Error("Tài khoản hiện tại không có quyền xem chi tiết cặp này (403)."), { status: 403 });
-        if (response.status === 404) throw Object.assign(new Error("Không tìm thấy cặp ứng viên (404)."), { status: 404 });
-        if (response.status === 409) throw Object.assign(new Error("Dữ liệu cặp đã thay đổi; tải lại hàng đợi để lấy phiên bản mới (409)."), { status: 409 });
-        if (!response.ok) throw Object.assign(new Error(`Candidate detail API trả HTTP ${response.status}.`), { status: response.status });
-        const detail = await response.json();
-        if (generation !== state.detailGeneration) return;
-        if (detail.data_source !== "DATABASE" || String(detail.id) !== String(item.candidate_id)) throw new Error("Phản hồi detail không khớp nguồn DATABASE hoặc candidate ID yêu cầu.");
-        if (detail.left_record?.source_key !== item.left_source_key || detail.right_record?.source_key !== item.right_source_key) throw new Error("Source key trong candidate detail không khớp hàng đợi đã chọn.");
-        item.left = recordFromDetail(detail.left_record, item.entity_pool);
-        item.right = recordFromDetail(detail.right_record, item.entity_pool);
-        item.version = detail.version;
-        item.same_entity_blocked = detail.same_entity_blocked === true;
-        item.active_constraints = detail.active_constraints || [];
-        item.review_state = detail.review_state || item.review_state || "UNREVIEWED";
-        const evidence = [...(detail.evidence || []), ...(detail.conflicts || [])];
-        const seen = new Set();
-        item.evidence = evidence.filter((entry) => {
-          const key = entry.id || `${entry.rule_name}|${entry.field_name}|${entry.evidence_direction}`;
-          if (seen.has(key)) return false;
-          seen.add(key);
-          return true;
-        }).map((entry) => evidenceFromApi(entry));
-        (detail.matching_evidence?.evidence_limitations || []).forEach((limitation) => {
-          item.evidence.push(ev("neutral", "Giới hạn bằng chứng", limitation, "GET /api/candidates/{id} · matching_evidence"));
-        });
-        const missingName = !(item.left.legal_name || item.left.full_name) || !(item.right.legal_name || item.right.full_name);
-        if (missingName) item.evidence.push(ev("neutral", "NAME_MISSING · trung tính", "Thiếu tên ở ít nhất một bản ghi. Thiếu dữ liệu không phải bằng chứng khớp hoặc xung đột.", "Authoritative candidate detail"));
-        if (item.same_entity_blocked) item.evidence.push(ev("negative", "BLOCKS_SAME_ENTITY", "Backend đánh dấu cặp bị chặn kết luận cùng thực thể. Không thể gửi đề xuất same từ màn hình này.", "same_entity_blocked · Candidate Detail API"));
-        state.detailLoaded = true;
-        setRuntime("Chi tiết đã tải từ API DATABASE sau kiểm tra quyền. Đề xuất sẽ được gửi tới quy trình Maker; thao tác này không phê duyệt hoặc kích hoạt canonical record.", "ready");
-        renderPair();
-      } catch (error) {
-        if (generation !== state.detailGeneration) return;
-        state.detailLoaded = false;
-        const kind = error.status === 401 || error.status === 403 ? "warn" : "error";
-        setRuntime(error.message || "Không thể tải chi tiết từ API.", kind);
-        renderPair();
+        const [detail, evidence] = await Promise.all([
+          authenticatedJson(`/api/candidates/${encodeURIComponent(item.candidate_pair_id)}`),
+          authenticatedJson(`/api/candidates/${encodeURIComponent(item.candidate_pair_id)}/evidence`),
+        ]);
+        if (String(detail.id) !== String(item.candidate_pair_id) ||
+          String(evidence.candidate_pair_id) !== String(item.candidate_pair_id)) {
+          throw new ApiRequestError(null, "Candidate detail/evidence không khớp candidate_pair_id của task.");
+        }
+        const leftId = String(evidence.left_source_record_id || "");
+        const rightId = String(evidence.right_source_record_id || "");
+        if (!leftId || !rightId ||
+          String(detail.left_record?.id || "") !== leftId ||
+          String(detail.right_record?.id || "") !== rightId) {
+          throw new ApiRequestError(null, "UUID nguồn trong Candidate Detail và Evidence không khớp.");
+        }
+        const taskMatch = (detail.review_tasks || []).some((reviewTask) =>
+          String(reviewTask.task_id) === String(item.task_id),
+        );
+        item.task_candidate_match = taskMatch &&
+          String(detail.id) === String(item.candidate_pair_id);
+        item.linkError = item.task_candidate_match
+          ? ""
+          : "task_id không được xác nhận trong review_tasks của candidate_pair_id; gửi đề xuất bị khóa.";
+        const [leftResponse, rightResponse] = await Promise.all([
+          publicJson(`/api/v1/source-records/${encodeURIComponent(leftId)}`),
+          publicJson(`/api/v1/source-records/${encodeURIComponent(rightId)}`),
+        ]);
+        item.left_source_record_id = leftId;
+        item.right_source_record_id = rightId;
+        item.left = adaptSourceRecord(
+          leftResponse,
+          detail.left_record,
+          {
+            ...detail.provenance,
+            matched_source_record_version_id: detail.provenance?.left_version_id || null,
+          },
+        );
+        item.right = adaptSourceRecord(
+          rightResponse,
+          detail.right_record,
+          {
+            ...detail.provenance,
+            matched_source_record_version_id: detail.provenance?.right_version_id || null,
+          },
+        );
+        item.similarity_score = evidence.total_score ?? detail.similarity_score;
+        item.proposed_category = detail.proposed_category || item.proposed_category;
+        item.review_state = detail.review_state || item.review_state;
+        item.matching_evidence = matchingEvidenceFrom(evidence, detail);
+        item.score_components = item.matching_evidence.score_components;
+        item.same_entity_blocked = detail.same_entity_blocked === true ||
+          evidence.same_entity_blocked === true ||
+          item.matching_evidence.same_entity_blocked === true;
+        item.conflicts = item.matching_evidence.conflicting_evidence || [];
+        item.evidence = evidenceRows(item.matching_evidence);
+        await restoreTaskState(item);
+        item.detailsLoaded = true;
+        renderCanonicalIdentity(item);
+      } finally {
+        item.detailLoading = false;
+        if (activePair()?.pair_id === item.pair_id) renderPair();
       }
     }
 
     async function loadApi(manual = false) {
-      if (REVIEW_MODE !== "live" || modeError) return;
       const iconSync = document.getElementById("icon-sync");
       if (iconSync) iconSync.classList.add("fa-spin");
-      state.apiLoading = true;
-      state.apiError = "";
-      state.apiLoaded = false;
-      state.detailGeneration += 1;
-      state.activeId = "";
-      state.detailLoaded = false;
+      if (REVIEW_MODE === "mock") {
+        state.apiLoaded = true;
+        setApiStatus("mock");
+        applyQuery();
+        setApiStatus("mock");
+        if (manual) showToast("Đang xem dữ liệu mẫu; không gửi đề xuất đến API.", "warn");
+        if (iconSync) iconSync.classList.remove("fa-spin");
+        return;
+      }
       pairs = [];
-      setRuntime("Đang tải hàng đợi DATABASE từ GET /api/candidates…", "loading");
-      renderQueue();
+      state.apiLoaded = false;
+      setApiStatus("loading");
       renderPair();
       try {
-        const rawCandidates = [];
-        let offset = 0;
-        let total = null;
-        do {
-          const response = await fetch(`/api/candidates?limit=200&offset=${offset}`, { headers: { Accept: "application/json" }, cache: "no-store" });
-          if (!response.ok) throw new Error(`Candidate list API trả HTTP ${response.status}.`);
-          const page = await response.json();
-          if (page.data_source !== "DATABASE" || !Array.isArray(page.candidates) || !Number.isInteger(page.total_candidates)) throw new Error("Candidate list API trả sai schema hoặc không xác nhận nguồn DATABASE.");
-          if (total === null) total = page.total_candidates;
-          rawCandidates.push(...page.candidates);
-          offset += page.candidates.length;
-          if (page.candidates.length === 0 || offset >= total) break;
-        } while (true);
-        pairs = rawCandidates.map((candidate) => {
-          const pool = candidate.entity_pool === "CONTACT" ? "CONTACT" : "ACCOUNT";
-          const suggested = candidate.proposed_category === "SAME_ENTITY"
-            ? "same"
-            : candidate.proposed_category === "RELATED_BUT_DISTINCT"
-              ? "related"
-              : candidate.proposed_category === "DISTINCT"
-                ? "distinct"
-                : "insufficient";
-          const item = {
-            pair_id: `API-${candidate.id}`,
-            id: candidate.id,
-            candidate_id: String(candidate.id),
-            aliases: [candidate.left_source_key, candidate.right_source_key],
-            left_source_key: candidate.left_source_key,
-            right_source_key: candidate.right_source_key,
-            entity_pool: pool,
-            similarity_score: candidate.similarity_score,
-            proposed_category: candidate.proposed_category || "UNKNOWN",
-            review_state: candidate.review_state || "UNREVIEWED",
-            origin: "api",
-            suggested_decision: suggested,
-            same_entity_blocked: candidate.same_entity_blocked === true,
-            weak_evidence_only: candidate.weak_evidence_only === true,
-            version: candidate.version,
-            active_constraints: [],
-            evidence: [],
-          };
-          item.left = enrich({ source_key: candidate.left_source_key, entity_type: candidate.left_entity_subtype || candidate.left_record_type || pool, entity_pool: pool, source_system: candidate.left_source_system_code || "UNKNOWN" });
-          item.right = enrich({ source_key: candidate.right_source_key, entity_type: candidate.right_entity_subtype || candidate.right_record_type || pool, entity_pool: pool, source_system: candidate.right_source_system_code || "UNKNOWN" });
-          return item;
-        });
+        const token = await getReviewTokenValue();
+        if (!token) {
+          throw new ApiRequestError(null, API_STATUS_TEXT.missing_token, "missing_token");
+        }
+        const [queue, candidateResponse] = await Promise.all([
+          authenticatedJson("/api/review/queue?task_type=PAIR_REVIEW&limit=100"),
+          publicJson("/api/candidates"),
+        ]);
+        const candidates = Array.isArray(candidateResponse)
+          ? candidateResponse
+          : candidateResponse.candidates || [];
+        const candidatesById = new Map(
+          candidates.filter((candidate) => candidate.id)
+            .map((candidate) => [String(candidate.id), candidate]),
+        );
+        let tasks = queue.tasks || [];
+        if (!tasks.length) {
+          tasks = candidates.flatMap((candidate) =>
+            (candidate.review_tasks || []).map((reviewTask) => ({
+              ...reviewTask,
+              candidate_pair_id: String(candidate.id),
+            })),
+          );
+        }
+        pairs = tasks.map((task) =>
+          makeApiPair(task, candidateForTask(task, candidatesById, candidates)),
+        );
+        pairs = pairs.filter((item) => item.task_id);
         state.apiLoaded = true;
-        state.apiError = "";
-        state.apiLoading = false;
-        renderQueue();
-        if (rawCandidates.length === 0) setRuntime("API DATABASE trả về hàng đợi rỗng.", "empty");
+        setApiStatus("ready");
         applyQuery();
-        if (manual) showToast(`Đã tải ${rawCandidates.length} cặp từ API DATABASE.`);
+        if (activePair()) {
+          loadPairDetails(activePair()).catch((error) => handleApiError(error));
+        }
+        if (manual) {
+          showToast(`Đã tải ${pairs.length} Review Task từ FastAPI.`);
+        }
       } catch (error) {
-        pairs = [];
         state.apiLoaded = false;
-        state.apiLoading = false;
-        state.apiError = error.message || "Không thể kết nối Candidate API.";
-        state.activeId = "";
-        state.detailLoaded = false;
-        state.detailGeneration += 1;
-        setRuntime(`Không thể tải hàng đợi DATABASE: ${state.apiError} Không hiển thị dữ liệu minh họa ở chế độ live.`, "error");
-        renderQueue();
-        renderPair();
-        if (manual) showToast("Tải API thất bại. Không có mock fallback.", "warn");
+        pairs = [];
+        handleApiError(error);
       } finally {
-        state.apiLoading = false;
         if (iconSync) iconSync.classList.remove("fa-spin");
       }
     }
@@ -2200,7 +2874,20 @@
       .addEventListener("input", updateReasonCount);
 
     document.querySelectorAll('input[name="decision_category"]').forEach((input) => {
-      input.addEventListener("change", () => syncDecisionFields());
+      input.addEventListener("change", () => {
+        const isRelated = document.querySelector(
+          'input[name="decision_category"]:checked',
+        )?.value === "related";
+        const relationshipField = document.getElementById("relationship-field");
+        relationshipField.classList.toggle("hidden", !isRelated);
+        document.getElementById("relationship-type").required = isRelated;
+        if (!isRelated) document.getElementById("relationship-type").value = "";
+        updateRelationshipPreview();
+      });
+    });
+
+    document.getElementById("relationship-type").addEventListener("change", () => {
+      updateRelationshipPreview();
     });
 
     document
@@ -2208,114 +2895,121 @@
       .addEventListener("submit", async (event) => {
         event.preventDefault();
         const item = activePair();
-        const error = document.getElementById("form-error");
-        if (!item || (REVIEW_MODE === "live" && !state.detailLoaded)) {
-          error.textContent = "Không có chi tiết cặp có thẩm quyền để gửi đề xuất.";
-          return;
-        }
+        const submitButton = document.getElementById("btn-submit-proposal");
         const form = new FormData(event.currentTarget);
-        const payload = {
-          left_source_key: item.left_source_key,
-          right_source_key: item.right_source_key,
-          decision_category: String(form.get("decision_category") || ""),
-          steward_user: String(form.get("steward_user") || "").trim(),
-          reason: String(form.get("reason") || "").trim(),
-          relationship_type: String(form.get("relationship_type") || ""),
+        const error = document.getElementById("form-error");
+        if (REVIEW_MODE === "mock") {
+          error.textContent = "Mock Mode chỉ xem trước; không gửi đề xuất.";
+          return;
+        }
+        if (item?.proposalSubmitting) {
+          error.textContent = "Đề xuất đang được gửi; vui lòng chờ phản hồi API.";
+          return;
+        }
+        if (item && hasSameEntityBlock(item) &&
+          String(form.get("decision_category") || "") === "same") {
+          error.textContent = "Identifier Conflict: Backend chặn đề xuất DUPLICATE cho cặp này.";
+          return;
+        }
+        if (!item?.task_id) {
+          error.textContent = "Không thể gửi: thiếu task_id của Review Task.";
+          return;
+        }
+        if (!item.left_source_record_id || !item.right_source_record_id) {
+          error.textContent = "Không thể gửi: thiếu UUID của một trong hai bản ghi nguồn.";
+          return;
+        }
+        if (item.task_candidate_match !== true) {
+          error.textContent = "Không thể gửi: task_id chưa được xác nhận thuộc candidate_pair_id này.";
+          return;
+        }
+        const decision = String(form.get("decision_category") || "");
+        const decisionTypes = {
+          same: "DUPLICATE",
+          related: "RELATED",
+          distinct: "DISTINCT",
+          insufficient: "INSUFFICIENT_EVIDENCE",
         };
-        if (!DECISIONS.includes(payload.decision_category)) {
-          error.textContent =
-            "Hãy chọn một quyết định: same, related, distinct hoặc insufficient.";
+        const rationale = String(form.get("reason") || "").trim();
+        const relationshipType = String(form.get("relationship_type") || "");
+        const payload = {
+          task_id: item.task_id,
+          decision_type: decisionTypes[decision] || "",
+          decision_rationale: rationale,
+        };
+        if (decision === "related") payload.relationship_type = relationshipType;
+        if (!DECISIONS.includes(decision)) {
+          error.textContent = "Hãy chọn một trong bốn quyết định.";
           return;
         }
-        if (REVIEW_MODE === "mock" && !payload.steward_user) {
-          error.textContent = "Cần có steward_user của người đề xuất.";
+        if (decision === "related" && !relationshipType) {
+          error.textContent = "Hãy chọn relationship_type cho đề xuất RELATED.";
           return;
         }
-        if (payload.reason.length < 15) {
+        if (rationale.length < 15) {
           error.textContent = "Lý do đề xuất cần ít nhất 15 ký tự.";
           return;
         }
-        if (REVIEW_MODE === "live" && payload.decision_category === "same" && (item.same_entity_blocked || (item.active_constraints || []).some((constraint) => constraint.is_active))) {
-          error.textContent = "Backend đánh dấu cặp bị chặn kết luận same. Chọn một quyết định khác hoặc yêu cầu phân giải xung đột.";
-          return;
-        }
-        if (REVIEW_MODE === "live" && payload.decision_category === "related" && !payload.relationship_type) {
-          error.textContent = "Chọn relationship_type được hỗ trợ cho đề xuất related.";
-          return;
-        }
         error.textContent = "";
-        document.getElementById("proposal-result").classList.add("hidden");
-        if (REVIEW_MODE === "live") {
-          const token = (() => { try { return localStorage.getItem("ai13-w06-bearer-token") || ""; } catch (_) { return ""; } })();
-          if (!token) {
-            error.textContent = "Cần Bearer token hợp lệ. Người đề xuất được xác định và cấp quyền ở phía máy chủ.";
-            return;
-          }
-          const submitButton = event.currentTarget.querySelector('button[type="submit"]');
-          submitButton.disabled = true;
-          try {
-            const decisionTypes = { same: "DUPLICATE", related: "RELATED", distinct: "DISTINCT", insufficient: "INSUFFICIENT_EVIDENCE" };
-            const body = {
-              decision_type: decisionTypes[payload.decision_category],
-              decision_rationale: payload.reason,
-              expected_candidate_version: item.version,
-            };
-            if (payload.decision_category === "related") body.relationship_type = payload.relationship_type;
-            const response = await fetch(`/api/review/candidates/${encodeURIComponent(item.candidate_id)}/proposal`, {
+        item.proposalSubmitting = true;
+        submitButton.disabled = true;
+        try {
+          const result = await authenticatedJson(
+            `/api/review/tasks/${encodeURIComponent(item.task_id)}/proposal`,
+            {
               method: "POST",
-              headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-              body: JSON.stringify(body),
-            });
-            const responseBody = await response.json().catch(() => ({}));
-            if (response.status === 401) throw new Error("Phiên đăng nhập không hợp lệ hoặc đã hết hạn (401). Không có đề xuất nào được ghi nhận.");
-            if (response.status === 403) throw new Error("Tài khoản không có quyền DATA_STEWARD/ADMINISTRATOR cần thiết (403). Không có đề xuất nào được ghi nhận.");
-            if (response.status === 404) throw new Error("Không tìm thấy ứng viên (404). Không có đề xuất nào được ghi nhận.");
-            if (response.status === 409) throw new Error("Phiên bản ứng viên hoặc trạng thái review đã thay đổi (409). Tải lại dữ liệu trước khi gửi lại.");
-            if (!response.ok) throw new Error(`Proposal API trả HTTP ${response.status}: ${responseBody.detail || "yêu cầu bị từ chối"}.`);
-            document.getElementById("proposal-result").classList.remove("hidden");
-            document.getElementById("proposal-result-title").textContent = "API xác nhận đã gửi đề xuất.";
-            document.getElementById("proposal-result-detail").textContent = `API xác nhận proposal ${responseBody.proposal_id || "đã tạo"}, task ${responseBody.task_code || responseBody.task_id || "đã liên kết"}. Chưa có phê duyệt hoặc kích hoạt canonical.`;
-            document.getElementById("proposal-json").textContent = JSON.stringify(responseBody, null, 2);
-            showToast("API xác nhận đã gửi đề xuất; chưa có phê duyệt.");
-          } catch (submitError) {
-            error.textContent = submitError.message || "Không thể gửi đề xuất tới API.";
-          } finally {
-            submitButton.disabled = false;
-          }
-          return;
+              body: JSON.stringify(payload),
+            },
+          );
+          item.proposalSubmitted = true;
+          item.reviewProposal = result.proposal || result;
+          item.proposalResponse = { request: payload, response: result };
+          document.getElementById("proposal-result").classList.remove("hidden");
+          styleProposalStatus("PENDING");
+          document.getElementById("proposal-result-title").textContent =
+            "Đề xuất đã gửi, đang chờ duyệt.";
+          document.getElementById("proposal-submitted-at").textContent =
+            item.reviewProposal?.submitted_at
+              ? `Thời gian gửi: ${item.reviewProposal.submitted_at}`
+              : "";
+          document.getElementById("proposal-json").textContent =
+            JSON.stringify(item.proposalResponse, null, 2);
+          document.getElementById("pair-state").textContent = "PENDING";
+          showToast("Đã gửi đề xuất đến Review API.");
+        } catch (requestError) {
+          const kind = requestError instanceof ApiRequestError
+            ? requestError.kind
+            : requestError instanceof TypeError
+              ? "network"
+              : "error";
+          const message = requestError?.message || API_STATUS_TEXT[kind] || API_STATUS_TEXT.error;
+          error.textContent = message;
+          setApiStatus(kind, message);
+          showToast(message, "warn");
+        } finally {
+          item.proposalSubmitting = false;
+          submitButton.disabled =
+            state.apiStatus !== "ready" ||
+            !item.task_id ||
+            !item.left_source_record_id ||
+            !item.right_source_record_id ||
+            item.task_candidate_match !== true ||
+            item.detailLoading === true ||
+            item.proposalSubmitted === true ||
+            (hasSameEntityBlock(item) &&
+              String(form.get("decision_category") || "") === "same");
         }
-        const record = {
-          ...payload,
-          pair_id: item.pair_id,
-          review_state: "PENDING",
-          crosswalk_activated: false,
-          recorded_at: new Date().toISOString(),
-        };
-        const store = readStore();
-        store[storeKey(item)] = record;
-        writeStore(store);
-        document.getElementById("proposal-result").classList.remove("hidden");
-        document.getElementById("proposal-result-title").textContent = "Đã lưu bản minh họa cục bộ.";
-        document.getElementById("proposal-result-detail").textContent = "Bản minh họa chỉ lưu cục bộ trong trình duyệt; không gửi backend, không đồng bộ Dashboard, không phê duyệt hoặc kích hoạt canonical.";
-        document.getElementById("proposal-json").textContent = JSON.stringify(
-          schemaPayload(record),
-          null,
-          2,
-        );
-        renderQueue();
-        document.getElementById("pair-state").textContent = "PENDING";
-        showToast("Đã lưu bản minh họa cục bộ; chưa gửi backend.", "warn");
       });
 
     document.getElementById("btn-clear").addEventListener("click", () => {
       const item = activePair();
-      if (REVIEW_MODE !== "mock" || !item) return;
       const store = readStore();
       delete store[storeKey(item)];
       writeStore(store);
       fillForm(item);
       renderQueue();
-      document.getElementById("pair-state").textContent = item.review_state || "NEW";
+      document.getElementById("pair-state").textContent =
+        item.review_state || "NEW";
       showToast("Đã gỡ đề xuất cục bộ của cặp này.", "warn");
     });
 
@@ -2335,22 +3029,7 @@
           ? "/review"
           : "duplicate_review.html";
       });
-    if (modeError) {
-      pairs = [];
-      state.activeId = "";
-      setRuntime("Tham số mode không hợp lệ hoặc bị lặp. Chỉ hỗ trợ mode=live và mode=mock.", "error");
-      document.getElementById("btn-sync-api").classList.add("hidden");
-      renderQueue();
-      renderPair();
-    } else if (REVIEW_MODE === "mock") {
-      pairs = mockPairs;
-      document.getElementById("btn-sync-api").classList.add("hidden");
-      applyQuery();
-    } else {
-      pairs = [];
-      applyQuery();
-      loadApi(false);
-    }
+    loadApi(false);
   </script>
 </body>
 
