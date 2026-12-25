@@ -1,0 +1,814 @@
+{
+  "schema_version": "w08-reversible-resolution-1.0",
+  "task_id": "KAN-83",
+  "generated_at_utc": "2026-12-20T00:00:00Z",
+  "generator_script": "scripts/generate_w08_reversible_dataset.py",
+  "scenario_count": 12,
+  "scenarios": [
+    {
+      "scenario_id": "DATA-W08-01",
+      "title": "Split cluster thanh hai thuc the",
+      "category": "SPLIT",
+      "entity_type": "ACCOUNT",
+      "policy_authority": "EXISTING_RULE_CLUSTER_SPLIT",
+      "description": "Cluster gop nham tru so chinh (ACC-W08-101) va chi nhanh doc lap khac ma so thue (ACC-W08-201) thanh CAN-ACC-W08-001; Approver duyet lenh SPLIT thanh 2 canonical entities rieng biet.",
+      "initial_state": {
+        "canonical_entities": [
+          {
+            "canonical_code": "CAN-ACC-W08-001",
+            "entity_type": "ACCOUNT",
+            "status": "ACTIVE",
+            "redirect_to_canonical_id": null
+          }
+        ],
+        "memberships": [
+          {
+            "membership_code": "MEM-W08-01A",
+            "canonical_code": "CAN-ACC-W08-001",
+            "source_system_code": "CRM_A",
+            "source_key": "ACC-W08-101",
+            "version_number": 1,
+            "import_batch_id": "BATCH_W08_ACC_A_V1",
+            "status": "USABLE",
+            "valid_from": "2026-12-10T11:00:00Z",
+            "valid_to": null,
+            "provenance_ref": "accounts_w08_source_a.csv:line_2"
+          },
+          {
+            "membership_code": "MEM-W08-01B",
+            "canonical_code": "CAN-ACC-W08-001",
+            "source_system_code": "CRM_B",
+            "source_key": "ACC-W08-201",
+            "version_number": 1,
+            "import_batch_id": "BATCH_W08_ACC_B_V1",
+            "status": "USABLE",
+            "valid_from": "2026-12-10T11:00:00Z",
+            "valid_to": null,
+            "provenance_ref": "accounts_w08_source_b.csv:line_2"
+          }
+        ],
+        "canonical_fields": [
+          {
+            "canonical_code": "CAN-ACC-W08-001",
+            "field_name": "legal_name",
+            "field_value": "Cong ty Co phan Cong nghe Sao Viet",
+            "precedence_rule": "SOURCE_PRIORITY",
+            "competing_values": [
+              {
+                "source_key": "ACC-W08-101",
+                "version_number": 1,
+                "value": "Cong ty Co phan Cong nghe Sao Viet"
+              },
+              {
+                "source_key": "ACC-W08-201",
+                "version_number": 1,
+                "value": "Cong ty Co phan Cong nghe Sao Viet - Chi nhanh Ha Noi"
+              }
+            ],
+            "valid_from": "2026-12-10T11:00:00Z",
+            "valid_to": null,
+            "is_current": true
+          }
+        ]
+      },
+      "proposal_and_evidence": {
+        "proposal_id": "PROP-W08-01",
+        "decision_type": "DISTINCT",
+        "operation": "SPLIT_CLUSTER",
+        "proposed_by": "steward_01",
+        "approved_by": "approver_01",
+        "proposed_at": "2026-12-11T09:00:00Z",
+        "adjudicated_at": "2026-12-11T09:15:00Z",
+        "evidence_snapshot": {
+          "target_canonical_code": "CAN-ACC-W08-001",
+          "split_groups": [
+            [
+              "ACC-W08-101"
+            ],
+            [
+              "ACC-W08-201"
+            ]
+          ],
+          "reason": "Khac ma so thue chi nhanh (0316001101 vs 0316001101-001) va khac dia ban phap nhan (BR-ACT-10 PARENT_BRANCH_RELATIONSHIP).",
+          "pinned_versions": {
+            "ACC-W08-101": 1,
+            "ACC-W08-201": 1
+          }
+        }
+      }
+    },
+    {
+      "scenario_id": "DATA-W08-02",
+      "title": "Unlink mot source entity khoi cluster",
+      "category": "UNLINK",
+      "entity_type": "ACCOUNT",
+      "policy_authority": "EXISTING_RULE_PAIR_UNLINK",
+      "description": "Cluster CAN-ACC-W08-002 gom 3 ban ghi (ACC-W08-102, ACC-W08-202, ACC-W08-206). ACC-W08-206 bi nham ten gan giong; thuc hien UNLINK ACC-W08-206 ma van giu nguyen CAN-ACC-W08-002 cho 2 ban ghi hop le.",
+      "initial_state": {
+        "canonical_entities": [
+          {
+            "canonical_code": "CAN-ACC-W08-002",
+            "entity_type": "ACCOUNT",
+            "status": "ACTIVE",
+            "redirect_to_canonical_id": null
+          }
+        ],
+        "memberships": [
+          {
+            "membership_code": "MEM-W08-02A",
+            "canonical_code": "CAN-ACC-W08-002",
+            "source_system_code": "CRM_A",
+            "source_key": "ACC-W08-102",
+            "version_number": 1,
+            "import_batch_id": "BATCH_W08_ACC_A_V1",
+            "status": "USABLE",
+            "valid_from": "2026-12-10T11:05:00Z",
+            "valid_to": null,
+            "provenance_ref": "accounts_w08_source_a.csv:line_3"
+          },
+          {
+            "membership_code": "MEM-W08-02B",
+            "canonical_code": "CAN-ACC-W08-002",
+            "source_system_code": "CRM_B",
+            "source_key": "ACC-W08-202",
+            "version_number": 1,
+            "import_batch_id": "BATCH_W08_ACC_B_V1",
+            "status": "USABLE",
+            "valid_from": "2026-12-10T11:05:00Z",
+            "valid_to": null,
+            "provenance_ref": "accounts_w08_source_b.csv:line_3"
+          },
+          {
+            "membership_code": "MEM-W08-02C",
+            "canonical_code": "CAN-ACC-W08-002",
+            "source_system_code": "CRM_B",
+            "source_key": "ACC-W08-206",
+            "version_number": 1,
+            "import_batch_id": "BATCH_W08_ACC_B_V1",
+            "status": "USABLE",
+            "valid_from": "2026-12-10T11:05:00Z",
+            "valid_to": null,
+            "provenance_ref": "accounts_w08_source_b.csv:line_7"
+          }
+        ],
+        "canonical_fields": [
+          {
+            "canonical_code": "CAN-ACC-W08-002",
+            "field_name": "tax_code",
+            "field_value": "0316001102",
+            "precedence_rule": "VERIFIED_VALUE",
+            "competing_values": [
+              {
+                "source_key": "ACC-W08-102",
+                "version_number": 1,
+                "value": "0316001102"
+              },
+              {
+                "source_key": "ACC-W08-202",
+                "version_number": 1,
+                "value": "0316001102"
+              },
+              {
+                "source_key": "ACC-W08-206",
+                "version_number": 1,
+                "value": "0316999888"
+              }
+            ],
+            "valid_from": "2026-12-10T11:05:00Z",
+            "valid_to": null,
+            "is_current": true
+          }
+        ]
+      },
+      "proposal_and_evidence": {
+        "proposal_id": "PROP-W08-02",
+        "decision_type": "DISTINCT",
+        "operation": "UNLINK_MEMBER",
+        "proposed_by": "steward_01",
+        "approved_by": "approver_01",
+        "proposed_at": "2026-12-11T10:00:00Z",
+        "adjudicated_at": "2026-12-11T10:20:00Z",
+        "evidence_snapshot": {
+          "target_canonical_code": "CAN-ACC-W08-002",
+          "unlink_source_key": "ACC-W08-206",
+          "reason": "ACC-W08-206 thuoc phap nhan Tam Duc (MST 0316999888), khong phai Minh Long.",
+          "pinned_versions": {
+            "ACC-W08-206": 1
+          }
+        }
+      }
+    },
+    {
+      "scenario_id": "DATA-W08-03",
+      "title": "Correction canonical mapping sai",
+      "category": "CORRECTION",
+      "entity_type": "ACCOUNT",
+      "policy_authority": "PROPOSED_W08_CORRECTION_WORKFLOW",
+      "description": "ACC-W08-206 bi gan nham vao CAN-ACC-W08-002, can dieu chinh anh xa sang dung thuc the CAN-ACC-W08-006 (noi dang chua ACC-W08-106).",
+      "initial_state": {
+        "canonical_entities": [
+          {
+            "canonical_code": "CAN-ACC-W08-002",
+            "entity_type": "ACCOUNT",
+            "status": "ACTIVE",
+            "redirect_to_canonical_id": null
+          },
+          {
+            "canonical_code": "CAN-ACC-W08-006",
+            "entity_type": "ACCOUNT",
+            "status": "ACTIVE",
+            "redirect_to_canonical_id": null
+          }
+        ],
+        "memberships": [
+          {
+            "membership_code": "MEM-W08-03A",
+            "canonical_code": "CAN-ACC-W08-002",
+            "source_system_code": "CRM_B",
+            "source_key": "ACC-W08-206",
+            "version_number": 1,
+            "import_batch_id": "BATCH_W08_ACC_B_V1",
+            "status": "USABLE",
+            "valid_from": "2026-12-10T11:10:00Z",
+            "valid_to": null,
+            "provenance_ref": "accounts_w08_source_b.csv:line_7"
+          },
+          {
+            "membership_code": "MEM-W08-03B",
+            "canonical_code": "CAN-ACC-W08-006",
+            "source_system_code": "CRM_A",
+            "source_key": "ACC-W08-106",
+            "version_number": 1,
+            "import_batch_id": "BATCH_W08_ACC_A_V1",
+            "status": "USABLE",
+            "valid_from": "2026-12-10T11:10:00Z",
+            "valid_to": null,
+            "provenance_ref": "accounts_w08_source_a.csv:line_7"
+          }
+        ],
+        "canonical_fields": [
+          {
+            "canonical_code": "CAN-ACC-W08-006",
+            "field_name": "legal_name",
+            "field_value": "Cong ty CP Duoc pham Tam Duc",
+            "precedence_rule": "SOURCE_PRIORITY",
+            "competing_values": [
+              {
+                "source_key": "ACC-W08-106",
+                "version_number": 1,
+                "value": "Cong ty CP Duoc pham Tam Duc"
+              }
+            ],
+            "valid_from": "2026-12-10T11:10:00Z",
+            "valid_to": null,
+            "is_current": true
+          }
+        ]
+      },
+      "proposal_and_evidence": {
+        "proposal_id": "PROP-W08-03",
+        "decision_type": "MERGE",
+        "operation": "CORRECTION_REMAP",
+        "proposed_by": "steward_02",
+        "approved_by": "approver_01",
+        "proposed_at": "2026-12-11T11:00:00Z",
+        "adjudicated_at": "2026-12-11T11:10:00Z",
+        "evidence_snapshot": {
+          "source_key": "ACC-W08-206",
+          "from_canonical_code": "CAN-ACC-W08-002",
+          "to_canonical_code": "CAN-ACC-W08-006",
+          "pinned_versions": {
+            "ACC-W08-206": 1,
+            "ACC-W08-106": 1
+          }
+        }
+      }
+    },
+    {
+      "scenario_id": "DATA-W08-04",
+      "title": "Source Record Version thay doi sau proposal",
+      "category": "STALE_SOURCE_VERSION",
+      "entity_type": "ACCOUNT",
+      "policy_authority": "EXISTING_RULE_BR_ACT_01_02",
+      "description": "Proposal PROP-W08-04 duoc tao khi ACC-W08-104 o version_number=1. Truoc khi Approver duyet/activate, he thong nap batch v2 (accounts_w08_source_a_v2.csv) nang ACC-W08-104 len version_number=2.",
+      "initial_state": {
+        "canonical_entities": [
+          {
+            "canonical_code": "CAN-ACC-W08-004",
+            "entity_type": "ACCOUNT",
+            "status": "ACTIVE",
+            "redirect_to_canonical_id": null
+          }
+        ],
+        "memberships": [
+          {
+            "membership_code": "MEM-W08-04A",
+            "canonical_code": "CAN-ACC-W08-004",
+            "source_system_code": "CRM_A",
+            "source_key": "ACC-W08-104",
+            "version_number": 1,
+            "import_batch_id": "BATCH_W08_ACC_A_V1",
+            "status": "USABLE",
+            "valid_from": "2026-12-10T11:20:00Z",
+            "valid_to": null,
+            "provenance_ref": "accounts_w08_source_a.csv:line_5"
+          }
+        ],
+        "source_version_timeline": [
+          {
+            "source_key": "ACC-W08-104",
+            "version_number": 1,
+            "import_batch_id": "BATCH_W08_ACC_A_V1",
+            "is_current": false,
+            "provenance_ref": "accounts_w08_source_a.csv:line_5",
+            "effective_from": "2026-12-10T08:15:00Z",
+            "effective_to": "2026-12-12T09:30:00Z",
+            "legal_name": "Cong ty CP Xay dung Hoa Binh Nam",
+            "phone": "02839110004"
+          },
+          {
+            "source_key": "ACC-W08-104",
+            "version_number": 2,
+            "import_batch_id": "BATCH_W08_ACC_A_V2",
+            "is_current": true,
+            "provenance_ref": "accounts_w08_source_a_v2.csv:line_2",
+            "effective_from": "2026-12-12T09:30:00Z",
+            "effective_to": null,
+            "legal_name": "Cong ty CP Tap doan Xay dung Hoa Binh Nam",
+            "phone": "02839998888"
+          }
+        ]
+      },
+      "proposal_and_evidence": {
+        "proposal_id": "PROP-W08-04",
+        "decision_type": "MERGE",
+        "operation": "ACTIVATE_PAIR",
+        "proposed_by": "steward_01",
+        "approved_by": "approver_02",
+        "proposed_at": "2026-12-12T09:00:00Z",
+        "adjudicated_at": "2026-12-12T09:45:00Z",
+        "evidence_snapshot": {
+          "target_canonical_code": "CAN-ACC-W08-004",
+          "pinned_versions": {
+            "ACC-W08-104": 1
+          },
+          "observed_latest_versions_at_adjudication": {
+            "ACC-W08-104": 2
+          }
+        }
+      }
+    },
+    {
+      "scenario_id": "DATA-W08-05",
+      "title": "Membership thay doi sau proposal",
+      "category": "STALE_MEMBERSHIP",
+      "entity_type": "ACCOUNT",
+      "policy_authority": "EXISTING_RULE_BR_ACT_13_14",
+      "description": "Proposal PROP-W08-05 tham chieu membership MEM-W08-05A (ACC-W08-203 -> CAN-ACC-W08-003). Truoc khi duyet, mot quyet dinh khac da chuyen MEM-W08-05A sang SUPERSEDED.",
+      "initial_state": {
+        "canonical_entities": [
+          {
+            "canonical_code": "CAN-ACC-W08-003",
+            "entity_type": "ACCOUNT",
+            "status": "ACTIVE",
+            "redirect_to_canonical_id": null
+          }
+        ],
+        "memberships": [
+          {
+            "membership_code": "MEM-W08-05A",
+            "canonical_code": "CAN-ACC-W08-003",
+            "source_system_code": "CRM_B",
+            "source_key": "ACC-W08-203",
+            "version_number": 1,
+            "import_batch_id": "BATCH_W08_ACC_B_V1",
+            "status": "SUPERSEDED",
+            "valid_from": "2026-12-10T11:30:00Z",
+            "valid_to": "2026-12-12T10:15:00Z",
+            "provenance_ref": "accounts_w08_source_b.csv:line_4"
+          }
+        ]
+      },
+      "proposal_and_evidence": {
+        "proposal_id": "PROP-W08-05",
+        "decision_type": "DISTINCT",
+        "operation": "UNLINK_MEMBER",
+        "proposed_by": "steward_01",
+        "approved_by": "approver_01",
+        "proposed_at": "2026-12-12T10:00:00Z",
+        "adjudicated_at": "2026-12-12T10:30:00Z",
+        "evidence_snapshot": {
+          "expected_membership_code": "MEM-W08-05A",
+          "expected_membership_status": "USABLE",
+          "actual_membership_status_at_adjudication": "SUPERSEDED"
+        }
+      }
+    },
+    {
+      "scenario_id": "DATA-W08-06",
+      "title": "Hai proposal cung tac dong mot membership",
+      "category": "CONCURRENT_PROPOSAL_CONFLICT",
+      "entity_type": "ACCOUNT",
+      "policy_authority": "EXISTING_RULE_BR_ACT_15",
+      "description": "Hai proposal PROP-W08-06A (UNLINK) va PROP-W08-06B (CORRECTION_REMAP) cung nham vao membership MEM-W08-06A cua ACC-W08-205. PROP-W08-06A duoc duyet truoc.",
+      "initial_state": {
+        "canonical_entities": [
+          {
+            "canonical_code": "CAN-ACC-W08-005",
+            "entity_type": "ACCOUNT",
+            "status": "ACTIVE",
+            "redirect_to_canonical_id": null
+          },
+          {
+            "canonical_code": "CAN-ACC-W08-005-ALT",
+            "entity_type": "ACCOUNT",
+            "status": "ACTIVE",
+            "redirect_to_canonical_id": null
+          }
+        ],
+        "memberships": [
+          {
+            "membership_code": "MEM-W08-06A",
+            "canonical_code": "CAN-ACC-W08-005",
+            "source_system_code": "CRM_B",
+            "source_key": "ACC-W08-205",
+            "version_number": 1,
+            "import_batch_id": "BATCH_W08_ACC_B_V1",
+            "status": "USABLE",
+            "valid_from": "2026-12-10T11:40:00Z",
+            "valid_to": null,
+            "provenance_ref": "accounts_w08_source_b.csv:line_6"
+          }
+        ]
+      },
+      "proposal_and_evidence": {
+        "competing_proposals": [
+          {
+            "proposal_id": "PROP-W08-06A",
+            "decision_type": "DISTINCT",
+            "operation": "UNLINK_MEMBER",
+            "proposed_by": "steward_01",
+            "approved_by": "approver_01",
+            "adjudicated_at": "2026-12-12T11:05:00Z",
+            "target_membership_code": "MEM-W08-06A"
+          },
+          {
+            "proposal_id": "PROP-W08-06B",
+            "decision_type": "MERGE",
+            "operation": "CORRECTION_REMAP",
+            "proposed_by": "steward_02",
+            "approved_by": "approver_02",
+            "adjudicated_at": "2026-12-12T11:06:00Z",
+            "target_membership_code": "MEM-W08-06A",
+            "to_canonical_code": "CAN-ACC-W08-005-ALT"
+          }
+        ]
+      }
+    },
+    {
+      "scenario_id": "DATA-W08-07",
+      "title": "Cluster co transitive conflict",
+      "category": "TRANSITIVE_CONFLICT",
+      "entity_type": "ACCOUNT",
+      "policy_authority": "EXISTING_RULE_BR_ACT_10_FIX03",
+      "description": "Tap 3 ban ghi (ACC-W08-107, ACC-W08-207, ACC-W08-108) co de xuat gop bac cau, nhung da ton tai rang buoc MUST_NOT_MERGE dang hieu luc giua ACC-W08-107 va ACC-W08-108.",
+      "initial_state": {
+        "canonical_entities": [
+          {
+            "canonical_code": "CAN-ACC-W08-007",
+            "entity_type": "ACCOUNT",
+            "status": "ACTIVE",
+            "redirect_to_canonical_id": null
+          },
+          {
+            "canonical_code": "CAN-ACC-W08-008",
+            "entity_type": "ACCOUNT",
+            "status": "ACTIVE",
+            "redirect_to_canonical_id": null
+          }
+        ],
+        "memberships": [
+          {
+            "membership_code": "MEM-W08-07A",
+            "canonical_code": "CAN-ACC-W08-007",
+            "source_system_code": "CRM_A",
+            "source_key": "ACC-W08-107",
+            "version_number": 1,
+            "import_batch_id": "BATCH_W08_ACC_A_V1",
+            "status": "USABLE",
+            "valid_from": "2026-12-10T11:50:00Z",
+            "valid_to": null,
+            "provenance_ref": "accounts_w08_source_a.csv:line_8"
+          },
+          {
+            "membership_code": "MEM-W08-07B",
+            "canonical_code": "CAN-ACC-W08-007",
+            "source_system_code": "CRM_B",
+            "source_key": "ACC-W08-207",
+            "version_number": 1,
+            "import_batch_id": "BATCH_W08_ACC_B_V1",
+            "status": "USABLE",
+            "valid_from": "2026-12-10T11:50:00Z",
+            "valid_to": null,
+            "provenance_ref": "accounts_w08_source_b.csv:line_8"
+          },
+          {
+            "membership_code": "MEM-W08-08A",
+            "canonical_code": "CAN-ACC-W08-008",
+            "source_system_code": "CRM_A",
+            "source_key": "ACC-W08-108",
+            "version_number": 1,
+            "import_batch_id": "BATCH_W08_ACC_A_V1",
+            "status": "USABLE",
+            "valid_from": "2026-12-10T11:50:00Z",
+            "valid_to": null,
+            "provenance_ref": "accounts_w08_source_a.csv:line_9"
+          }
+        ],
+        "pair_decision_constraints": [
+          {
+            "source_key_a": "ACC-W08-107",
+            "source_key_b": "ACC-W08-108",
+            "constraint_type": "MUST_NOT_MERGE",
+            "is_active": true
+          }
+        ]
+      },
+      "proposal_and_evidence": {
+        "proposal_id": "PROP-W08-07",
+        "decision_type": "MERGE",
+        "operation": "TRANSITIVE_CLUSTER_MERGE",
+        "proposed_by": "steward_01",
+        "approved_by": "approver_01",
+        "adjudicated_at": "2026-12-12T12:00:00Z",
+        "evidence_snapshot": {
+          "candidate_members": [
+            "ACC-W08-107",
+            "ACC-W08-207",
+            "ACC-W08-108"
+          ],
+          "blocking_constraint": "MUST_NOT_MERGE(ACC-W08-107, ACC-W08-108)"
+        }
+      }
+    },
+    {
+      "scenario_id": "DATA-W08-08",
+      "title": "Distinct pair bi de xuat matching lai",
+      "category": "DISTINCT_PAIR_REMATCH_BLOCKED",
+      "entity_type": "ACCOUNT",
+      "policy_authority": "EXISTING_RULE_BR_ACT_10",
+      "description": "Cap (ACC-W08-101, ACC-W08-201) da duoc SPLIT va gan rang buoc MUST_NOT_MERGE o DATA-W08-01. Luot matching moi tiep tuc sinh de xuat gop lai cap nay voi version cu.",
+      "initial_state": {
+        "canonical_entities": [
+          {
+            "canonical_code": "CAN-ACC-W08-001A",
+            "entity_type": "ACCOUNT",
+            "status": "ACTIVE",
+            "redirect_to_canonical_id": null
+          },
+          {
+            "canonical_code": "CAN-ACC-W08-001B",
+            "entity_type": "ACCOUNT",
+            "status": "ACTIVE",
+            "redirect_to_canonical_id": null
+          }
+        ],
+        "pair_decision_constraints": [
+          {
+            "source_key_a": "ACC-W08-101",
+            "source_key_b": "ACC-W08-201",
+            "constraint_type": "MUST_NOT_MERGE",
+            "is_active": true
+          }
+        ]
+      },
+      "proposal_and_evidence": {
+        "proposal_id": "PROP-W08-08",
+        "decision_type": "DUPLICATE",
+        "operation": "MATCHING_PAIR_SUPPRESSION",
+        "proposed_by": "matching_pipeline",
+        "approved_by": null,
+        "adjudicated_at": "2026-12-13T08:00:00Z",
+        "evidence_snapshot": {
+          "source_key_a": "ACC-W08-101",
+          "source_key_b": "ACC-W08-201",
+          "version_a": 1,
+          "version_b": 1,
+          "has_new_material_evidence": false
+        }
+      }
+    },
+    {
+      "scenario_id": "DATA-W08-09",
+      "title": "Canonical field thay doi sau Split hoac Unlink",
+      "category": "FIELD_SURVIVORSHIP_RECOMPUTE",
+      "entity_type": "ACCOUNT",
+      "policy_authority": "PENDING_BUSINESS_RULE",
+      "description": "Truoc khi UNLINK ACC-W08-202 khoi CAN-ACC-W08-002, truong phone chon gia tri moi nhat tu ACC-W08-202 (02839119999). Sau khi UNLINK ACC-W08-202, he thong tinh lai survivorship va quay ve phone cua ACC-W08-102 (02839110002).",
+      "initial_state": {
+        "canonical_entities": [
+          {
+            "canonical_code": "CAN-ACC-W08-002",
+            "entity_type": "ACCOUNT",
+            "status": "ACTIVE",
+            "redirect_to_canonical_id": null
+          }
+        ],
+        "canonical_fields": [
+          {
+            "canonical_code": "CAN-ACC-W08-002",
+            "field_name": "phone",
+            "field_value": "02839119999",
+            "precedence_rule": "LATEST_VALID_VALUE",
+            "winning_source_key": "ACC-W08-202",
+            "competing_values": [
+              {
+                "source_key": "ACC-W08-102",
+                "version_number": 1,
+                "value": "02839110002"
+              },
+              {
+                "source_key": "ACC-W08-202",
+                "version_number": 1,
+                "value": "02839119999"
+              }
+            ],
+            "valid_from": "2026-12-10T11:05:00Z",
+            "valid_to": null,
+            "is_current": true
+          }
+        ]
+      },
+      "proposal_and_evidence": {
+        "proposal_id": "PROP-W08-09",
+        "decision_type": "DISTINCT",
+        "operation": "UNLINK_AND_RECOMPUTE_FIELDS",
+        "proposed_by": "steward_01",
+        "approved_by": "approver_01",
+        "adjudicated_at": "2026-12-13T09:00:00Z",
+        "evidence_snapshot": {
+          "target_canonical_code": "CAN-ACC-W08-002",
+          "removed_source_key": "ACC-W08-202",
+          "remaining_source_keys": [
+            "ACC-W08-102"
+          ]
+        }
+      }
+    },
+    {
+      "scenario_id": "DATA-W08-10",
+      "title": "Canonical ID retired hoac redirect",
+      "category": "CANONICAL_RETIRE_AND_REDIRECT",
+      "entity_type": "CONTACT",
+      "policy_authority": "PROPOSED_W08_REDIRECT_POLICY",
+      "description": "Hai ban ghi contact CON-W08-301 (CAN-CON-W08-001) va CON-W08-302 (CAN-CON-W08-002) duoc xac nhan la cung mot nguoi. CAN-CON-W08-002 chuyen sang RETIRED va redirect_to_canonical_id tro ve CAN-CON-W08-001.",
+      "initial_state": {
+        "canonical_entities": [
+          {
+            "canonical_code": "CAN-CON-W08-001",
+            "entity_type": "CONTACT",
+            "status": "ACTIVE",
+            "redirect_to_canonical_id": null
+          },
+          {
+            "canonical_code": "CAN-CON-W08-002",
+            "entity_type": "CONTACT",
+            "status": "ACTIVE",
+            "redirect_to_canonical_id": null
+          }
+        ],
+        "memberships": [
+          {
+            "membership_code": "MEM-W08-10A",
+            "canonical_code": "CAN-CON-W08-001",
+            "source_system_code": "WEB_LEAD",
+            "source_key": "CON-W08-301",
+            "version_number": 1,
+            "import_batch_id": "BATCH_W08_CON_V1",
+            "status": "USABLE",
+            "valid_from": "2026-12-10T12:00:00Z",
+            "valid_to": null,
+            "provenance_ref": "contacts_w08_source.csv:line_2"
+          },
+          {
+            "membership_code": "MEM-W08-10B",
+            "canonical_code": "CAN-CON-W08-002",
+            "source_system_code": "WEB_LEAD",
+            "source_key": "CON-W08-302",
+            "version_number": 1,
+            "import_batch_id": "BATCH_W08_CON_V1",
+            "status": "USABLE",
+            "valid_from": "2026-12-10T12:00:00Z",
+            "valid_to": null,
+            "provenance_ref": "contacts_w08_source.csv:line_3"
+          }
+        ]
+      },
+      "proposal_and_evidence": {
+        "proposal_id": "PROP-W08-10",
+        "decision_type": "MERGE",
+        "operation": "CROSS_ENTITY_MERGE_AND_RETIRE",
+        "proposed_by": "steward_02",
+        "approved_by": "approver_01",
+        "adjudicated_at": "2026-12-13T10:00:00Z",
+        "evidence_snapshot": {
+          "surviving_canonical_code": "CAN-CON-W08-001",
+          "retired_canonical_code": "CAN-CON-W08-002",
+          "retirement_reason": "Hop nhat contact trung lap cung email minh.nv@saoviet-tech.vn va so dien thoai 0903000301."
+        }
+      }
+    },
+    {
+      "scenario_id": "DATA-W08-11",
+      "title": "Truy xuat membership tai cac thoi diem khac nhau",
+      "category": "TEMPORAL_POINT_IN_TIME_QUERY",
+      "entity_type": "ACCOUNT",
+      "policy_authority": "EXISTING_RULE_TEMPORAL_0014",
+      "description": "Truy van lich su gan ket cua ACC-W08-206 tai 3 moc thoi gian T1 (truoc remap), T2 (ngay thoi diem chuyen giao), va T3 (sau khi hoan tat remap sang CAN-ACC-W08-006).",
+      "initial_state": {
+        "membership_history": [
+          {
+            "membership_code": "MEM-W08-03A",
+            "canonical_code": "CAN-ACC-W08-002",
+            "source_key": "ACC-W08-206",
+            "status": "SUPERSEDED",
+            "valid_from": "2026-12-10T11:10:00Z",
+            "valid_to": "2026-12-11T11:10:00Z"
+          },
+          {
+            "membership_code": "MEM-W08-03C",
+            "canonical_code": "CAN-ACC-W08-006",
+            "source_key": "ACC-W08-206",
+            "status": "USABLE",
+            "valid_from": "2026-12-11T11:10:00Z",
+            "valid_to": null
+          }
+        ],
+        "query_timestamps": {
+          "T1": "2026-12-11T08:00:00Z",
+          "T2": "2026-12-11T11:10:00Z",
+          "T3": "2026-12-13T12:00:00Z"
+        }
+      },
+      "proposal_and_evidence": {
+        "proposal_id": "PROP-W08-11",
+        "decision_type": "RELATED",
+        "operation": "TEMPORAL_AS_OF_READ",
+        "proposed_by": "auditor_01",
+        "approved_by": null,
+        "adjudicated_at": "2026-12-13T12:00:00Z",
+        "evidence_snapshot": {
+          "source_key": "ACC-W08-206",
+          "interval_semantics": "[valid_from, valid_to)"
+        }
+      }
+    },
+    {
+      "scenario_id": "DATA-W08-12",
+      "title": "Correction that bai va du lieu duoc rollback",
+      "category": "ATOMIC_TRANSACTION_ROLLBACK",
+      "entity_type": "ACCOUNT",
+      "policy_authority": "EXISTING_RULE_DB_CONSTRAINTS_0014",
+      "description": "Lenh CORRECTION chuyen ACC-W08-103 sang thuc the dich sai entity_type (CONTACT) hoac vi pham rang buoc uq_active_canonical_membership giua transaction. Toan bo giao dich bi rollback nguyen ven.",
+      "initial_state": {
+        "canonical_entities": [
+          {
+            "canonical_code": "CAN-ACC-W08-003",
+            "entity_type": "ACCOUNT",
+            "status": "ACTIVE",
+            "redirect_to_canonical_id": null
+          }
+        ],
+        "memberships": [
+          {
+            "membership_code": "MEM-W08-12A",
+            "canonical_code": "CAN-ACC-W08-003",
+            "source_system_code": "CRM_A",
+            "source_key": "ACC-W08-103",
+            "version_number": 1,
+            "import_batch_id": "BATCH_W08_ACC_A_V1",
+            "status": "USABLE",
+            "valid_from": "2026-12-10T11:15:00Z",
+            "valid_to": null,
+            "provenance_ref": "accounts_w08_source_a.csv:line_4"
+          }
+        ]
+      },
+      "proposal_and_evidence": {
+        "proposal_id": "PROP-W08-12",
+        "decision_type": "MERGE",
+        "operation": "MERGE",
+        "proposed_by": "steward_02",
+        "approved_by": "approver_01",
+        "adjudicated_at": "2026-12-13T14:00:00Z",
+        "evidence_snapshot": {
+          "source_key": "ACC-W08-103",
+          "source_entity_type": "ACCOUNT",
+          "target_canonical_code": "CAN-CON-W08-001",
+          "target_entity_type": "CONTACT",
+          "injected_constraint_error": "fk_canon_mem_entity"
+        }
+      }
+    }
+  ]
+}
