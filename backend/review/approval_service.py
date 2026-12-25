@@ -194,6 +194,10 @@ class ApprovalService:
         task = lock_review_task(session, t_uuid)
         if not task:
             raise LookupError(f"ReviewTask '{request.task_id}' not found.")
+        if task.task_type == "CORRECTION_REVIEW":
+            raise RuntimeError(
+                "W08 CORRECTION_REVIEW tasks must be adjudicated via POST /api/review/corrections/{proposal_id}/adjudicate."
+            )
 
         if task.status in ("RESOLVED", "CANCELLED"):
             raise RuntimeError(

@@ -12,6 +12,21 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+from backend.api.canonical_schemas import (
+    W08CorrectionAdjudicateRequest,
+    W08CorrectionAdjudicateResponse,
+    W08CorrectionCreateRequest,
+    W08CorrectionProposalView,
+    W08CorrectionQueueResponse,
+)
+from backend.canonical.correction_service import (
+    CorrectionAuthError,
+    CorrectionConflictError,
+    CorrectionNotFoundError,
+    CorrectionRevokedError,
+    CorrectionValidationError,
+    W08CorrectionService,
+)
 from backend.database import get_db
 from backend.review.approval_service import (
     AdjudicationAction,
@@ -63,6 +78,7 @@ cluster_service = ClusterService()
 proposal_service = ProposalService()
 approval_service = ApprovalService(proposal_service=proposal_service, cluster_service=cluster_service)
 resolution_service = ResolutionService()
+correction_service = W08CorrectionService()
 
 
 # ---------------------------------------------------------------------------
@@ -441,3 +457,112 @@ def get_detected_conflicts(
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     return resolution_service.detect_conflicts(db, cluster_id=cluster_id)
+
+
+# ---------------------------------------------------------------------------
+# 5. W08 Reversible Resolution Correction Proposals & Adjudication (Maker-Checker)
+# ---------------------------------------------------------------------------
+
+def _handle_correction_exception(exc: Exception) -> HTTPException:
+    if isinstance(exc, CorrectionRevokedError):
+        return HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": exc.code, "message": exc.message},
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if isinstance(exc, CorrectionAuthError):
+        return HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": exc.code, "message": exc.message},
+        )
+    if isinstance(exc, CorrectionNotFoundError):
+        return HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": exc.code, "message": exc.message},
+        )
+    if isinstance(exc, CorrectionConflictError):
+        return HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": exc.code, "message": exc.message},
+        )
+    if isinstance(exc, CorrectionValidationError):
+        return HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"code": exc.code, "message": exc.message},
+        )
+    raise exc
+
+
+@router.post(
+    "/corrections",
+    response_model=W08CorrectionProposalView,
+    status_code=status.HTTP_201_CREATED,
+    summary="[W08] Create SPLIT or UNLINK Correction Proposal (Maker)",
+)
+def create_w08_correction_proposal(
+    request: W08CorrectionCreateRequest,
+    user: UserContext = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        return correction_service.create_proposal(
+            db,
+            request=request,
+            proposer_user_id=user.user_id,
+        )
+    except Exception as exc:
+        raise _handle_correction_exception(exc)
+
+
+@router.get(
+    "/corrections/pending",
+    response_model=W08CorrectionQueueResponse,
+    summary="[W08] List scoped W08 Correction Proposals with dynamic staleness",
+)
+def list_w08_pending_corrections(
+    change_type: Optional[str] = Query(default=None),
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    entity_pool: Optional[str] = Query(default=None),
+    include_terminal: bool = Query(default=False),
+    exclude_own_proposals: bool = Query(default=False),
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=20, ge=1, le=100),
+    user: UserContext = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        return correction_service.list_pending_corrections(
+            db,
+            caller_user_id=user.user_id,
+            change_type=change_type,
+            status_filter=status_filter,
+            entity_pool=entity_pool,
+            include_terminal=include_terminal,
+            exclude_own_proposals=exclude_own_proposals,
+            page=page,
+            limit=limit,
+        )
+    except Exception as exc:
+        raise _handle_correction_exception(exc)
+
+
+@router.post(
+    "/corrections/{proposal_id}/adjudicate",
+    response_model=W08CorrectionAdjudicateResponse,
+    summary="[W08] Independent Approver adjudication for SPLIT/UNLINK CorrectionProposal",
+)
+def adjudicate_w08_correction_proposal(
+    proposal_id: UUID,
+    request: W08CorrectionAdjudicateRequest,
+    user: UserContext = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        return correction_service.adjudicate_proposal(
+            db,
+            proposal_id=proposal_id,
+            request=request,
+            checker_user_id=user.user_id,
+        )
+    except Exception as exc:
+        raise _handle_correction_exception(exc)

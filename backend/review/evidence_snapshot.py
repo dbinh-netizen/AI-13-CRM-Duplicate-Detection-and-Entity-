@@ -13,7 +13,20 @@ from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from backend.matching.blocking_engine import clean_tax_id, extract_tax_root
-from backend.models.access_control import Permission, Role, RolePermission, User, UserRole
+from backend.models.access_control import (
+    Permission,
+    Role,
+    RolePermission,
+    User,
+    UserAccessScope,
+    UserRole,
+    UserSecurityState,
+)
+from backend.models.canonical import (
+    CanonicalField,
+    CanonicalFieldProvenance,
+    CanonicalMembership,
+)
 from backend.models.intake import SourceRecord, SourceRecordVersion
 from backend.models.matching import CandidatePair, CandidatePairEvidence
 from backend.models.review import (
@@ -101,6 +114,176 @@ def verify_active_db_user(
             )
 
     return db_user, db_roles, db_perms
+
+
+class ActorRevokedError(PermissionError):
+    """Raised when the user is inactive or revoked via user_security_states (HTTP 401)."""
+
+    def __init__(self, message: str, code: str = "ACTOR_REVOKED"):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def verify_active_db_user_with_security_state(
+    session: Session,
+    user_id: Union[str, UUID],
+    required_roles: Optional[Set[str]] = None,
+    required_permissions: Optional[Set[str]] = None,
+    *,
+    forbid_admin: bool = True,
+) -> Tuple[User, Set[str], Set[str]]:
+    """Verify DB user is active, NOT revoked in user_security_states, and satisfies DB RBAC.
+
+    - Missing/inactive user or UserSecurityState.revoked_at IS NOT NULL -> raises ActorRevokedError (401).
+    - ADMINISTRATOR on W08 write operations (`forbid_admin=True`) or missing role/permission -> raises PermissionError (403).
+    """
+    try:
+        u_uuid = UUID(str(user_id))
+    except ValueError:
+        raise ActorRevokedError("Invalid authenticated user identifier.", code="ACTOR_INACTIVE")
+
+    db_user = session.execute(select(User).where(User.id == u_uuid)).scalar_one_or_none()
+    if db_user is None or not db_user.is_active or db_user.status != "ACTIVE":
+        raise ActorRevokedError(
+            "Access denied: User account is inactive or not registered in database.",
+            code="ACTOR_INACTIVE",
+        )
+
+    sec_state = session.get(UserSecurityState, db_user.id)
+    if sec_state is not None and sec_state.revoked_at is not None:
+        raise ActorRevokedError(
+            f"Actor user '{db_user.username}' has been revoked via user_security_states (SEC 02).",
+            code="ACTOR_REVOKED",
+        )
+
+    role_rows = session.execute(
+        select(Role.id, Role.role_code)
+        .join(UserRole, Role.id == UserRole.role_id)
+        .where(UserRole.user_id == db_user.id)
+    ).all()
+    role_codes_by_id = {rid: rc.upper() for rid, rc in role_rows if rc}
+    db_roles = set(role_codes_by_id.values())
+
+    if forbid_admin and "ADMINISTRATOR" in db_roles:
+        raise PermissionError(
+            "SEC 01: ADMINISTRATOR role is prohibited from performing W08 canonical correction operations."
+        )
+
+    perms_by_role: Dict[UUID, Set[str]] = {rid: set() for rid in role_codes_by_id}
+    if role_codes_by_id:
+        rp_rows = session.execute(
+            select(RolePermission.role_id, Permission.permission_code)
+            .join(Permission, Permission.id == RolePermission.permission_id)
+            .where(RolePermission.role_id.in_(list(role_codes_by_id.keys())))
+        ).all()
+        for r_id, p_code in rp_rows:
+            if p_code:
+                perms_by_role.setdefault(r_id, set()).add(p_code.upper())
+    db_perms = {p for pset in perms_by_role.values() for p in pset}
+
+    if required_roles and required_permissions:
+        req_roles_upper = {r.upper() for r in required_roles}
+        if not (db_roles & req_roles_upper):
+            raise PermissionError(
+                f"Permission denied: User '{db_user.username}' lacks required role."
+            )
+        req_perms_upper = {p.upper() for p in required_permissions}
+        has_compatible_binding = any(
+            role_code in req_roles_upper and bool(perms_by_role.get(r_id, set()) & req_perms_upper)
+            for r_id, role_code in role_codes_by_id.items()
+        )
+        if not has_compatible_binding:
+            raise PermissionError(
+                f"Permission denied: User '{db_user.username}' lacks a DB role holding required permission."
+            )
+    elif required_roles:
+        req_roles_upper = {r.upper() for r in required_roles}
+        if not (db_roles & req_roles_upper):
+            raise PermissionError(
+                f"Permission denied: User '{db_user.username}' lacks required role."
+            )
+    elif required_permissions:
+        req_perms_upper = {p.upper() for p in required_permissions}
+        if not (db_perms & req_perms_upper):
+            raise PermissionError(
+                f"Permission denied: User '{db_user.username}' lacks required DB permission."
+            )
+
+    return db_user, db_roles, db_perms
+
+
+def verify_entity_full_access_scope(
+    session: Session,
+    user_id: Union[str, UUID],
+    canonical_entity_id: Optional[Union[str, UUID]],
+    *,
+    include_historical: bool = True,
+    include_provenance: bool = True,
+    extra_record_ids: Sequence[Union[str, UUID]] = (),
+) -> None:
+    """Enforce fail-closed DB UserAccessScope across every record linked to a CanonicalEntity.
+
+    Never uses any `internal_sales` unscoped default fallback for W08.
+    """
+    u_uuid = UUID(str(user_id))
+    record_ids: Set[UUID] = {UUID(str(rid)) for rid in extra_record_ids}
+
+    if canonical_entity_id is not None:
+        ent_uuid = UUID(str(canonical_entity_id))
+        mem_query = select(CanonicalMembership.source_record_id).where(
+            CanonicalMembership.canonical_entity_id == ent_uuid
+        )
+        if not include_historical:
+            mem_query = mem_query.where(
+                CanonicalMembership.status == "USABLE",
+                CanonicalMembership.valid_to.is_(None),
+            )
+        record_ids.update(session.execute(mem_query).scalars().all())
+
+        if include_provenance:
+            prov_ids = session.execute(
+                select(CanonicalFieldProvenance.source_record_id)
+                .join(CanonicalField, CanonicalFieldProvenance.canonical_field_id == CanonicalField.id)
+                .where(CanonicalField.canonical_entity_id == ent_uuid)
+            ).scalars().all()
+            record_ids.update(prov_ids)
+
+    if not record_ids:
+        return
+
+    records = session.execute(
+        select(SourceRecord).where(SourceRecord.id.in_(list(record_ids)))
+    ).scalars().all()
+    if not records:
+        return
+
+    active_scopes = session.execute(
+        select(UserAccessScope).where(
+            UserAccessScope.user_id == u_uuid,
+            UserAccessScope.is_active.is_(True),
+            UserAccessScope.revoked_at.is_(None),
+        )
+    ).scalars().all()
+
+    if not active_scopes:
+        raise PermissionError(
+            "Access denied: User holds no active UserAccessScope grants for canonical entity records."
+        )
+
+    for rec in records:
+        label = (rec.access_label or "").strip()
+        matched = any(
+            (sc.source_system_id is None or sc.source_system_id == rec.source_system_id)
+            and (sc.entity_type is None or sc.entity_type == rec.entity_type)
+            and (sc.access_label is None or sc.access_label == label)
+            for sc in active_scopes
+        )
+        if not matched:
+            raise PermissionError(
+                f"Access denied: User lacks UserAccessScope for record '{rec.id}' "
+                f"(access_label='{label}', entity_type='{rec.entity_type}')."
+            )
 
 
 def _compute_fingerprint(payload: Dict[str, Any]) -> str:

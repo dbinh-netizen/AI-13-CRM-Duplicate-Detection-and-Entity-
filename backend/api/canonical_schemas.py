@@ -9,7 +9,7 @@ reviewed_snapshot, evidence_snapshot, raw audit details_payload) are never retur
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -320,3 +320,202 @@ class CanonicalActivationResponse(BaseModel):
     review_decision_is_active: bool = False
     activation_status: Literal["ACTIVATED", "REUSED"]
     activated_entities: List[ActivatedCanonicalEntityView] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# W08 Reversible Resolution & Batch Split Schemas
+# ---------------------------------------------------------------------------
+
+W08ContractStatus = Literal["PROPOSED_W08"]
+W08ChangeTypeLiteral = Literal["SPLIT", "UNLINK"]
+W08AdjudicateActionLiteral = Literal["APPROVE", "REJECT", "DEFER", "REQUEST_MORE_EVIDENCE"]
+
+
+class W08CorrectionCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    canonical_entity_id: UUID
+    change_type: str
+    source_record_ids: List[UUID] = Field(min_length=1)
+    decision_rationale: str = Field(min_length=1)
+    evidence_summary: Optional[str] = None
+    persist_must_not_merge: bool = True
+
+
+class W08CorrectionItemView(BaseModel):
+    source_record_id: str
+    expected_active_membership_id: str
+    expected_source_record_version_id: str
+    source_system_code: str
+    source_key: str
+    version_number: int
+
+
+class W08CorrectionProposalView(BaseModel):
+    contract_status: W08ContractStatus = "PROPOSED_W08"
+    metadata_only: bool = True
+    proposal_id: str
+    proposal_code: str
+    task_id: str
+    task_code: str
+    canonical_entity_id: str
+    entity_pool: EntityPoolLiteral
+    change_type: W08ChangeTypeLiteral
+    target_mode: Literal["CREATE_NEW", "NONE"]
+    target_canonical_code: Optional[str] = None
+    stored_status: str
+    proposal_status: str
+    is_terminal: bool
+    can_approve: bool
+    is_active: bool = False
+    membership_mutated: bool = False
+    is_evidence_stale: bool = False
+    is_membership_stale: bool = False
+    stale_reasons: List[str] = Field(default_factory=list)
+    snapshot_fingerprint: str
+    decision_rationale: str
+    evidence_summary: Optional[str] = None
+    decision_reason: Optional[str] = None
+    rejection_reason: Optional[str] = None
+    proposed_by: str
+    proposed_at: datetime
+    review_decision_id: Optional[str] = None
+    items: List[W08CorrectionItemView] = Field(default_factory=list)
+    before_state: Dict[str, Any] = Field(default_factory=dict)
+    after_preview: Dict[str, Any] = Field(default_factory=dict)
+
+
+class W08CorrectionQueueResponse(BaseModel):
+    contract_status: W08ContractStatus = "PROPOSED_W08"
+    metadata_only: bool = True
+    total: int
+    page: int
+    limit: int
+    proposals: List[W08CorrectionProposalView] = Field(default_factory=list)
+
+
+class W08CorrectionAdjudicateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: W08AdjudicateActionLiteral
+    decision_reason: Optional[str] = None
+    adjudication_notes: Optional[str] = None
+    rejection_reason: Optional[str] = None
+    expected_snapshot_fingerprint: Optional[str] = Field(default=None, min_length=8, max_length=128)
+    expected_active_membership_ids: Optional[List[UUID]] = None
+    expected_source_record_version_ids: Optional[List[UUID]] = None
+
+
+class W08CorrectionAdjudicateResponse(BaseModel):
+    contract_status: W08ContractStatus = "PROPOSED_W08"
+    proposal_id: str
+    task_id: str
+    action_taken: W08AdjudicateActionLiteral
+    proposal_status: str
+    is_terminal: bool
+    can_approve: bool
+    decision_id: Optional[str] = None
+    decision_status: Optional[str] = None
+    decision_reason: Optional[str] = None
+    rejection_reason: Optional[str] = None
+    rejected_by: Optional[str] = None
+    rejected_at: Optional[datetime] = None
+    is_active: bool = False
+    identity_link_activated: bool = False
+    ready_for_activation: bool = False
+    idempotent_replay: bool = False
+    adjudicated_by: str
+    adjudicated_at: datetime
+
+
+class W08CorrectionActivationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_proposal_id: Optional[UUID] = None
+    expected_snapshot_fingerprint: Optional[str] = Field(default=None, min_length=8, max_length=128)
+    expected_active_membership_ids: Optional[List[UUID]] = None
+    expected_source_record_version_ids: Optional[List[UUID]] = None
+    persist_must_not_merge: Optional[bool] = None
+
+
+class W08EntityRefSummary(BaseModel):
+    canonical_entity_id: str
+    canonical_code: str
+    entity_type: EntityPoolLiteral
+    status: CanonicalEntityStatusLiteral
+    retired_at: Optional[datetime] = None
+
+
+class W08CorrectionActivationResponse(BaseModel):
+    contract_status: W08ContractStatus = "PROPOSED_W08"
+    decision_id: str
+    proposal_id: str
+    decision_type: W08ChangeTypeLiteral
+    review_decision_is_active: bool = False
+    activation_status: Literal["ACTIVATED", "REUSED"]
+    idempotent_replay: bool = False
+    batch_effective_at: datetime
+    source_canonical_entity: W08EntityRefSummary
+    new_canonical_entity: Optional[W08EntityRefSummary] = None
+    closed_membership_ids: List[str] = Field(default_factory=list)
+    created_membership_ids: List[str] = Field(default_factory=list)
+    created_constraint_ids: List[str] = Field(default_factory=list)
+    invalidated_canonical_field_ids: List[str] = Field(default_factory=list)
+    golden_record_recalculation_required: bool = False
+    manifest_ids: List[str] = Field(default_factory=list)
+    audit_event_id: Optional[str] = None
+
+
+class W08HistoryMembershipItem(BaseModel):
+    membership_id: str
+    canonical_entity_id: str
+    canonical_code: str
+    source_record_id: str
+    source_system_code: Optional[str] = None
+    source_key: Optional[str] = None
+    record_version_number: Optional[int] = None
+    status: MembershipStatusLiteral
+    valid_from: datetime
+    valid_to: Optional[datetime] = None
+    decision_time: Optional[datetime] = None
+    decision_reason: Optional[str] = None
+    review_decision_id: Optional[str] = None
+    approved_by: Optional[str] = None
+    has_stale_source_since_activation: bool = False
+
+
+class W08HistoryFieldMetadataItem(BaseModel):
+    canonical_field_id: str
+    field_name: str
+    precedence_rule: Optional[str] = None
+    is_current: bool
+    valid_from: datetime
+    valid_to: Optional[datetime] = None
+    field_value_redacted: bool = True
+    competing_values_redacted: bool = True
+
+
+class W08HistoryManifestItem(BaseModel):
+    manifest_id: str
+    change_type: str
+    source_record_id: str
+    old_canonical_entity_id: str
+    new_canonical_entity_id: Optional[str] = None
+    old_membership_id: Optional[str] = None
+    new_membership_id: Optional[str] = None
+    review_decision_id: Optional[str] = None
+    affected_export_job_id: Optional[str] = None
+    decision_reason: str
+    created_at: Optional[datetime] = None
+
+
+class W08EntityHistoryResponse(BaseModel):
+    contract_status: W08ContractStatus = "PROPOSED_W08"
+    metadata_only: bool = True
+    canonical_entity: CanonicalEntityDetailResponse
+    membership_history: List[W08HistoryMembershipItem] = Field(default_factory=list)
+    canonical_fields_metadata: List[W08HistoryFieldMetadataItem] = Field(default_factory=list)
+    entity_relationships: List[Dict[str, Any]] = Field(default_factory=list)
+    changed_mapping_manifests: List[W08HistoryManifestItem] = Field(default_factory=list)
+    audit_events_metadata: List[CanonicalAuditTrailItem] = Field(default_factory=list)
+    consistency_warnings: List[RegistryWarning] = Field(default_factory=list)

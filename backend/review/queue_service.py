@@ -203,7 +203,9 @@ class ReviewQueueService:
         """Retrieve paginated and filtered tasks from the review queue."""
         query = select(ReviewTask, User.username).outerjoin(User, ReviewTask.assigned_to == User.id)
 
-        conditions = []
+        conditions = [
+            ReviewTask.task_type != "CORRECTION_REVIEW",
+        ]
         if filters.status:
             conditions.append(ReviewTask.status == filters.status.upper())
         if filters.task_type:
@@ -298,6 +300,8 @@ class ReviewQueueService:
 
         if not task:
             raise ValueError(f"ReviewTask '{task_id}' not found.")
+        if task.task_type == "CORRECTION_REVIEW":
+            raise RuntimeError("W08 CORRECTION_REVIEW tasks cannot be assigned via W06 queue API.")
         if task.status == "DEFERRED":
             raise RuntimeError("Resume a deferred review by submitting an updated proposal.")
 
@@ -362,6 +366,8 @@ class ReviewQueueService:
 
         if not task:
             raise ValueError(f"ReviewTask '{task_id}' not found.")
+        if task.task_type == "CORRECTION_REVIEW":
+            raise RuntimeError("W08 CORRECTION_REVIEW tasks cannot be released via W06 queue API.")
         if task.status == "DEFERRED":
             raise RuntimeError("Resume a deferred review by submitting an updated proposal.")
 
