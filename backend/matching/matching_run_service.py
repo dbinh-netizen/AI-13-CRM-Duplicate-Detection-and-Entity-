@@ -31,7 +31,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple, Union
 from uuid import UUID
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select, and_, or_, desc
+from sqlalchemy import String, cast, select, and_, or_, desc
 from sqlalchemy.orm import Session
 
 from backend.matching.blocking_engine import BlockingCandidatePair, EntityPool
@@ -39,6 +39,7 @@ from backend.matching.evidence_builder import EvidencePackage
 from backend.models.governance import AuditEvent
 from backend.models.intake import MatchingRun, SourceRecordVersion
 from backend.models.matching import CandidatePair, CandidateBlockingPath, CandidatePairEvidence
+from backend.review.pair_protection import HOLD_LOST_BLOCKER, protected_pairs
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +175,9 @@ class MatchingRunService:
         matching_run_id: Union[UUID, str],
         total_candidates: int,
         actor_username: Optional[str] = None,
+        *,
+        canonical_scope: str | None = None,
+        accepted_source_versions: dict[str, str] | None = None,
     ) -> MatchingRun:
         """Mark matching run as COMPLETED upon full verification."""
         run_uuid = UUID(str(matching_run_id)) if not isinstance(matching_run_id, UUID) else matching_run_id
@@ -190,16 +194,19 @@ class MatchingRunService:
         run.notes = f"Run completed successfully with {total_candidates:,} unique candidate pairs."
         session.flush()
 
+        details = {
+            "status": "COMPLETED",
+            "total_candidates": total_candidates,
+            "completed_at": run.completed_at.isoformat(),
+        }
+        if canonical_scope is not None:
+            details.update(canonical_scope=canonical_scope, accepted_source_versions=accepted_source_versions or {})
         self.record_audit_event(
             session=session,
             matching_run_id=run_uuid,
             event_type="MATCHING_RUN_COMPLETED",
             action="UPDATE",
-            details={
-                "status": "COMPLETED",
-                "total_candidates": total_candidates,
-                "completed_at": run.completed_at.isoformat(),
-            },
+            details=details,
             actor_username=actor_username or self.default_actor,
         )
 
@@ -230,6 +237,8 @@ class MatchingRunService:
 
         details = error_details or {}
         details["failure_reason"] = reason
+        # An incremental transaction may have rolled back evidence audit events.
+        self._last_event_hashes.pop(str(run_uuid), None)
 
         self.record_audit_event(
             session=session,
@@ -366,6 +375,9 @@ class MatchingRunService:
         evidence_packages: List[EvidencePackage],
         batch_size: int = 1000,
         actor_username: Optional[str] = None,
+        *,
+        lost_blocker_pairs: set[tuple[str, str]] | None = None,
+        defer_commit: bool = False,
     ) -> PersistenceBatchSummary:
         """
         Atomically and idempotently persist candidate pairs, blocking paths,
@@ -493,6 +505,11 @@ class MatchingRunService:
                 )
                 for pkg in ordered_packages
             }
+            endpoint_pairs = {
+                tuple(sorted((UUID(item.left_source_record_id), UUID(item.right_source_record_id))))
+                for item in candidates
+            }
+            constrained_pairs = protected_pairs(session, endpoint_pairs)
 
             pairs_to_insert = []
             paths_to_insert = []
@@ -514,7 +531,10 @@ class MatchingRunService:
                     pair_id_map[tuple_key] = cand_id
 
                     total_score = score_by_pair.get(tuple_key, 0.0)
-                    same_entity_blocked = blocked_by_pair.get(tuple_key, False)
+                    same_entity_blocked = (
+                        blocked_by_pair.get(tuple_key, False)
+                        or (left_uuid, right_uuid) in constrained_pairs
+                    )
                     tier = (
                         "REVIEW_REQUIRED"
                         if same_entity_blocked
@@ -524,14 +544,11 @@ class MatchingRunService:
                         if total_score >= 60.0
                         else "LOW_CONFIDENCE"
                     )
-                    cat = (
-                        "HOLD_CONFLICT"
-                        if same_entity_blocked
-                        else "MERGE_CANDIDATE"
-                        if total_score >= 85.0
-                        else "REVIEW"
+                    cat = "HOLD_CONFLICT" if same_entity_blocked else (
+                        "MERGE_CANDIDATE" if total_score >= 85.0 else "REVIEW"
                     )
-
+                    if lost_blocker_pairs and tuple_key in lost_blocker_pairs:
+                        tier, cat = "REVIEW_REQUIRED", HOLD_LOST_BLOCKER
                     pairs_to_insert.append(
                         {
                             "id": cand_id,
@@ -636,13 +653,15 @@ class MatchingRunService:
                     "evidence_items_persisted": summary.evidence_items_persisted,
                     "total_unique_pairs": match_run.total_candidates,
                     "candidates_missing_snapshot_lineage": len(missing_lineage),
+                    **({"lost_blocker_pairs": len(lost_blocker_pairs)} if lost_blocker_pairs else {}),
                 },
                 actor_username=actor_username or self.default_actor,
             )
 
             # Atomic commit of transaction
-            session.commit()
-            summary.transaction_committed = True
+            if not defer_commit:
+                session.commit()
+                summary.transaction_committed = True
             summary.duration_seconds = round(time.perf_counter() - start_t, 4)
             return summary
 
@@ -652,3 +671,39 @@ class MatchingRunService:
             summary.duration_seconds = round(time.perf_counter() - start_t, 4)
             logger.error(f"Persistence transaction failed for run {matching_run_id}: {e}")
             raise
+
+    def last_canonical_versions(self, session: Session, scope: str) -> dict[str, str]:
+        """Read the accepted source snapshots of the latest successful run in this step."""
+        payload = session.scalar(
+            select(AuditEvent.details_payload)
+            .join(MatchingRun, cast(MatchingRun.id, String) == AuditEvent.target_entity_id)
+            .where(
+                AuditEvent.event_type == "MATCHING_RUN_COMPLETED",
+                AuditEvent.target_entity_type == "matching_runs",
+                MatchingRun.status == "COMPLETED",
+                AuditEvent.details_payload["canonical_scope"].as_string() == scope,
+            )
+            .order_by(MatchingRun.created_at.desc(), AuditEvent.created_at.desc(), AuditEvent.id.desc())
+            .limit(1)
+        )
+        return (payload or {}).get("accepted_source_versions", {})
+
+    def historical_pairs_for_delta(
+        self, session: Session, pool: str, delta_ids: set[str], canonical_scope: str | None,
+    ) -> set[tuple[str, str]]:
+        query = (
+            select(CandidatePair.left_source_record_id, CandidatePair.right_source_record_id)
+            .join(MatchingRun, MatchingRun.id == CandidatePair.matching_run_id)
+            .where(CandidatePair.entity_type == pool, MatchingRun.status == "COMPLETED")
+            .distinct()
+        )
+        if canonical_scope:
+            query = query.where(MatchingRun.run_code.startswith(f"RUN-CANON-{canonical_scope}-"))
+        ids = sorted(UUID(record_id) for record_id in delta_ids)
+        pairs = set()
+        for offset in range(0, len(ids), 400):
+            chunk = ids[offset:offset + 400]
+            pairs.update((str(left), str(right)) for left, right in session.execute(query.where(or_(
+                CandidatePair.left_source_record_id.in_(chunk), CandidatePair.right_source_record_id.in_(chunk),
+            ))))
+        return pairs

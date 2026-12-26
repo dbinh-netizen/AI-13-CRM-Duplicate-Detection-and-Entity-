@@ -1,12 +1,18 @@
 """W08 Batch Temporal Reversal Persistence Tests (BA-DEC-01..06 & BA-OPEN-01)."""
 
+from contextlib import closing
+from dataclasses import replace
 from datetime import datetime, timezone
+import sqlite3
 import uuid
 
 import pytest
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker
 
+from backend.api.canonical_schemas import W08CorrectionAdjudicateRequest, W08CorrectionCreateRequest
+from backend.canonical.activation_api_service import ActivationConflictError, CanonicalActivationApiService
+from backend.canonical.correction_service import W08CorrectionService
 from backend.canonical.reversal_persistence import (
     BatchCorrectionItem,
     BatchTemporalCorrectionCommand,
@@ -18,6 +24,7 @@ from backend.canonical.reversal_persistence import (
 )
 from backend.models import (
     AuditEvent,
+    CandidatePair,
     CanonicalEntity,
     CanonicalField,
     CanonicalFieldProvenance,
@@ -26,6 +33,7 @@ from backend.models import (
     ExportJob,
     ExportManifestItem,
     ImportBatch,
+    MatchingRun,
     PairDecisionConstraint,
     ReviewDecision,
     ReviewTask,
@@ -39,6 +47,7 @@ from backend.models import (
     UserSecurityState,
 )
 from backend.models.correction import CorrectionProposal, CorrectionProposalItem
+from backend.services.source_record_versioning import payload_checksum, save_version
 
 
 def _sqlite_engine(db_path):
@@ -55,7 +64,16 @@ def _sqlite_engine(db_path):
 
 
 @pytest.fixture
-def batch_db(tmp_path, sqlite_migrate):
+def batch_db(tmp_path, request):
+    postgres = request.config.pluginmanager.get_plugin("w06_postgresql_databases")
+    if postgres is not None:
+        with postgres.database() as engine:
+            postgres.migrate(engine, "0017")
+            with sessionmaker(bind=engine, autoflush=False)() as session:
+                yield None, engine, session
+        return
+
+    sqlite_migrate = request.getfixturevalue("sqlite_migrate")
     db_path = tmp_path / "w08_batch.db"
     sqlite_migrate(db_path, "head", foreign_keys=True)
     eng = _sqlite_engine(db_path)
@@ -75,6 +93,7 @@ def _seed_cluster_with_members(
     change_type: str = "SPLIT",
     access_label: str = "internal_sales",
     admin_actor: bool = False,
+    moving_indices=None,
 ):
     t0 = datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
     steward_role = session.query(Role).filter_by(role_code="DATA_STEWARD").first()
@@ -97,17 +116,15 @@ def _seed_cluster_with_members(
     session.flush()
     session.add(UserRole(user_id=maker.id, role_id=steward_role.id))
     session.add(UserRole(user_id=checker.id, role_id=approver_role.id))
-    if admin_actor:
-        session.add(UserRole(user_id=checker.id, role_id=admin_role.id))
-
     sys_a = session.query(SourceSystem).filter_by(source_code="CRM_A").first()
-    session.add(
+    session.add_all(
         UserAccessScope(
-            user_id=checker.id,
+            user_id=user.id,
             entity_type="ACCOUNT",
             access_label=access_label,
             is_active=True,
         )
+        for user in (maker, checker)
     )
     batch = ImportBatch(
         batch_code=f"WB-{uuid.uuid4().hex[:8]}",
@@ -206,58 +223,29 @@ def _seed_cluster_with_members(
         )
     )
 
-    prop = CorrectionProposal(
-        proposal_code=f"CP-{uuid.uuid4().hex[:8]}",
-        canonical_entity_id=entity.id,
-        entity_type="ACCOUNT",
-        change_type=change_type,
-        target_mode="CREATE_NEW" if change_type == "SPLIT" else "NONE",
-        status="PENDING_APPROVAL",
-        snapshot_fingerprint="a" * 64,
-        decision_rationale="Batch correction rationale",
-        before_state_json={},
-        after_preview_json={},
-        persist_must_not_merge=True,
-        proposed_by=maker.id,
-        proposed_at=t0,
-        created_at=t0,
-        updated_at=t0,
-    )
-    session.add(prop)
-    session.flush()
-    task_id = uuid.uuid4()
-    session.execute(
-        ReviewTask.__table__.insert().values(
-            id=task_id,
-            task_code=f"TSK-COR-{uuid.uuid4().hex[:8]}",
-            task_type="CORRECTION_REVIEW",
-            correction_proposal_id=prop.id,
-            status="RESOLVED",
-            created_at=t0,
-            updated_at=t0,
-        )
-    )
-    session.flush()
-    task = session.get(ReviewTask, task_id)
-    dec = ReviewDecision(
-        review_task_id=task.id,
-        subject="entity_identity",
-        decision_type=change_type,
-        proposed_by=maker.id,
-        approved_by=checker.id,
-        proposed_at=t0,
-        approved_at=t0,
-        status="APPROVED",
-        is_active=False,
-        is_latest=True,
-        decision_rationale="Approved batch correction",
-        adjudication_notes="Official approval reason",
-        evidence_snapshot={"batch": True},
-        created_at=t0,
-    )
-    session.add(dec)
-    session.flush()
     session.commit()
+    if moving_indices is None:
+        moving_indices = range(1, count) if change_type == "SPLIT" else range(count)
+    service = W08CorrectionService()
+    created = service.create_proposal(
+        session,
+        proposer_user_id=maker.id,
+        request=W08CorrectionCreateRequest(
+            canonical_entity_id=entity.id,
+            change_type=change_type,
+            source_record_ids=[records[i].id for i in moving_indices],
+            decision_rationale="Batch correction rationale",
+        ),
+    )
+    approved = service.adjudicate_proposal(
+        session,
+        proposal_id=uuid.UUID(created.proposal_id),
+        checker_user_id=checker.id,
+        request=W08CorrectionAdjudicateRequest(action="APPROVE", decision_reason="Official approval reason"),
+    )
+    if admin_actor:
+        session.add(UserRole(user_id=checker.id, role_id=admin_role.id))
+        session.commit()
 
     return {
         "maker": maker,
@@ -268,9 +256,10 @@ def _seed_cluster_with_members(
         "memberships": memberships,
         "fields": fields,
         "export_job": export_job,
-        "proposal": prop,
-        "task": task,
-        "decision": dec,
+        "proposal": session.get(CorrectionProposal, uuid.UUID(created.proposal_id)),
+        "task": session.get(ReviewTask, uuid.UUID(created.task_id)),
+        "decision": session.get(ReviewDecision, uuid.UUID(approved.decision_id)),
+        "batch": batch,
     }
 
 
@@ -279,7 +268,7 @@ def test_w08_batch_partial_split_3_to_1_and_2_with_single_timestamp_and_cross_co
     marks old memberships SUPERSEDED, creates 1 new opaque ACTIVE entity, creates MUST_NOT_MERGE
     strictly for (A,B) and (A,C) (NOT (B,C)), and invalidates only moving fields.
     """
-    _, _, s = batch_db
+    db_path, _, s = batch_db
     fx = _seed_cluster_with_members(s, count=3, change_type="SPLIT")
     svc = TemporalReversalPersistence()
 
@@ -302,7 +291,18 @@ def test_w08_batch_partial_split_3_to_1_and_2_with_single_timestamp_and_cross_co
         persist_must_not_merge=True,
     )
 
-    res = svc.apply_temporal_correction_batch(s, cmd)
+    manifest_uuids = iter((uuid.UUID(int=2), uuid.UUID(int=1)))
+    tied_at = datetime.now(timezone.utc)
+
+    def tie_manifest_timestamps(_mapper, _connection, row):
+        row.id = next(manifest_uuids)
+        row.created_at = tied_at
+
+    event.listen(ChangedMappingManifest, "before_insert", tie_manifest_timestamps)
+    try:
+        res = svc.apply_temporal_correction_batch(s, cmd)
+    finally:
+        event.remove(ChangedMappingManifest, "before_insert", tie_manifest_timestamps)
     s.commit()
 
     assert not res.idempotent_replay
@@ -311,6 +311,9 @@ def test_w08_batch_partial_split_3_to_1_and_2_with_single_timestamp_and_cross_co
     assert res.new_canonical_code.startswith("CAN-ACC-")
     assert len(res.closed_membership_ids) == 2
     assert len(res.created_membership_ids) == 2
+    assert fx["proposal"].status == "EXECUTED"
+    assert fx["proposal"].executed_at == res.batch_effective_at
+    assert res.manifest_ids == [str(uuid.UUID(int=1)), str(uuid.UUID(int=2))]
 
     # Check single shared UTC timestamp & SUPERSEDED on old SPLIT memberships
     t_eff = res.batch_effective_at
@@ -348,9 +351,12 @@ def test_w08_batch_partial_split_3_to_1_and_2_with_single_timestamp_and_cross_co
     assert s.query(CanonicalField).count() == 3
 
     # Replay idempotency returns same result, and mismatch raises REPLAY_MISMATCH
+    before_replay = _correction_rows(db_path)
     replay = svc.apply_temporal_correction_batch(s, cmd)
     assert replay.idempotent_replay is True
     assert replay.manifest_ids == res.manifest_ids
+    s.commit()
+    assert _correction_rows(db_path) == before_replay
 
     with pytest.raises(ReversalConflictError) as mismatch:
         svc.apply_temporal_correction_batch(
@@ -505,7 +511,7 @@ def test_w08_batch_rollback_on_stale_second_item_and_admin_forbidden(batch_db):
 def test_w08_batch_revoked_actor_blocked_before_replay(batch_db):
     """SEC 02: Revoked user returns ACTOR_REVOKED even on replay."""
     _, _, s = batch_db
-    fx = _seed_cluster_with_members(s, count=2, change_type="UNLINK")
+    fx = _seed_cluster_with_members(s, count=2, change_type="UNLINK", moving_indices=[1])
     svc = TemporalReversalPersistence()
     cmd = BatchTemporalCorrectionCommand(
         source_canonical_entity_id=fx["entity"].id,
@@ -539,3 +545,195 @@ def test_w08_batch_revoked_actor_blocked_before_replay(batch_db):
     with pytest.raises(ReversalAuthorizationError) as revoked_err:
         svc.apply_temporal_correction_batch(s, cmd)
     assert revoked_err.value.code == "ACTOR_REVOKED"
+
+
+CORRECTION_TABLES = (
+    "canonical_entities", "canonical_memberships", "canonical_fields", "canonical_field_provenance",
+    "source_records", "source_record_versions", "correction_proposals", "correction_proposal_items",
+    "review_tasks", "review_decisions", "export_jobs", "export_manifest_items",
+    "changed_mapping_manifests", "pair_decision_constraints", "audit_events",
+)
+
+
+def _correction_rows(db_path):
+    with closing(sqlite3.connect(db_path)) as db:
+        return {table: db.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() for table in CORRECTION_TABLES}
+
+
+def _correction_state(engine):
+    with engine.connect() as db:
+        return {table: db.execute(text(f"SELECT * FROM {table} ORDER BY id")).all() for table in CORRECTION_TABLES}
+
+
+def _batch_command(fixture):
+    return BatchTemporalCorrectionCommand(
+        source_canonical_entity_id=fixture["entity"].id,
+        change_type=fixture["decision"].decision_type,
+        items=[
+            BatchCorrectionItem(record.id, membership.id, version.id)
+            for record, membership, version in zip(
+                fixture["records"][1:], fixture["memberships"][1:], fixture["versions"][1:]
+            )
+        ],
+        reason=fixture["decision"].adjudication_notes,
+        actor_user_id=fixture["checker"].id,
+        actor_username=fixture["checker"].username,
+        review_decision_id=fixture["decision"].id,
+    )
+
+
+def _replace_membership(session, old, entity_id):
+    effective_at = datetime.now(timezone.utc)
+    old.status = "SUPERSEDED"
+    old.valid_to = effective_at
+    session.flush()
+    replacement = CanonicalMembership(
+        canonical_entity_id=entity_id,
+        source_record_id=old.source_record_id,
+        source_record_version_id=old.source_record_version_id,
+        entity_type=old.entity_type,
+        valid_from=effective_at,
+        status="USABLE",
+    )
+    session.add(replacement)
+    session.flush()
+    return replacement
+
+
+@pytest.mark.parametrize("mismatch", ["task", "proposal", "entity", "action", "membership", "version"])
+def test_direct_batch_rejects_mismatched_approval_without_writes(batch_db, mismatch):
+    _, engine, session = batch_db
+    fixture = _seed_cluster_with_members(session)
+    cmd = _batch_command(fixture)
+    first, second = cmd.items
+    if mismatch == "task":
+        run = MatchingRun(run_code="WRONG-TASK-RUN", entity_pool="ACCOUNT", status="COMPLETED")
+        session.add(run)
+        session.flush()
+        left, right = sorted((first.source_record_id, second.source_record_id))
+        pair = CandidatePair(
+            matching_run_id=run.id,
+            left_source_record_id=left,
+            right_source_record_id=right,
+            entity_type="ACCOUNT",
+            total_score=95.0,
+            decision_tier="HIGH_CONFIDENCE",
+            proposed_category="MERGE_CANDIDATE",
+        )
+        session.add(pair)
+        session.flush()
+        tasks = ReviewTask.__table__
+        session.execute(tasks.update().where(tasks.c.id == fixture["task"].id).values(
+            task_type="PAIR_REVIEW", candidate_pair_id=pair.id, correction_proposal_id=None,
+        ))
+    elif mismatch == "proposal":
+        other = CorrectionProposal(
+            proposal_code="UNRELATED-PROPOSAL",
+            canonical_entity_id=fixture["entity"].id,
+            entity_type="ACCOUNT",
+            change_type="SPLIT",
+            target_mode="CREATE_NEW",
+            snapshot_fingerprint="a" * 64,
+            decision_rationale="An unrelated proposal",
+            proposed_by=fixture["maker"].id,
+            before_state_json={},
+            after_preview_json={},
+        )
+        session.add(other)
+        session.flush()
+        tasks = ReviewTask.__table__
+        session.execute(tasks.update().where(tasks.c.id == fixture["task"].id).values(correction_proposal_id=other.id))
+    elif mismatch == "entity":
+        unrelated = _batch_command(_seed_cluster_with_members(session))
+        cmd = replace(cmd, source_canonical_entity_id=unrelated.source_canonical_entity_id, items=unrelated.items)
+    elif mismatch == "action":
+        cmd = replace(cmd, change_type="UNLINK")
+    elif mismatch == "membership":
+        replacement = _replace_membership(session, fixture["memberships"][1], fixture["entity"].id)
+        cmd = replace(cmd, items=[replace(first, expected_active_membership_id=replacement.id), second])
+    else:
+        record = fixture["records"][1]
+        payload = {"legal_name": "Changed after approval"}
+        version, created = save_version(
+            session, record, batch_id=fixture["batch"].id, payload=payload,
+            checksum=payload_checksum(payload), row_anchor_hash=uuid.uuid4().hex,
+        )
+        assert created
+        session.flush()
+        cmd = replace(cmd, items=[replace(first, expected_source_record_version_id=version.id), second])
+        # Even rewriting the mutable item to agree with the current version cannot change the approved pins.
+        session.query(CorrectionProposalItem).filter_by(
+            correction_proposal_id=fixture["proposal"].id, source_record_id=record.id,
+        ).one().expected_source_record_version_id = version.id
+    session.commit()
+
+    before = _correction_state(engine)
+    with pytest.raises(ReversalConflictError) as exc:
+        TemporalReversalPersistence().apply_temporal_correction_batch(session, cmd)
+    assert exc.value.code == "APPROVAL_BINDING_MISMATCH"
+    session.commit()
+    assert _correction_state(engine) == before
+
+
+def test_direct_batch_rejects_same_count_staying_member_replacement(batch_db):
+    _, engine, session = batch_db
+    fixture = _seed_cluster_with_members(session)
+    donor = _seed_cluster_with_members(session)
+    entity_id = fixture["entity"].id
+    staying = fixture["memberships"][0]
+    staying.status = "SUPERSEDED"
+    staying.valid_to = datetime.now(timezone.utc)
+    _replace_membership(session, donor["memberships"][0], entity_id)
+    session.commit()
+    assert session.query(CanonicalMembership).filter_by(
+        canonical_entity_id=entity_id, status="USABLE", valid_to=None,
+    ).count() == 3
+
+    before = _correction_state(engine)
+    with pytest.raises(ReversalStaleMappingError) as exc:
+        TemporalReversalPersistence().apply_temporal_correction_batch(session, _batch_command(fixture))
+    assert exc.value.code == "STALE_PROPOSAL_STATE"
+    session.commit()
+    assert _correction_state(engine) == before
+
+    with pytest.raises(ActivationConflictError) as exc:
+        CanonicalActivationApiService().resolve_and_activate_decision(
+            session,
+            decision_id=fixture["decision"].id,
+            caller_user_id=str(fixture["checker"].id),
+            raw_body={
+                "expected_proposal_id": str(fixture["proposal"].id),
+                "expected_snapshot_fingerprint": fixture["proposal"].snapshot_fingerprint,
+            },
+        )
+    assert exc.value.code == "STALE_PROPOSAL_STATE"
+    session.commit()
+    assert _correction_state(engine) == before
+
+
+@pytest.mark.parametrize("audit_fails", [False, True])
+def test_batch_rollback_covers_execution_state_and_correction_writes(batch_db, monkeypatch, audit_fails):
+    db_path, _, session = batch_db
+    fixture = _seed_cluster_with_members(session)
+    command = _batch_command(fixture)
+    before = _correction_rows(db_path)
+    service = TemporalReversalPersistence()
+    if audit_fails:
+        append = service._append_audit_event
+
+        def fail_after_activation_audit(session, **kwargs):
+            event = append(session, **kwargs)
+            if event.event_type == "W08_CORRECTION_ACTIVATED":
+                raise RuntimeError("Injected activation audit failure")
+            return event
+
+        monkeypatch.setattr(service, "_append_audit_event", fail_after_activation_audit)
+        with pytest.raises(RuntimeError, match="Injected activation audit failure"):
+            service.apply_temporal_correction_batch(session, command)
+        session.commit()
+    else:
+        service.apply_temporal_correction_batch(session, command)
+        assert fixture["proposal"].status == "EXECUTED"
+        session.rollback()
+    assert fixture["proposal"].status == "APPROVED"
+    assert _correction_rows(db_path) == before

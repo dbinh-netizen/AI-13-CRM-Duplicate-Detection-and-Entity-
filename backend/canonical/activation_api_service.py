@@ -17,7 +17,8 @@ Responsibilities:
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Set, Tuple
+from itertools import combinations
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 from uuid import UUID
 
 from sqlalchemy import and_, select
@@ -44,6 +45,7 @@ from backend.canonical.correction_service import (
     W08CorrectionService,
 )
 from backend.canonical.registry_service import _entity_has_restricted_records, _is_access_label_permitted
+from backend.canonical.reversal_persistence import is_retryable_lock_error
 from backend.canonical.snapshot_transactions import reserve_sqlite_writer
 from backend.models.access_control import User, UserSecurityState
 from backend.models.canonical import CanonicalEntity, CanonicalMembership
@@ -53,7 +55,6 @@ from backend.models.intake import SourceRecord, SourceRecordVersion
 from backend.models.matching import CandidatePair, CandidatePairEvidence
 from backend.models.review import (
     CandidateClusterMember,
-    PairDecisionConstraint,
     ReviewDecision,
     ReviewTask,
 )
@@ -66,6 +67,7 @@ from backend.review.evidence_snapshot import (
     verify_active_db_user_with_security_state,
     verify_entity_full_access_scope,
 )
+from backend.review.pair_protection import protected_pairs
 from backend.review.security import verify_independent_approver
 from backend.review.snapshots import approved_snapshot
 from backend.review.task_transactions import lock_review_task
@@ -134,14 +136,23 @@ class CanonicalActivationApiService:
         caller_user_id: str,
         raw_body: Optional[Dict[str, Any]] = None,
     ) -> Union[CanonicalActivationResponse, W08CorrectionActivationResponse]:
-        """Mutually exclusive W07 / W08 Activation Resolver.
+        """Authorize and dispatch activation before either workflow acquires write locks."""
+        try:
+            return self._dispatch_activation(session, decision_id, caller_user_id, raw_body)
+        except OperationalError as exc:
+            session.rollback()
+            if is_retryable_lock_error(exc):
+                raise ActivationConflictError(
+                    "CONCURRENT_ACTIVATION_BUSY", "Concurrent activation prevented safe validation; retry shortly.",
+                ) from exc
+            raise
+        except Exception:
+            session.rollback()
+            raise
 
-        Security order:
-        1. Immediate UserSecurityState revocation check -> 401 ACTOR_REVOKED.
-        2. Coarse DB RBAC check before touching decision state -> 403.
-        3. Minimal locked linkage lookup (ReviewDecision / ReviewTask / CorrectionProposal).
-        4. Branch discrimination (W07 Pair vs W08 Correction) enforcing strict scope BEFORE state/replay/422.
-        """
+    def _dispatch_activation(
+        self, session: Session, decision_id: UUID, caller_user_id: str, raw_body: Optional[Dict[str, Any]],
+    ) -> Union[CanonicalActivationResponse, W08CorrectionActivationResponse]:
         body = raw_body if raw_body is not None else {}
         if not isinstance(body, dict):
             raise ActivationValidationError(
@@ -160,8 +171,6 @@ class CanonicalActivationApiService:
         except ValueError:
             raise ActivationRevokedError("ACTOR_INACTIVE", "Invalid authenticated user identifier.")
 
-        reserve_sqlite_writer(session)
-
         # Coarse RBAC gate before revealing 404 or decision state
         try:
             verify_active_db_user(
@@ -174,54 +183,15 @@ class CanonicalActivationApiService:
         except PermissionError as exc:
             raise ActivationAuthError("FORBIDDEN", str(exc)) from exc
 
-        try:
-            decision = session.execute(
-                select(ReviewDecision)
-                .where(ReviewDecision.id == decision_id)
-                .with_for_update(nowait=True)
-            ).scalar_one_or_none()
-        except OperationalError as exc:
-            if getattr(exc.orig, "pgcode", None) in ("55P03", "40P01", "40001"):
-                raise ActivationConflictError(
-                    "CONCURRENT_ACTIVATION_BUSY",
-                    "Decision row is locked by another activation transaction; retry shortly.",
-                ) from exc
-            raise
-
+        # Decisions are append-only. Their type can be read before a workflow chooses its lock order.
+        decision = session.get(ReviewDecision, decision_id, populate_existing=True)
         if decision is None:
             raise ActivationNotFoundError(
                 "REVIEW_DECISION_NOT_FOUND",
                 f"ReviewDecision '{decision_id}' was not found.",
             )
 
-        task = session.execute(
-            select(ReviewTask)
-            .where(ReviewTask.id == decision.review_task_id)
-            .with_for_update()
-        ).scalar_one_or_none()
-        linked_proposal = session.execute(
-            select(CorrectionProposal)
-            .where(CorrectionProposal.review_decision_id == decision.id)
-            .with_for_update()
-        ).scalar_one_or_none()
-
-        task_corr_prop_id = (
-            session.execute(
-                select(ReviewTask.__table__.c.correction_proposal_id).where(ReviewTask.id == task.id)
-            ).scalar_one_or_none()
-            if task is not None
-            else None
-        )
-
-        # Branch 1: W07 Pair / Cluster Decision
         if decision.decision_type in {"DUPLICATE", "MERGE", "DISTINCT"}:
-            if linked_proposal is not None or task_corr_prop_id is not None or (
-                task is not None and task.task_type == "CORRECTION_REVIEW"
-            ):
-                raise ActivationConflictError(
-                    "ACTIVATION_BRANCH_CORRUPTION",
-                    "W07 decision is unexpectedly linked to a W08 CorrectionProposal.",
-                )
             forbidden_w08 = sorted(set(body.keys()) & _W08_ONLY_FIELDS)
             if forbidden_w08:
                 raise ActivationValidationError(
@@ -240,7 +210,6 @@ class CanonicalActivationApiService:
                 request=w07_req,
             )
 
-        # Branch 2: W08 Correction Decision (SPLIT / UNLINK)
         if decision.decision_type in {"SPLIT", "UNLINK"}:
             # Strict W08 Security BEFORE revealing binding corruption, replay, or stale state
             try:
@@ -256,6 +225,11 @@ class CanonicalActivationApiService:
             except PermissionError as exc:
                 raise ActivationAuthError("FORBIDDEN", str(exc)) from exc
 
+            # This is a read-only scope/contract check. Batch persistence locks and revalidates the linkage.
+            linked_proposal = session.scalar(
+                select(CorrectionProposal).where(CorrectionProposal.review_decision_id == decision.id)
+                .execution_options(populate_existing=True)
+            )
             if linked_proposal is not None:
                 try:
                     verify_entity_full_access_scope(
@@ -280,6 +254,10 @@ class CanonicalActivationApiService:
                     "Self-activation is prohibited: the proposal creator cannot activate this decision.",
                 )
 
+            task, task_corr_prop_id = session.execute(
+                select(ReviewTask, ReviewTask.__table__.c.correction_proposal_id)
+                .where(ReviewTask.id == decision.review_task_id).execution_options(populate_existing=True)
+            ).one_or_none() or (None, None)
             if (
                 linked_proposal is None
                 or task is None
@@ -360,20 +338,8 @@ class CanonicalActivationApiService:
             except PermissionError as exc:
                 raise ActivationAuthError("FORBIDDEN", str(exc)) from exc
 
-            # 2. Load & lock ReviewDecision + ReviewTask
-            try:
-                decision = session.execute(
-                    select(ReviewDecision)
-                    .where(ReviewDecision.id == decision_id)
-                    .with_for_update()
-                ).scalar_one_or_none()
-            except OperationalError as exc:
-                if getattr(exc.orig, "pgcode", None) == "55P03":
-                    raise ActivationConflictError(
-                        "CONCURRENT_ACTIVATION_BUSY",
-                        "Decision row is locked by another activation transaction; retry shortly.",
-                    ) from exc
-                raise
+            # W07 waits for the decision; the PR31 helper takes the pair advisory lock before the task.
+            decision = session.get(ReviewDecision, decision_id, with_for_update=True, populate_existing=True)
 
             if decision is None:
                 raise ActivationNotFoundError(
@@ -386,6 +352,17 @@ class CanonicalActivationApiService:
                 raise ActivationConflictError(
                     "REVIEW_TASK_MISSING",
                     "Associated ReviewTask for this decision no longer exists.",
+                )
+            task_proposal_id = session.scalar(
+                select(ReviewTask.__table__.c.correction_proposal_id).where(ReviewTask.id == task.id)
+            )
+            linked_proposal_id = session.scalar(
+                select(CorrectionProposal.id).where(CorrectionProposal.review_decision_id == decision.id)
+            )
+            if task.task_type == "CORRECTION_REVIEW" or task_proposal_id is not None or linked_proposal_id is not None:
+                raise ActivationConflictError(
+                    "ACTIVATION_BRANCH_CORRUPTION",
+                    "W07 decision is unexpectedly linked to a W08 CorrectionProposal.",
                 )
 
             # 3. Collect target source records + affected entities and enforce fail-closed access_label
@@ -521,9 +498,7 @@ class CanonicalActivationApiService:
                 decision=decision,
                 results=results,
             )
-            session.commit()
-
-            return CanonicalActivationResponse(
+            response = CanonicalActivationResponse(
                 contract_status="PROPOSED_W07",
                 decision_id=str(decision.id),
                 review_task_id=str(task.id),
@@ -532,9 +507,11 @@ class CanonicalActivationApiService:
                 activation_status="ACTIVATED",
                 activated_entities=activated_views,
             )
+            session.commit()
+            return response
         except OperationalError as exc:
             session.rollback()
-            if getattr(exc.orig, "pgcode", None) in ("55P03", "40P01", "40001"):
+            if is_retryable_lock_error(exc):
                 raise ActivationConflictError(
                     "CONCURRENT_ACTIVATION_BUSY",
                     "Concurrent activation prevented safe validation; retry shortly.",
@@ -897,21 +874,10 @@ class CanonicalActivationApiService:
             pair.right_source_record_id,
         })
 
-        conflict = session.execute(
-            select(PairDecisionConstraint.id)
-            .where(
-                PairDecisionConstraint.is_active.is_(True),
-                PairDecisionConstraint.constraint_type == "MUST_NOT_MERGE",
-                PairDecisionConstraint.source_record_a_id.in_(member_ids),
-                PairDecisionConstraint.source_record_b_id.in_(member_ids),
-            )
-            .limit(1)
-        ).scalar_one_or_none()
-
-        if conflict is not None:
+        if protected_pairs(session, set(combinations(sorted(member_ids), 2))):
             raise ActivationConflictError(
                 "CANONICAL_MEMBERSHIP_CONFLICT",
-                "Activation blocked by an active MUST_NOT_MERGE constraint within the resulting canonical membership.",
+                "The resulting canonical membership would violate MUST_NOT_MERGE protection or a persisted separation.",
             )
 
     @staticmethod

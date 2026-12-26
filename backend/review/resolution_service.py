@@ -9,10 +9,8 @@ Key Responsibilities:
    - Updates old cluster status to `SPLIT`, marks old memberships `REMOVED`.
    - Creates new candidate clusters with new codes and active members.
    - Enforces pool homogeneity (ACCOUNT vs CONTACT separation).
-2. Pair Unlink Management (Identity Reversal):
-   - Decouples two previously linked records with full auditable trail.
-   - Inserts `MUST_NOT_MERGE` constraint into `pair_decision_constraints`.
-   - Preserves historical records without physical deletion.
+2. Legacy Unlink Guard:
+   - Requires approved W06 pair review or W08 canonical correction for production writes.
 3. Conflict Detection & Audit Logging:
    - Identifies transitive contradictions, conflicting constraints, and multi-membership anomalies.
 """
@@ -22,25 +20,28 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Set, Tuple, Union
+from typing import Any, Dict, List, NoReturn, Optional, Set, Union
 from uuid import UUID
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select, and_, or_, desc
+from sqlalchemy import select, and_, desc
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from backend.models.access_control import Role, UserRole, User
+from backend.canonical.reversal_persistence import is_retryable_lock_error
+from backend.canonical.snapshot_transactions import reserve_sqlite_writer
+from backend.models.canonical import CanonicalMembership
 from backend.models.governance import AuditEvent
-from backend.models.intake import MatchingRun, SourceRecord
-from backend.models.matching import CandidatePair
+from backend.models.intake import SourceRecord
 from backend.models.review import (
     CandidateCluster,
     CandidateClusterMember,
     PairDecisionConstraint,
-    ReviewDecision,
-    ReviewTask,
 )
-from backend.review.evidence_snapshot import verify_active_db_user
+from backend.review.evidence_snapshot import (
+    verify_active_db_user_with_security_state,
+    verify_entity_full_access_scope,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +95,10 @@ class ConflictItem(BaseModel):
 # Resolution Service Implementation
 # ---------------------------------------------------------------------------
 
+class LegacyResolutionConflict(Exception):
+    """The requested change requires a different approved workflow."""
+
+
 class ResolutionService:
     """Service orchestrating Cluster Split, Pair Unlink, and Conflict Detection."""
 
@@ -111,33 +116,51 @@ class ResolutionService:
         c_uuid = UUID(str(request.cluster_id))
         a_uuid = UUID(str(approver_user_id))
 
-        # Verify Approver authority & active DB status
-        approver_user, _, _ = verify_active_db_user(
+        approver_user, _, _ = verify_active_db_user_with_security_state(
             session=session,
             user_id=a_uuid,
             required_roles={"APPROVER", "ADMINISTRATOR"},
             required_permissions={"CANONICAL_SPLIT"},
+            forbid_admin=False,
         )
 
-        cluster = session.execute(
+        reserve_sqlite_writer(session)
+        cluster = session.scalar(
             select(CandidateCluster).where(CandidateCluster.id == c_uuid)
-        ).scalar_one_or_none()
+            .with_for_update().execution_options(populate_existing=True)
+        )
+        if cluster is None:
+            raise LookupError(f"CandidateCluster '{request.cluster_id}' not found.")
 
-        if not cluster:
-            raise ValueError(f"CandidateCluster '{request.cluster_id}' not found.")
+        existing_members = session.scalars(
+            select(CandidateClusterMember).where(
+                CandidateClusterMember.candidate_cluster_id == c_uuid,
+                CandidateClusterMember.status == "ACTIVE",
+            ).order_by(CandidateClusterMember.source_record_id)
+            .with_for_update().execution_options(populate_existing=True)
+        ).all()
+        record_ids = [member.source_record_id for member in existing_members]
+        try:
+            locked_ids = session.scalars(
+                select(SourceRecord.id).where(SourceRecord.id.in_(record_ids))
+                .order_by(SourceRecord.id).with_for_update(nowait=True)
+            ).all()
+        except OperationalError as exc:
+            if not is_retryable_lock_error(exc):
+                raise
+            session.rollback()
+            raise LegacyResolutionConflict("Candidate records are busy. Retry the split.") from exc
 
-        # Fetch existing active members
-        existing_members = session.execute(
-            select(CandidateClusterMember)
-            .where(
-                and_(
-                    CandidateClusterMember.candidate_cluster_id == c_uuid,
-                    CandidateClusterMember.status == "ACTIVE",
-                )
+        self._require_record_scope(session, a_uuid, record_ids, known_ids=set(locked_ids))
+        if session.scalar(select(CanonicalMembership.id).where(
+            CanonicalMembership.source_record_id.in_(record_ids),
+            CanonicalMembership.valid_to.is_(None),
+        ).limit(1)) is not None:
+            raise LegacyResolutionConflict(
+                "This cluster has current canonical memberships. Use an approved W08 correction."
             )
-        ).scalars().all()
 
-        existing_member_ids = {str(m.source_record_id) for m in existing_members}
+        existing_member_ids = {str(record_id) for record_id in record_ids}
 
         # Validate that all requested group members exist in the original cluster
         requested_ids: Set[str] = set()
@@ -150,6 +173,8 @@ class ResolutionService:
                         f"Record '{s_id}' in group '{g.group_label}' is not an active member of cluster '{cluster.cluster_code}'."
                     )
                 requested_ids.add(s_id)
+        if requested_ids != existing_member_ids:
+            raise ValueError("Split groups must include every active member of the candidate cluster.")
 
         now_dt = datetime.now(timezone.utc)
 
@@ -223,6 +248,7 @@ class ResolutionService:
             session=session,
             action="SPLIT",
             event_type="CLUSTER_SPLIT",
+            target_type=CandidateCluster.__tablename__,
             target_id=str(cluster.id),
             actor=approver_user.username,
             actor_id=approver_user.id,
@@ -252,153 +278,35 @@ class ResolutionService:
         request: UnlinkPairRequest,
         approver_user_id: Union[str, UUID],
         actor_username: str,
-    ) -> PairDecisionConstraint:
-        """
-        Unlink two records and insert a permanent MUST_NOT_MERGE constraint.
-        Requires active DB user with APPROVER or ADMINISTRATOR role.
-        """
-        id_a = UUID(str(request.source_record_a_id))
-        id_b = UUID(str(request.source_record_b_id))
-        a_uuid = UUID(str(approver_user_id))
-
-        approver_user, _, _ = verify_active_db_user(
+    ) -> NoReturn:
+        """Require approved review for production pair protection."""
+        actor_id = UUID(str(approver_user_id))
+        verify_active_db_user_with_security_state(
             session=session,
-            user_id=a_uuid,
+            user_id=actor_id,
             required_roles={"APPROVER", "ADMINISTRATOR"},
             required_permissions={"DECISION_APPROVE"},
+            forbid_admin=False,
         )
-
+        id_a = UUID(request.source_record_a_id)
+        id_b = UUID(request.source_record_b_id)
         if id_a == id_b:
             raise ValueError("Cannot unlink a record from itself.")
 
-        # Canonical ordering: left < right
-        src_a, src_b = (id_a, id_b) if id_a < id_b else (id_b, id_a)
-
-        # Check existing constraint
-        existing = session.execute(
-            select(PairDecisionConstraint)
-            .where(
-                and_(
-                    PairDecisionConstraint.source_record_a_id == src_a,
-                    PairDecisionConstraint.source_record_b_id == src_b,
-                    PairDecisionConstraint.is_active.is_(True),
-                )
-            )
-        ).scalar_one_or_none()
-
-        now_dt = datetime.now(timezone.utc)
-
-        if existing:
-            existing.constraint_type = "MUST_NOT_MERGE"
-            existing.is_active = True
-            constraint = existing
-        else:
-            # Create a synthetic ReviewDecision record to satisfy foreign key review_decision_id
-            # First find or create a task
-            dummy_task_id = uuid.uuid4()
-            task = ReviewTask(
-                id=dummy_task_id,
-                task_code=f"TSK-UNLINK-{now_dt.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6]}",
-                task_type="PAIR_REVIEW",
-                candidate_pair_id=None,
-                candidate_cluster_id=None,
-                assigned_to=a_uuid,
-                status="RESOLVED",
-                priority="HIGH",
-                created_at=now_dt,
-                updated_at=now_dt,
-            )
-            # Create decision
-            decision_id = uuid.uuid4()
-            # Need a distinct proposed_by to satisfy chk_no_self_approval
-            # Fetch a system or admin user
-            other_user = session.execute(
-                select(User.id).where(User.id != a_uuid).limit(1)
-            ).scalar_one_or_none()
-            if other_user is None:
-                raise ValueError(
-                    "Cannot create unlink decision without a distinct proposer user in database."
-                )
-            proposer_id = other_user
-
-            decision = ReviewDecision(
-                id=decision_id,
-                review_task_id=dummy_task_id,
-                decision_type="DISTINCT",
-                proposed_by=proposer_id,
-                approved_by=a_uuid,
-                proposed_at=now_dt,
-                approved_at=now_dt,
-                status="APPROVED",
-                decision_rationale=f"Unlink action: {request.unlink_reason}",
-                adjudication_notes="Identity Reversal Unlink",
-                created_at=now_dt,
-            )
-            # Note: Because chk_task_target_exclusivity requires either candidate_pair_id or candidate_cluster_id,
-            # we query existing candidate pair if any
-            cand_pair = session.execute(
-                select(CandidatePair.id)
-                .where(
-                    and_(
-                        CandidatePair.left_source_record_id == src_a,
-                        CandidatePair.right_source_record_id == src_b,
-                    )
-                )
-            ).scalar_one_or_none()
-            if cand_pair:
-                task.candidate_pair_id = cand_pair
-            else:
-                any_run = session.execute(select(MatchingRun.id).limit(1)).scalar_one_or_none()
-                if any_run:
-                    src_rec = session.execute(select(SourceRecord.entity_type).where(SourceRecord.id == src_a)).scalar_one_or_none()
-                    pool = src_rec or "ACCOUNT"
-                    new_pair = CandidatePair(
-                        id=uuid.uuid4(),
-                        matching_run_id=any_run,
-                        left_source_record_id=src_a,
-                        right_source_record_id=src_b,
-                        entity_type=pool,
-                        total_score=0.0,
-                        decision_tier="MANUAL_REVIEW",
-                        proposed_category="DISTINCT",
-                    )
-                    session.add(new_pair)
-                    session.flush()
-                    task.candidate_pair_id = new_pair.id
-
-            session.add(task)
-            session.flush()
-            session.add(decision)
-            session.flush()
-
-            constraint = PairDecisionConstraint(
-                id=uuid.uuid4(),
-                source_record_a_id=src_a,
-                source_record_b_id=src_b,
-                constraint_type="MUST_NOT_MERGE",
-                review_decision_id=decision_id,
-                is_active=True,
-                created_at=now_dt,
-            )
-            session.add(constraint)
-
-        self._record_audit(
-            session=session,
-            action="UPDATE",
-            event_type="PAIR_UNLINKED",
-            target_id=f"{src_a}:{src_b}",
-            actor=approver_user.username,
-            actor_id=approver_user.id,
-            details={
-                "source_record_a_id": str(src_a),
-                "source_record_b_id": str(src_b),
-                "unlink_reason": request.unlink_reason,
-                "constraint_type": "MUST_NOT_MERGE",
-            },
+        record_ids = [id_a, id_b]
+        known_ids = set(session.scalars(select(SourceRecord.id).where(SourceRecord.id.in_(record_ids))))
+        self._require_record_scope(session, actor_id, record_ids, known_ids=known_ids)
+        raise LegacyResolutionConflict(
+            "Direct unlink requires an approved W06 pair review or W08 canonical correction."
         )
 
-        session.commit()
-        return constraint
+    @staticmethod
+    def _require_record_scope(
+        session: Session, actor_id: UUID, record_ids: List[UUID], *, known_ids: Set[UUID],
+    ) -> None:
+        if set(record_ids) != known_ids:
+            raise PermissionError("Access denied: Unable to verify scope for every affected record.")
+        verify_entity_full_access_scope(session, actor_id, None, extra_record_ids=record_ids)
 
     def detect_conflicts(
         self,
@@ -463,6 +371,7 @@ class ResolutionService:
         session: Session,
         action: str,
         event_type: str,
+        target_type: str,
         target_id: str,
         actor: str,
         details: Dict[str, Any],
@@ -475,7 +384,7 @@ class ResolutionService:
         last_row = session.execute(
             select(AuditEvent.event_hash, AuditEvent.created_at)
             .where(
-                AuditEvent.target_entity_type == "candidate_clusters",
+                AuditEvent.target_entity_type == target_type,
                 AuditEvent.target_entity_id == target_id,
             )
             .order_by(desc(AuditEvent.created_at), desc(AuditEvent.id))
@@ -491,7 +400,7 @@ class ResolutionService:
             previous_hash=last_event,
             event_type=event_type,
             action=action,
-            target_type="candidate_clusters",
+            target_type=target_type,
             target_id=target_id,
             timestamp_str=now_dt.isoformat(),
             payload=details,
@@ -502,7 +411,7 @@ class ResolutionService:
             event_type=event_type,
             actor_id=UUID(str(actor_id)) if actor_id else None,
             actor_username=actor,
-            target_entity_type="candidate_clusters",
+            target_entity_type=target_type,
             target_entity_id=target_id,
             action=action,
             details_payload=details,

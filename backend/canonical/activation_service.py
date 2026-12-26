@@ -20,6 +20,7 @@ import json
 import logging
 import uuid
 from datetime import datetime, timezone
+from itertools import combinations
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 from uuid import UUID
 
@@ -36,12 +37,12 @@ from backend.models.intake import SourceRecord, SourceRecordVersion, SourceSyste
 from backend.models.matching import CandidatePair, CandidatePairEvidence
 from backend.models.review import (
     CandidateCluster,
-    CandidateClusterMember,
-    PairDecisionConstraint,
     ReviewDecision,
     ReviewTask,
 )
-from backend.review.snapshots import approved_snapshot
+from backend.review.evidence_snapshot import build_cluster_evidence_snapshot
+from backend.review.pair_protection import HOLD_LOST_BLOCKER, PAIR_LOST_BLOCKER, PAIR_ON_HOLD, protected_pairs
+from backend.review.snapshots import approved_snapshot, capture_review_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -146,28 +147,14 @@ class CanonicalActivationService:
         if len(unique_ids) < 2:
             return
 
-        # 1. Active MUST_NOT_MERGE constraint across any pair in the merge set
-        for idx_i in range(len(unique_ids)):
-            for idx_j in range(idx_i + 1, len(unique_ids)):
-                rec_a, rec_b = unique_ids[idx_i], unique_ids[idx_j]
-                blocker = session.execute(
-                    select(PairDecisionConstraint.id).where(
-                        and_(
-                            PairDecisionConstraint.source_record_a_id == rec_a,
-                            PairDecisionConstraint.source_record_b_id == rec_b,
-                            PairDecisionConstraint.constraint_type == "MUST_NOT_MERGE",
-                            PairDecisionConstraint.is_active.is_(True),
-                        )
-                    ).limit(1)
-                ).scalar_one_or_none()
-                if blocker is not None:
-                    raise ValueError(
-                        "Cannot activate DUPLICATE/MERGE: active MUST_NOT_MERGE distinctness constraint exists."
-                    )
+        if protected_pairs(session, set(combinations(unique_ids, 2))):
+            raise ValueError(PAIR_ON_HOLD)
 
         # 2. Blocking conflict on CandidatePair or CandidatePairEvidence
         pairs_to_check: List[CandidatePair] = []
         if candidate_pair is not None:
+            if candidate_pair.proposed_category == HOLD_LOST_BLOCKER:
+                raise ValueError(PAIR_LOST_BLOCKER)
             pairs_to_check.append(candidate_pair)
         else:
             pairs_to_check = list(
@@ -177,7 +164,7 @@ class CanonicalActivationService:
                             CandidatePair.left_source_record_id.in_(unique_ids),
                             CandidatePair.right_source_record_id.in_(unique_ids),
                         )
-                    )
+                    ).execution_options(populate_existing=True)
                 ).scalars().all()
             )
 
@@ -309,21 +296,16 @@ class CanonicalActivationService:
             if cluster.status != "APPROVED" or decision.decision_type not in ("DUPLICATE", "MERGE"):
                 raise ValueError("Only an approved duplicate cluster can activate canonical memberships.")
 
-            members = session.execute(
-                select(CandidateClusterMember).where(
-                    and_(
-                        CandidateClusterMember.candidate_cluster_id == cluster.id,
-                        CandidateClusterMember.status == "ACTIVE",
-                    )
-                ).order_by(CandidateClusterMember.source_record_id).with_for_update()
-            ).scalars().all()
-
-            record_ids = [m.source_record_id for m in members]
-            if (snapshot.target != "cluster" or snapshot.target_id != cluster.id
-                    or len(record_ids) < 2 or snapshot.versions.keys() != set(record_ids)):
-                raise ValueError("Cluster members are missing approved snapshot lineage or have changed; review again.")
+            if snapshot.target != "cluster" or snapshot.target_id != cluster.id or not snapshot.cluster_evidence_fingerprint:
+                raise ValueError("Approved cluster is missing trustworthy snapshot lineage; review again.")
             self._validate_reviewed_versions(session, snapshot.versions, cluster.entity_pool)
+            cluster_snapshot = build_cluster_evidence_snapshot(session, cluster.id, lock=True)
+            record_ids = [UUID(member["source_record_id"]) for member in cluster_snapshot["members"]]
+            if len(record_ids) < 2 or snapshot.versions.keys() != set(record_ids):
+                raise ValueError("Cluster members are missing approved snapshot lineage or have changed; review again.")
             self._enforce_no_merge_blockers(session, record_ids)
+            if capture_review_snapshot(session, task, cluster_snapshot=cluster_snapshot) != snapshot:
+                raise ValueError("Approved cluster evidence has changed or is unverifiable; review again.")
             results = self._activate_cluster_records(
                 session=session,
                 record_ids=record_ids,
@@ -385,9 +367,17 @@ class CanonicalActivationService:
                 session.flush()
             else:
                 canon_entity = session.execute(
-                    select(CanonicalEntity).where(CanonicalEntity.id == canonical_id)
+                    select(CanonicalEntity).where(CanonicalEntity.id == canonical_id).with_for_update()
                 ).scalar_one()
                 canonical_code = canon_entity.canonical_code
+                member_ids = set(session.scalars(select(CanonicalMembership.source_record_id).where(
+                    CanonicalMembership.canonical_entity_id == canonical_id,
+                    CanonicalMembership.status == MembershipStatus.USABLE.value,
+                    CanonicalMembership.valid_to.is_(None),
+                )))
+                member_ids.update((record_id_a, record_id_b))
+                if protected_pairs(session, set(combinations(sorted(member_ids), 2))):
+                    raise ValueError(PAIR_ON_HOLD)
 
             membership_ids = []
             added = False

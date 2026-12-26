@@ -1,16 +1,36 @@
 """W08 Reversible Resolution HTTP API, Security, Replay, W07/W08 Resolver & History Redaction Tests."""
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from threading import Event
+from types import SimpleNamespace
+from uuid import UUID, uuid4
 import uuid
 
 from fastapi.testclient import TestClient
 import pytest
+from sqlalchemy import event, func, select
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session, sessionmaker
 
+from backend.api.canonical_schemas import W08CorrectionAdjudicateRequest
+from backend.canonical import activation_api_service
+from backend.canonical.activation_api_service import CanonicalActivationApiService
+from backend.canonical.correction_service import CorrectionConflictError, W08CorrectionService
+from backend.canonical.reversal_persistence import ReversalConflictError, TemporalReversalPersistence
+from backend.database import get_db
 from backend.models import (
+    AuditEvent,
+    CandidatePair,
+    CandidatePairEvidence,
     CanonicalEntity,
     CanonicalField,
     CanonicalFieldProvenance,
     CanonicalMembership,
+    ChangedMappingManifest,
+    CorrectionProposal,
     ImportBatch,
     PairDecisionConstraint,
     Permission,
@@ -26,7 +46,15 @@ from backend.models import (
     UserSecurityState,
 )
 from backend.review.security import create_access_token, get_password_hash
+from backend.review.task_transactions import lock_review_task
 from backend.services.source_record_versioning import payload_checksum, save_version
+from main import app
+from test_w07_canonical_activation_api import (
+    _hdr, _make_source_pair_task, _make_user, _propose_and_approve_via_http, _seed_rbac,
+)
+from test_w08_batch_reversal_persistence import (
+    _batch_command, _correction_rows, _seed_cluster_with_members, _sqlite_engine,
+)
 
 
 def _seed_w08_actors(session):
@@ -728,3 +756,438 @@ def test_w08_unlink_retires_empty_entity_and_concurrent_adjudicate_returns_409(c
         assert m_data["mapping_status"] == "HISTORICAL_ONLY"
         assert m_data["source_record"]["status"] == "ACTIVE"
         assert all(link["status"] == "RETRACTED" for link in m_data["entity_links"])
+
+
+@pytest.fixture
+def locking_api(tmp_path, sqlite_migrate, monkeypatch):
+    path = tmp_path / "activation-locks.db"
+    sqlite_migrate(path, "head", foreign_keys=True)
+    engine = _sqlite_engine(path)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
+
+    def override_get_db():
+        with sessions() as session:
+            yield session
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, override_get_db)
+    try:
+        with TestClient(app, raise_server_exceptions=False) as client:
+            yield path, engine, sessions, client
+    finally:
+        engine.dispose()
+
+
+def _lock_target(statement):
+    lock = getattr(statement, "_for_update_arg", None)
+    if lock is None:
+        return None
+    sql = str(statement.compile(dialect=postgresql.dialect()))
+    assert "FOR UPDATE" in sql and ("NOWAIT" in sql) == lock.nowait
+    return statement.get_final_froms()[0].name, lock.nowait
+
+
+@contextmanager
+def _inject_lock_error(target, sqlstate):
+    class DriverError(Exception):
+        pgcode = sqlstate
+
+    reached = []
+
+    def fail(state):
+        if _lock_target(state.statement) == target:
+            reached.append(target)
+            raise OperationalError("lock probe", {}, DriverError(sqlstate))
+
+    event.listen(Session, "do_orm_execute", fail)
+    try:
+        yield
+        assert reached == [target]
+    finally:
+        event.remove(Session, "do_orm_execute", fail)
+
+
+def _run_overlapping(database, first, second):
+    """Hold the first SQLite writer until the second reaches BEGIN IMMEDIATE."""
+    _, engine, sessions, _ = database
+    first_locked, second_at_writer, release = Event(), Event(), Event()
+    traces = {"first": [], "second": []}
+
+    def observe_lock(state):
+        worker = state.session.info.get("worker")
+        target = _lock_target(state.statement) if worker else None
+        if target is not None:
+            traces[worker].append(target)
+            if worker == "first" and not first_locked.is_set():
+                first_locked.set()
+                assert release.wait(10)
+
+    def observe_writer(connection, _cursor, sql, _parameters, _context, _many):
+        if connection.info.get("worker") == "second" and sql == "BEGIN IMMEDIATE":
+            second_at_writer.set()
+
+    def run(worker, operation):
+        with sessions() as session:
+            session.info["worker"] = worker
+            session.connection().info["worker"] = worker
+            return operation(session)
+
+    event.listen(Session, "do_orm_execute", observe_lock)
+    event.listen(engine, "before_cursor_execute", observe_writer)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            try:
+                leader = executor.submit(run, "first", first)
+                assert first_locked.wait(10)
+                follower = executor.submit(run, "second", second)
+                assert second_at_writer.wait(10)
+            finally:
+                release.set()
+            return leader.result(timeout=20), follower.result(timeout=20), traces
+    finally:
+        event.remove(Session, "do_orm_execute", observe_lock)
+        event.remove(engine, "before_cursor_execute", observe_writer)
+
+
+def _shared_record_task(session, record, version, pair):
+    now = datetime.now(timezone.utc)
+    payload = dict(version.raw_payload, source_key="LOCK-C")
+    other = SourceRecord(
+        source_system_id=record.source_system_id, import_batch_id=record.import_batch_id,
+        entity_type="ACCOUNT", entity_subtype="COMPANY", entity_level="COMPANY",
+        source_key="LOCK-C", status="ACTIVE", access_label=record.access_label,
+        record_payload=payload, created_at=now - timedelta(seconds=10),
+        updated_at=now - timedelta(seconds=10),
+    )
+    session.add(other)
+    session.flush()
+    checksum = payload_checksum(payload)
+    other_version, _ = save_version(
+        session, other, batch_id=record.import_batch_id, payload=payload,
+        checksum=checksum, row_anchor_hash=checksum,
+    )
+    session.flush()
+    left, right = sorted((version, other_version), key=lambda item: item.source_record_id)
+    second = CandidatePair(
+        matching_run_id=pair.matching_run_id, entity_type="ACCOUNT",
+        left_source_record_id=left.source_record_id, right_source_record_id=right.source_record_id,
+        left_source_record_version_id=left.id, right_source_record_version_id=right.id,
+        total_score=94.0, decision_tier="HIGH", proposed_category="SAME_ENTITY",
+        created_at=now + timedelta(seconds=2),
+    )
+    session.add(second)
+    session.flush()
+    session.add(CandidatePairEvidence(
+        candidate_pair_id=second.id, rule_name="RULE_COMPANY_NAME", field_name="COMPANY_NAME",
+        left_raw_value=payload["legal_name"], right_raw_value=payload["legal_name"],
+        left_normalized_value=payload["legal_name"].upper(), right_normalized_value=payload["legal_name"].upper(),
+        similarity_score=100.0, evidence_direction="POSITIVE", evidence_weight=0.35,
+        explanation="Exact name match.", provenance=f"left={left.id}:right={right.id}:norm_ver=1.0",
+    ))
+    task = ReviewTask(task_code="LOCK-BC", task_type="PAIR_REVIEW", candidate_pair_id=second.id, status="OPEN")
+    session.add(task)
+    session.commit()
+    return task.id, other.id
+
+
+def _w07_approvals(database, overlapping=False):
+    _, _, sessions, client = database
+    with sessions() as session:
+        roles, _ = _seed_rbac(session)
+        maker = _make_user(session, "lock_steward", [roles["DATA_STEWARD"]])
+        checker = _make_user(session, "lock_checker", [roles["APPROVER"]])
+        maker_headers, headers = _hdr(maker, ["DATA_STEWARD"]), _hdr(checker, ["APPROVER"])
+        first, shared, _, version, pair, task = _make_source_pair_task(session, tag="W07-LOCK")
+        task_ids = [task.id]
+        record_ids = {first.id, shared.id}
+        if overlapping:
+            task_id, other_record = _shared_record_task(session, shared, version, pair)
+            task_ids.append(task_id)
+            record_ids.add(other_record)
+        caller = str(checker.id)
+    decisions = []
+    for task_id in task_ids:
+        _, approval = _propose_and_approve_via_http(
+            client, steward_hdr=maker_headers, approver_hdr=headers, task_id=str(task_id),
+        )
+        decisions.append(UUID(approval["decision_id"]))
+    return caller, headers, decisions, record_ids
+
+
+@pytest.mark.parametrize("overlapping", [False, True])
+def test_w07_activation_preserves_blocking_decision_and_pair_first_path(locking_api, monkeypatch, overlapping):
+    _, _, sessions, _ = locking_api
+    caller, _, decisions, record_ids = _w07_approvals(locking_api, overlapping)
+    service = CanonicalActivationApiService()
+    original = activation_api_service.lock_review_task
+    pair_path_calls = []
+
+    def lock_pair_task(session, task_id):
+        pair_path_calls.append(session.info["worker"])
+        return original(session, task_id)
+
+    monkeypatch.setattr(activation_api_service, "lock_review_task", lock_pair_task)
+
+    def activate(session, decision_id):
+        return service.resolve_and_activate_decision(session, decision_id=decision_id, caller_user_id=caller)
+
+    first, second, traces = _run_overlapping(
+        locking_api, lambda session: activate(session, decisions[0]),
+        lambda session: activate(session, decisions[-1]),
+    )
+    assert (first.activation_status, second.activation_status) == (
+        "ACTIVATED", "ACTIVATED" if overlapping else "REUSED",
+    )
+    assert first.activated_entities[0].canonical_entity_id == second.activated_entities[0].canonical_entity_id
+    assert pair_path_calls == ["first", "second"]
+    for trace in traces.values():
+        assert trace[:2] == [("review_decisions", False), ("review_tasks", False)]
+        assert not any(table == "correction_proposals" for table, _ in trace)
+    with sessions() as session:
+        active = session.scalars(select(CanonicalMembership).filter_by(status="USABLE", valid_to=None)).all()
+        assert {row.source_record_id for row in active} == record_ids and len(active) == len(record_ids)
+        assert session.scalar(select(func.count()).select_from(CanonicalEntity)) == 1
+        assert session.scalar(select(func.count()).select_from(AuditEvent).filter_by(event_type="CANONICAL_ACTIVATION")) == len(decisions)
+
+
+def _w08_approval(database):
+    _, _, sessions, _ = database
+    with sessions() as session:
+        fixture = _seed_cluster_with_members(session)
+        checker = fixture["checker"]
+        return (
+            checker.id, _hdr(checker, ["APPROVER"]), fixture["proposal"].id,
+            fixture["decision"].id, _batch_command(fixture),
+        )
+
+
+def _adjudication_body():
+    return {"action": "APPROVE", "decision_reason": "Official approval reason"}
+
+
+@pytest.mark.parametrize("activation_first", [False, True])
+def test_w08_adjudication_replay_and_activation_lock_proposal_first(locking_api, activation_first):
+    path, _, sessions, _ = locking_api
+    checker, _, proposal, decision, _ = _w08_approval(locking_api)
+    before = _correction_rows(path)
+    correction = W08CorrectionService()
+    activation_api = CanonicalActivationApiService()
+
+    def activate(session):
+        return activation_api.resolve_and_activate_decision(
+            session, decision_id=decision, caller_user_id=str(checker),
+        )
+
+    def adjudicate(session):
+        def call():
+            return correction.adjudicate_proposal(
+                session, proposal_id=proposal, checker_user_id=checker,
+                request=W08CorrectionAdjudicateRequest(**_adjudication_body()),
+            )
+        if not activation_first:
+            assert call().idempotent_replay
+        else:
+            with pytest.raises(CorrectionConflictError) as exc:
+                call()
+            assert exc.value.code == "PROPOSAL_ALREADY_EXECUTED"
+            assert not session.in_transaction()
+
+    lead, follower, traces = _run_overlapping(
+        locking_api, activate if activation_first else adjudicate, adjudicate if activation_first else activate,
+    )
+    applied = lead if activation_first else follower
+    assert applied.activation_status == "ACTIVATED"
+    for trace in traces.values():
+        assert trace[:2] == [("correction_proposals", True), ("review_tasks", False)]
+        assert not any(table == "review_decisions" for table, _ in trace)
+    with sessions() as session:
+        assert session.get(CorrectionProposal, proposal).status == "EXECUTED"
+        assert session.scalar(select(func.count()).select_from(ChangedMappingManifest)) == 2
+        assert session.scalar(select(func.count()).select_from(CanonicalMembership)) == 5
+    after = _correction_rows(path)
+    assert len(after["audit_events"]) == len(before["audit_events"]) + 2
+    with sessions() as session:
+        assert activate(session).activation_status == "REUSED"
+    assert _correction_rows(path) == after
+
+
+def test_postgresql_pair_and_batch_lock_statement_order():
+    records = [UUID(int=3), UUID(int=1)]
+    entity = UUID(int=2)
+
+    class LockRecorder:
+        def __init__(self):
+            self.statements = []
+
+        def get_bind(self):
+            return SimpleNamespace(dialect=postgresql.dialect())
+
+        def execute(self, statement, parameters=None):
+            self.statements.append((str(statement.compile(dialect=postgresql.dialect())), parameters))
+            return self
+
+        def scalar(self, statement):
+            self.execute(statement)
+
+        def one_or_none(self):
+            return (*records, "ACCOUNT")
+
+        def all(self):
+            return []
+
+    pair = LockRecorder()
+    lock_review_task(pair, UUID(int=4))
+    scope_read, pair_lock, task_lock = (sql for sql, _ in pair.statements)
+    assert "candidate_pairs" in scope_read and "FOR UPDATE" not in scope_read
+    assert "pg_advisory_xact_lock" in pair_lock
+    assert "review_tasks" in task_lock and "FOR UPDATE" in task_lock
+
+    batch = LockRecorder()
+    persistence = TemporalReversalPersistence()
+    persistence._acquire_locks(batch, records, [entity])
+    *advisory, source_rows, entity_row = batch.statements
+    assert len(advisory) == 3 and all("pg_advisory_xact_lock" in sql for sql, _ in advisory)
+    assert [params["key"] for _, params in advisory] == [
+        persistence._lock_key(identifier) for identifier in (*sorted(records), entity)
+    ]
+    assert "source_records" in source_rows[0] and "FOR UPDATE" in source_rows[0]
+    assert "canonical_entities" in entity_row[0] and "FOR UPDATE" in entity_row[0]
+
+
+@pytest.mark.parametrize("operation, target, sqlstate, status, code", [
+    ("w07", ("review_decisions", False), "55P03", 409, "CONCURRENT_ACTIVATION_BUSY"),
+    ("w08", ("correction_proposals", True), "55P03", 409, "CONCURRENT_ACTIVATION_BUSY"),
+    ("w08", ("canonical_memberships", False), "40P01", 409, "CONCURRENT_ACTIVATION_BUSY"),
+    ("adjudicate", ("correction_proposals", True), "55P03", 409, "CONCURRENT_ADJUDICATION_BUSY"),
+    ("adjudicate", ("review_tasks", False), "40P01", 409, "CONCURRENT_ADJUDICATION_BUSY"),
+    ("adjudicate", ("review_tasks", False), "42P01", 500, None),
+])
+def test_lock_error_http_response_rollback_and_retry(locking_api, operation, target, sqlstate, status, code):
+    path, _, _, client = locking_api
+    if operation == "w07":
+        _, headers, decisions, _ = _w07_approvals(locking_api)
+        endpoint = f"/api/canonical/decisions/{decisions[0]}/activate"
+        body = {}
+    else:
+        _, headers, proposal, decision, _ = _w08_approval(locking_api)
+        endpoint = (
+            f"/api/review/corrections/{proposal}/adjudicate" if operation == "adjudicate"
+            else f"/api/canonical/decisions/{decision}/activate"
+        )
+        body = _adjudication_body() if operation == "adjudicate" else {}
+
+    before = _correction_rows(path)
+    with _inject_lock_error(target, sqlstate):
+        failed = client.post(endpoint, json=body, headers=headers)
+    assert failed.status_code == status, failed.text
+    if code is not None:
+        assert failed.json()["detail"]["code"] == code
+    assert _correction_rows(path) == before
+
+    retried = client.post(endpoint, json=body, headers=headers)
+    assert retried.status_code == 200, retried.text
+    if operation == "adjudicate":
+        assert retried.json()["idempotent_replay"] is True
+        assert _correction_rows(path) == before
+    else:
+        assert retried.json()["activation_status"] == "ACTIVATED"
+        after = _correction_rows(path)
+        replay = client.post(endpoint, json=body, headers=headers)
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["activation_status"] == "REUSED"
+        assert _correction_rows(path) == after
+
+
+def test_direct_batch_rolls_back_outer_transaction_on_deadlock_after_writes(locking_api, monkeypatch):
+    path, _, sessions, _ = locking_api
+    _, _, _, _, command = _w08_approval(locking_api)
+    before = _correction_rows(path)
+    service = TemporalReversalPersistence()
+    append = service._append_audit_event
+
+    class Deadlock(Exception):
+        pgcode = "40P01"
+
+    def deadlock_after_audit(session, **kwargs):
+        audit = append(session, **kwargs)
+        if audit.event_type == "W08_CORRECTION_ACTIVATED":
+            raise OperationalError("audit write probe", {}, Deadlock())
+        return audit
+
+    with sessions() as session:
+        with monkeypatch.context() as patch:
+            patch.setattr(service, "_append_audit_event", deadlock_after_audit)
+            with pytest.raises(ReversalConflictError) as exc:
+                service.apply_temporal_correction_batch(session, command)
+            assert exc.value.code == "CONCURRENT_ACTIVATION_BUSY"
+            assert not session.in_transaction()
+            assert _correction_rows(path) == before
+        assert not service.apply_temporal_correction_batch(session, command).idempotent_replay
+        session.commit()
+        after = _correction_rows(path)
+        assert service.apply_temporal_correction_batch(session, command).idempotent_replay
+        session.commit()
+        assert _correction_rows(path) == after
+
+
+def test_batch_retries_if_scope_grows_instead_of_locking_more_records(locking_api, monkeypatch):
+    path, _, sessions, _ = locking_api
+    _, _, _, _, command = _w08_approval(locking_api)
+    before = _correction_rows(path)
+    persistence = TemporalReversalPersistence()
+    original_scope = persistence._batch_scope_record_ids
+    original_lock = persistence._acquire_locks
+    all_lock_calls = []
+    extra_record = uuid4()
+
+    def acquire(session, record_ids, entity_ids):
+        all_lock_calls.append((set(record_ids), tuple(entity_ids)))
+        return original_lock(session, record_ids, entity_ids)
+
+    def growing_scope(session, entity_id):
+        scope = original_scope(session, entity_id)
+        return scope | {extra_record} if all_lock_calls else scope
+
+    with sessions() as session:
+        with monkeypatch.context() as patch:
+            patch.setattr(persistence, "_acquire_locks", acquire)
+            patch.setattr(persistence, "_batch_scope_record_ids", growing_scope)
+            with pytest.raises(ReversalConflictError) as exc:
+                persistence.apply_temporal_correction_batch(session, command)
+            assert exc.value.code == "CONCURRENT_ACTIVATION_BUSY"
+            assert not session.in_transaction()
+            assert len(all_lock_calls) == 1
+            assert all_lock_calls[0][1] == (command.source_canonical_entity_id,)
+            assert extra_record not in all_lock_calls[0][0]
+            assert {item.source_record_id for item in command.items} < all_lock_calls[0][0]
+            assert _correction_rows(path) == before
+        assert not persistence.apply_temporal_correction_batch(session, command).idempotent_replay
+        session.commit()
+
+
+def test_w08_serialization_failure_at_commit_rolls_back_and_retries(locking_api):
+    path, _, _, client = locking_api
+    _, headers, _, decision, _ = _w08_approval(locking_api)
+    endpoint = f"/api/canonical/decisions/{decision}/activate"
+    before = _correction_rows(path)
+    calls = []
+
+    class SerializationFailure(Exception):
+        pgcode = "40001"
+
+    def fail_commit(session):
+        if not session.in_nested_transaction():
+            calls.append(True)
+            raise OperationalError("commit probe", {}, SerializationFailure())
+
+    event.listen(Session, "before_commit", fail_commit)
+    try:
+        failed = client.post(endpoint, json={}, headers=headers)
+    finally:
+        event.remove(Session, "before_commit", fail_commit)
+
+    assert calls == [True]
+    assert failed.status_code == 409, failed.text
+    assert failed.json()["detail"]["code"] == "CONCURRENT_ACTIVATION_BUSY"
+    assert _correction_rows(path) == before
+    retried = client.post(endpoint, json={}, headers=headers)
+    assert retried.status_code == 200 and retried.json()["activation_status"] == "ACTIVATED"

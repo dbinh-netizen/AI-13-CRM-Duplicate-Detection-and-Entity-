@@ -6,12 +6,23 @@ và không tự động kích hoạt CanonicalEntity / CanonicalMembership.
 
 from __future__ import annotations
 
-import pytest
+from datetime import datetime, timezone
+from uuid import UUID
 
-from backend.models.access_control import Permission, Role, RolePermission, User, UserRole
+import pytest
+from sqlalchemy import select
+
+from backend.matching.matching_run_service import generate_event_hash
+from backend.models.access_control import (
+    Permission, Role, RolePermission, User, UserAccessScope, UserRole, UserSecurityState,
+)
 from backend.models.canonical import CanonicalEntity, CanonicalMembership
+from backend.models.governance import AuditEvent, ChangedMappingManifest
+from backend.models.intake import SourceRecord
 from backend.models.matching import CandidatePair, CandidatePairEvidence
-from backend.models.review import PairDecisionConstraint, ReviewDecision, ReviewTask
+from backend.models.review import (
+    CandidateCluster, CandidateClusterMember, PairDecisionConstraint, ReviewDecision, ReviewTask,
+)
 from backend.review.security import create_access_token, get_password_hash
 from test_candidate_api import candidate_data
 
@@ -217,18 +228,151 @@ def test_unlink_pair_enforces_approver_rbac(client, db_session, safety_actors):
     assert bad_res.status_code == 403, bad_res.text
     assert db_session.query(PairDecisionConstraint).count() == 0
 
-    ok_res = client.post(
+    task_id = safety_actors["task_id"]
+    proposal = client.post(
+        f"/api/review/tasks/{task_id}/proposal",
+        headers=safety_actors["steward_headers"],
+        json={
+            "task_id": task_id,
+            "decision_type": "DISTINCT",
+            "decision_rationale": "Steward independently verified distinct identities.",
+        },
+    )
+    assert proposal.status_code == 200, proposal.text
+    approval = client.post(
+        f"/api/review/tasks/{task_id}/adjudicate",
+        headers=safety_actors["approver_headers"],
+        json={"task_id": task_id, "action": "APPROVE"},
+    )
+    assert approval.status_code == 200, approval.text
+    decision = db_session.query(ReviewDecision).one()
+    assert (str(decision.proposed_by), str(decision.approved_by)) == (
+        safety_actors["steward_id"], safety_actors["approver_id"],
+    )
+    assert decision.status == "APPROVED" and decision.decision_type == "DISTINCT"
+    constraint = db_session.query(PairDecisionConstraint).one()
+    assert constraint.review_decision_id == decision.id and constraint.is_active
+    audit = db_session.query(AuditEvent).filter_by(event_type="DECISION_APPROVED").one()
+    assert (audit.target_entity_type, audit.target_entity_id) == ("review_decisions", str(decision.id))
+    db_session.add(UserAccessScope(
+        user_id=decision.approved_by, entity_type="ACCOUNT", access_label="internal_sales",
+    ))
+    db_session.commit()
+    watched = (PairDecisionConstraint, ReviewDecision, ReviewTask, AuditEvent)
+    before = [db_session.execute(select(model.__table__).order_by(model.id)).all() for model in watched]
+    denied = client.post(
         "/api/review/pairs/unlink",
         headers=safety_actors["approver_headers"],
         json={
             "source_record_a_id": safety_actors["left_record_id"],
             "source_record_b_id": safety_actors["right_record_id"],
-            "unlink_reason": "Verified unrelated entities by independent approver.",
+            "unlink_reason": "Request direct unlink of an already protected pair.",
         },
     )
-    assert ok_res.status_code == 200, ok_res.text
-    assert db_session.query(PairDecisionConstraint).count() == 1
+    assert denied.status_code == 409, denied.text
+    assert [db_session.execute(select(model.__table__).order_by(model.id)).all() for model in watched] == before
     _assert_no_identity_activation(db_session)
+
+
+@pytest.mark.parametrize("operation", ["split", "unlink"])
+@pytest.mark.parametrize("gate", ["revoked", "inactive", "missing_grant", "scope", "canonical", "allowed"])
+def test_legacy_resolution_mutation_guards(client, db_session, safety_actors, operation, gate):
+    approver = db_session.get(User, UUID(safety_actors["approver_id"]))
+    pair = db_session.get(CandidatePair, UUID(safety_actors["pair_id"]))
+    records = [pair.left_source_record_id, pair.right_source_record_id]
+    db_session.get(SourceRecord, records[0]).access_label = "internal_sales"
+    db_session.get(SourceRecord, records[1]).access_label = "restricted" if gate == "scope" else "internal_sales"
+    db_session.add(UserAccessScope(
+        user_id=approver.id, entity_type="ACCOUNT", access_label="internal_sales",
+    ))
+    cluster = CandidateCluster(
+        cluster_code="LEGACY-SECURITY", matching_run_id=pair.matching_run_id,
+        entity_pool="ACCOUNT", status="PROPOSED", suggested_action="REVIEW",
+    )
+    db_session.add(cluster)
+    db_session.flush()
+    db_session.add_all([
+        CandidateClusterMember(candidate_cluster_id=cluster.id, source_record_id=record)
+        for record in records
+    ])
+
+    needed = "CANONICAL_SPLIT" if operation == "split" else "DECISION_APPROVE"
+    headers = {"Authorization": "Bearer " + create_access_token(
+        approver.id, approver.username, ["APPROVER"], [needed],
+    )}
+    if gate == "revoked":
+        db_session.add(UserSecurityState(user_id=approver.id, revoked_at=datetime.now(timezone.utc)))
+    elif gate == "inactive":
+        approver.is_active = False
+    elif gate == "missing_grant":
+        grant = db_session.query(RolePermission).join(Permission).join(Role).filter(
+            Role.role_code == "APPROVER", Permission.permission_code == needed,
+        ).one()
+        db_session.delete(grant)
+    elif gate == "canonical":
+        identity = CanonicalEntity(canonical_code="CAN-LEGACY-SECURITY", entity_type="ACCOUNT", status="ACTIVE")
+        db_session.add(identity)
+        db_session.flush()
+        db_session.add_all([
+            CanonicalMembership(canonical_entity_id=identity.id, source_record_id=record, entity_type="ACCOUNT")
+            for record in records
+        ])
+    db_session.commit()
+
+    tables = (
+        CandidateCluster, CandidateClusterMember, CandidatePair, CandidatePairEvidence, SourceRecord,
+        CanonicalEntity, CanonicalMembership, ChangedMappingManifest, PairDecisionConstraint,
+        ReviewDecision, ReviewTask, AuditEvent,
+    )
+    def state():
+        return {
+            model: db_session.execute(select(model.__table__).order_by(model.id)).all()
+            for model in tables
+        }
+
+    before = state()
+    if operation == "split":
+        result = client.post(
+            f"/api/review/clusters/{cluster.id}/split", headers=headers,
+            json={
+                "cluster_id": str(cluster.id), "split_rationale": "Separate reviewed candidates.",
+                "groups": [
+                    {"group_label": str(i), "source_record_ids": [str(record)]}
+                    for i, record in enumerate(records)
+                ],
+            },
+        )
+    else:
+        result = client.post(
+            "/api/review/pairs/unlink", headers=headers,
+            json={
+                "source_record_a_id": str(records[0]), "source_record_b_id": str(records[1]),
+                "unlink_reason": "Request direct unlink in legacy review.",
+            },
+        )
+
+    expected = {"revoked": 401, "inactive": 403, "missing_grant": 403, "scope": 403, "canonical": 409}
+    assert result.status_code == expected.get(gate, 200 if operation == "split" else 409), result.text
+    after = state()
+    if result.status_code != 200:
+        assert after == before
+        if result.status_code == 401:
+            assert result.headers["WWW-Authenticate"] == "Bearer"
+        return
+
+    assert result.json()["status"] == "SPLIT"
+    assert {model for model in tables if after[model] != before[model]} == {
+        CandidateCluster, CandidateClusterMember, AuditEvent,
+    }
+    members = db_session.query(CandidateClusterMember).filter_by(candidate_cluster_id=cluster.id).all()
+    assert {member.source_record_id for member in members if member.status == "REMOVED"} == set(records)
+    audit = db_session.query(AuditEvent).filter_by(event_type="CLUSTER_SPLIT").one()
+    assert (audit.target_entity_type, audit.target_entity_id) == ("candidate_clusters", str(cluster.id))
+    assert audit.actor_id == approver.id
+    assert audit.event_hash == generate_event_hash(
+        audit.previous_event_hash, audit.event_type, audit.action, audit.target_entity_type,
+        audit.target_entity_id, audit.created_at.isoformat(), audit.details_payload,
+    )
 
 
 def test_revoked_inactive_approver_rejected_403(client, db_session, safety_actors):

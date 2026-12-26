@@ -126,6 +126,81 @@ PLAN.update({
     f"{NATIVE}::test_w08_postgresql_preflight_cycle": ("PG-W08-07",),
     f"{NATIVE}::test_w08_postgresql_attach_vs_retire": ("PG-W08-08",),
 })
+PLAN.update({
+    f"{NATIVE}::test_ai31_postgresql_pair_creation_contends_across_runs[commit]": ("PG-AI31-02-CREATE",),
+    f"{NATIVE}::test_ai31_postgresql_pair_creation_contends_across_runs[rollback]": (
+        "PG-AI31-02-CREATE-ROLLBACK",
+    ),
+    f"{NATIVE}::test_ai31_postgresql_refresh_locks_before_task_mutation[submit]": ("PG-AI31-02-REFRESH-SUBMIT",),
+    f"{NATIVE}::test_ai31_postgresql_refresh_locks_before_task_mutation[adjudicate]": (
+        "PG-AI31-02-REFRESH-ADJUDICATE",
+    ),
+    f"{NATIVE}::test_ai31_postgresql_rejection_rolls_back_task_hold_and_audit": ("PG-AI31-05-REJECT-ROLLBACK",),
+    f"{W06}::test_ai31_01_missing_edge_holds_cluster_review[support-from-another-run]": (
+        "PG-AI31-01-INCOMPLETE",
+    ),
+    **{
+        f"{W06}::test_ai31_01_foreign_conflict_still_blocks_cluster[{stage}]": ("PG-AI31-01-CROSS-RUN",)
+        for stage in ("approval", "activation")
+    },
+    **{
+        f"{W06}::test_ai31_01_evidence_edits_invalidate_cluster_binding[left_raw_value-{stage}]": (
+            "PG-AI31-01-BINDING",
+        )
+        for stage in ("approval", "activation")
+    },
+    f"{W06}::test_act_snap_08": ("PG-AI31-01-BINDING",),
+    f"{W06}::test_ai31_03_match_all_tracks_incremental_versions_and_lost_blockers": ("PG-AI31-03-LOST-BLOCKER",),
+    f"{W06}::test_ai31_03_failed_incremental_run_preserves_checkpoint_and_review": (
+        "PG-AI31-03-CHECKPOINT-ROLLBACK",
+    ),
+    **{
+        f"{W06}::test_ai31_04_temporal_separation_holds_only_former_peers[{explicit}-{action}]": (
+            f"PG-AI31-04-{action}",
+        )
+        for explicit in (False, True)
+        for action in ("SPLIT", "UNLINK")
+    },
+    f"{W06}::test_ai31_04_audited_candidate_split_does_not_veto_unrelated_pair": ("PG-AI31-04-EXACT-PAIR",),
+    **{
+        f"{W06}::test_ai31_05_matching_and_review_keep_terminal_pair_on_hold[{decision}]": (
+            "PG-AI31-05-TERMINAL-HOLD",
+        )
+        for decision in ("DUPLICATE-REJECT", "DISTINCT-APPROVE")
+    },
+    f"{W06}::test_ai31_06_current_assessment_history_and_constraint_filters": ("PG-AI31-06-WORKLIST",),
+})
+PLAN.update({
+    f"{NATIVE}::test_pg33_populated_0017_upgrade_and_downgrade_guard": ("PG33-01-MIGRATION",),
+    f"{NATIVE}::test_pg33_w08_proposal_contention_and_manifest_replay[adjudicate]": (
+        "PG33-03-ADJUDICATION-FIRST", "PG33-09-MANIFEST-REPLAY",
+    ),
+    f"{NATIVE}::test_pg33_w08_proposal_contention_and_manifest_replay[activate]": (
+        "PG33-03-ACTIVATION-FIRST", "PG33-09-MANIFEST-REPLAY",
+    ),
+    f"{NATIVE}::test_pg33_w08_deadlock_sqlstate_rolls_back_and_retries": ("PG33-03-DEADLOCK-ROLLBACK",),
+    **{
+        f"tests/test_w08_batch_reversal_persistence.py::test_direct_batch_rejects_mismatched_approval_without_writes[{field}]": (
+            f"PG33-04-BINDING-{field.upper()}",
+        )
+        for field in ("task", "proposal", "entity", "action", "membership", "version")
+    },
+    "tests/test_w08_batch_reversal_persistence.py::test_direct_batch_rejects_same_count_staying_member_replacement": (
+        "PG33-05-STALE-MEMBERS",
+    ),
+    **{
+        f"{NATIVE}::test_pg33_legacy_resolution_authorization[{operation}]": (f"PG33-06-{operation.upper()}-AUTH",)
+        for operation in ("split", "unlink")
+    },
+    f"{NATIVE}::test_pg33_legacy_split_contends_with_w07_activation[split]": ("PG33-06-SPLIT-FIRST",),
+    f"{NATIVE}::test_pg33_legacy_split_contends_with_w07_activation[activate]": ("PG33-06-ACTIVATION-FIRST",),
+    **{
+        f"tests/test_w08_matching_safety.py::test_pr32_matching_after_approved_batch_correction[{action}]": (
+            f"PG33-07-{action}-MATCHING",
+        )
+        for action in ("SPLIT", "UNLINK")
+    },
+})
 CASE_IDS = sorted({case for cases in PLAN.values() for case in cases})
 IDENTITY_SQL = (
     "SELECT current_database(), current_user, inet_server_port(), "

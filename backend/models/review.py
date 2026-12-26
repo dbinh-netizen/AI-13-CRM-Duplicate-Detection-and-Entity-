@@ -4,8 +4,6 @@ from sqlalchemy import (
     Column, String, Boolean, Text, Float, JSON, ForeignKey,
     CheckConstraint, UniqueConstraint, Index, text
 )
-from typing import Optional
-from sqlalchemy.orm import Unmapped, unmapped_column
 from backend.models.base import Base, GUIDType, ISOUtcDateTime
 
 class CandidateCluster(Base):
@@ -50,6 +48,8 @@ class CandidateClusterMember(Base):
 
 class ReviewTask(Base):
     __tablename__ = "review_tasks"
+    # Keep the 0017 column available to Core without selecting it on historical schemas.
+    __mapper_args__ = {"exclude_properties": {"correction_proposal_id"}}
     __table_args__ = (
         CheckConstraint(
             "(candidate_pair_id IS NOT NULL AND candidate_cluster_id IS NULL AND correction_proposal_id IS NULL) OR "
@@ -71,7 +71,7 @@ class ReviewTask(Base):
     task_type = Column(String(50), nullable=False)
     candidate_pair_id = Column(GUIDType, ForeignKey("candidate_pairs.id", ondelete="SET NULL"), nullable=True, index=True)
     candidate_cluster_id = Column(GUIDType, ForeignKey("candidate_clusters.id", ondelete="SET NULL"), nullable=True, index=True)
-    correction_proposal_id: Unmapped[Optional[uuid.UUID]] = unmapped_column(
+    correction_proposal_id = Column(
         GUIDType, ForeignKey("correction_proposals.id", ondelete="RESTRICT"), nullable=True, index=True
     )
     assigned_to = Column(GUIDType, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>W08 Matching Safety Regression Evidence</title>
+  <style>
+    :root { color-scheme: light; font-family: "Segoe UI", Arial, sans-serif; color: #172033; background: #f3f6fb; }
+    body { margin: 0; padding: 36px; }
+    main { max-width: 1050px; margin: auto; background: white; border: 1px solid #dce4ef; border-radius: 18px; padding: 34px; box-shadow: 0 16px 40px #22304a14; }
+    h1 { margin: 0 0 8px; font-size: 30px; }
+    .subtitle { color: #526179; margin: 0 0 26px; }
+    .banner { background: #e9f8ef; border: 1px solid #b8e4c7; color: #17643a; border-radius: 12px; padding: 15px 18px; font-weight: 700; }
+    .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin: 22px 0; }
+    .card { border: 1px solid #e0e7f0; border-radius: 12px; padding: 16px; }
+    .card strong { display: block; margin-bottom: 6px; }
+    .ok { color: #157347; font-weight: 700; }
+    table { width: 100%; border-collapse: collapse; margin-top: 20px; }
+    th, td { padding: 12px; border-bottom: 1px solid #e6ebf2; text-align: left; vertical-align: top; }
+    th { color: #42516a; background: #f7f9fc; }
+    code { font-family: Consolas, monospace; background: #f1f4f8; padding: 2px 5px; border-radius: 4px; }
+    footer { color: #64748b; font-size: 13px; margin-top: 24px; }
+    @media (max-width: 700px) { body { padding: 14px; } main { padding: 22px; } .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>W08 Matching Safety</h1>
+    <p class="subtitle">Regression evidence for incremental matching, stale evidence, review deduplication, and correction safety.</p>
+    <div class="banner">PASS — full regression suite: 391 passed. Focused W08 / PAIR-002 / W06 / W07 suite: 39 passed.</div>
+    <div class="grid">
+      <div class="card"><strong>PAIR-002</strong><span class="ok">PASS</span><br>ACC-2010 and ACC-2015 identities remain source-key accurate; explanation and raw address evidence are checked.</div>
+      <div class="card"><strong>Incremental material change</strong><span class="ok">PASS</span><br>Version change is re-scored; conflicting identifier is held with version provenance.</div>
+      <div class="card"><strong>Review decision preservation</strong><span class="ok">PASS</span><br>One review task per source pair; rejected DISTINCT decisions are not reopened by score alone.</div>
+      <div class="card"><strong>Correction / Split / Unlink</strong><span class="ok">PASS</span><br>All three cluster pairs are validated; explicit Split and Unlink prevent automatic recreation.</div>
+    </div>
+    <table>
+      <thead><tr><th>Evidence</th><th>Verification</th><th>Result</th></tr></thead>
+      <tbody>
+        <tr><td>PAIR-002</td><td>Original source keys, score explanation, raw address, weighted score, matching-time source versions</td><td class="ok">PASS</td></tr>
+        <tr><td>Stale evidence</td><td>Candidate detail exposes stale status and Hold reasons; Maker proposal returns HTTP 409</td><td class="ok">PASS</td></tr>
+        <tr><td>Conflict after correction</td><td>Incremental run persists version 2, conflict flag and HOLD_CONFLICT category</td><td class="ok">PASS</td></tr>
+        <tr><td>Queue idempotency</td><td>Latest unproposed candidate reuses task; rejected DISTINCT remains resolved</td><td class="ok">PASS</td></tr>
+        <tr><td>Cluster lifecycle</td><td>Complete pairwise graph is checked after correction; Split and Unlink do not auto-link</td><td class="ok">PASS</td></tr>
+      </tbody>
+    </table>
+    <footer>
+      Full suite: <code>python -m pytest -q</code> — 391 passed, exit code 0.<br>
+      Focused suite: <code>python -m pytest -q tests/test_w08_matching_safety.py tests/test_pair002_reconciliation.py tests/test_w06_matching_safety.py tests/test_w06_review_approval_api.py tests/test_w07_stage2_security_and_safety.py</code> — 39 passed, exit code 0.<br>
+      Regression report: <code>W08_Regression_Report.md</code>
+    </footer>
+  </main>
+</body>
+</html>

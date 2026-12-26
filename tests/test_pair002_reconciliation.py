@@ -137,6 +137,20 @@ def test_pair002_reconcile_backend_mapping_and_hold_identity_conflict(
     assert api_pair["version"] == 1
     api_tax_ev = [e for e in api_pair["evidence"] if e["rule_name"] == "RULE_TAX_ID"][0]
     assert "Branch/Headquarter" in api_tax_ev["explanation"]
+    assert api_tax_ev["weighted_score"] == round(
+        api_tax_ev["similarity_score"] * api_tax_ev["evidence_weight"], 4
+    )
+    address_ev = next(
+        e for e in api_pair["evidence"] if e["field_name"] == "address"
+    )
+    address_values_by_key = {
+        api_pair["left_source_key"]: address_ev["left_raw_value"],
+        api_pair["right_source_key"]: address_ev["right_raw_value"],
+    }
+    assert address_values_by_key == {
+        "ACC-2010": "Quận 12, TP.HCM",
+        "ACC-2015": "KCN VSIP 1, Thuận An, Bình Dương",
+    }
     matching_evidence = api_pair["matching_evidence"]
     assert "1.0-EXPERIMENTAL" in matching_evidence["rule_version"]
     assert "parent_branch_relationship" in matching_evidence["conflict_flags"]
@@ -154,6 +168,11 @@ def test_pair002_reconcile_backend_mapping_and_hold_identity_conflict(
     assert subtypes_by_key == {"ACC-2010": "COMPANY", "ACC-2015": "BRANCH"}
     assert detail_body["same_entity_blocked"] is True
     assert "parent_branch_relationship" in detail_body["matching_evidence"]["conflict_flags"]
+    assert detail_body["evidence_is_stale"] is False
+    assert detail_body["matching_evidence"]["freshness_status"] == "VERIFIED_FRESH"
+    assert detail_body["matching_evidence"]["source_versions"]["matching"]
+    assert detail_body["matching_evidence"]["source_versions"]["current_left"]
+    assert detail_body["matching_evidence"]["source_versions"]["current_right"]
 
     ev_res = client.get(f"/api/candidates/{db_pair.id}/evidence", headers=headers)
     assert ev_res.status_code == 200, ev_res.text

@@ -41,7 +41,7 @@ from backend.review.cluster_service import (
     ClusterService,
     ClusterValidationResult,
 )
-from backend.review.evidence_snapshot import verify_active_db_user
+from backend.review.evidence_snapshot import ActorRevokedError, verify_active_db_user
 from backend.review.proposal_service import (
     CandidateProposalRequest,
     PendingProposalQueueResponse,
@@ -59,6 +59,7 @@ from backend.review.queue_service import (
 )
 from backend.review.resolution_service import (
     ConflictItem,
+    LegacyResolutionConflict,
     ResolutionService,
     SplitClusterRequest,
     SplitClusterResult,
@@ -388,6 +389,16 @@ def get_cluster_details(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
+def _legacy_actor_http_error(error: ActorRevokedError) -> HTTPException:
+    if error.code == "ACTOR_REVOKED":
+        return HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=error.message,
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=error.message)
+
+
 @router.post("/clusters/{cluster_id}/split", response_model=SplitClusterResult)
 def split_candidate_cluster(
     cluster_id: str,
@@ -405,6 +416,10 @@ def split_candidate_cluster(
             approver_user_id=user.user_id,
             actor_username=user.username,
         )
+    except ActorRevokedError as e:
+        raise _legacy_actor_http_error(e) from e
+    except LegacyResolutionConflict as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except LookupError as e:
@@ -419,21 +434,18 @@ def unlink_candidate_pair(
     user: UserContext = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Unlink candidate records and insert permanent MUST_NOT_MERGE constraint."""
+    """Require an approved review for unlinking records."""
     try:
-        constraint = resolution_service.unlink_pair(
+        resolution_service.unlink_pair(
             session=db,
             request=request,
             approver_user_id=user.user_id,
             actor_username=user.username,
         )
-        return {
-            "status": "SUCCESS",
-            "constraint_id": str(constraint.id),
-            "constraint_type": constraint.constraint_type,
-            "source_record_a_id": str(constraint.source_record_a_id),
-            "source_record_b_id": str(constraint.source_record_b_id),
-        }
+    except ActorRevokedError as e:
+        raise _legacy_actor_http_error(e) from e
+    except LegacyResolutionConflict as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
     except PermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except ValueError as e:

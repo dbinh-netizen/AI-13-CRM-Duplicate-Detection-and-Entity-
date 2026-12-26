@@ -50,6 +50,9 @@ from backend.canonical.reversal_persistence import (
     ReversalStaleMappingError,
     ReversalValidationError,
     TemporalReversalPersistence,
+    correction_membership_pins,
+    correction_snapshot_fingerprint,
+    is_retryable_lock_error,
 )
 from backend.canonical.snapshot_transactions import reserve_sqlite_writer
 from backend.models.access_control import User
@@ -204,52 +207,41 @@ class W08CorrectionService:
 
     @staticmethod
     def _lock_proposal_nowait(session: Session, proposal_id: UUID) -> Optional[CorrectionProposal]:
-        try:
-            return session.execute(
-                select(CorrectionProposal)
-                .where(CorrectionProposal.id == proposal_id)
-                .with_for_update(nowait=True)
-            ).scalar_one_or_none()
-        except OperationalError as exc:
-            if getattr(exc.orig, "pgcode", None) in ("55P03", "40P01", "40001"):
-                raise CorrectionConflictError(
-                    "CONCURRENT_ADJUDICATION_BUSY",
-                    "CorrectionProposal is locked by another concurrent adjudication.",
-                ) from exc
-            raise
+        return session.scalar(
+            select(CorrectionProposal).where(CorrectionProposal.id == proposal_id)
+            .with_for_update(nowait=True).execution_options(populate_existing=True)
+        )
 
     @staticmethod
-    def _compute_snapshot_fingerprint(
+    def _build_approval_snapshot(
         *,
         canonical_entity_id: UUID,
         entity_status: str,
         change_type: str,
         target_mode: str,
-        total_usable_count: int,
+        usable_memberships: Sequence[CanonicalMembership],
         pinned_items: Sequence[Dict[str, Any]],
-    ) -> str:
+    ) -> Dict[str, Any]:
         ordered = sorted(pinned_items, key=lambda x: str(x["source_record_id"]))
-        return _sha256_json(
-            {
-                "canonical_entity_id": str(canonical_entity_id),
-                "entity_status": entity_status,
-                "change_type": change_type,
-                "target_mode": target_mode,
-                "persist_must_not_merge": True,
-                "effective_at": None,
-                "total_usable_count": total_usable_count,
-                "items": [
-                    {
-                        "source_record_id": str(i["source_record_id"]),
-                        "membership_id": str(i["membership_id"]),
-                        "version_id": str(i["version_id"]),
-                        "version_number": int(i["version_number"]),
-                        "source_status": str(i["source_status"]),
-                    }
-                    for i in ordered
-                ],
-            }
-        )
+        return {
+            "canonical_entity_id": str(canonical_entity_id),
+            "entity_status": entity_status,
+            "change_type": change_type,
+            "target_mode": target_mode,
+            "persist_must_not_merge": True,
+            "effective_at": None,
+            "usable_memberships": correction_membership_pins(usable_memberships),
+            "items": [
+                {
+                    "source_record_id": str(i["source_record_id"]),
+                    "membership_id": str(i["membership_id"]),
+                    "version_id": str(i["version_id"]),
+                    "version_number": int(i["version_number"]),
+                    "source_status": str(i["source_status"]),
+                }
+                for i in ordered
+            ],
+        }
 
     @staticmethod
     def _compute_adjudication_fingerprint(
@@ -293,7 +285,7 @@ class W08CorrectionService:
         session: Session,
         proposal: CorrectionProposal,
         items: Sequence[CorrectionProposalItem],
-    ) -> Tuple[bool, bool, List[str]]:
+    ) -> Tuple[bool, bool, List[str], Optional[Dict[str, Any]]]:
         stale_reasons: List[str] = []
         is_mem_stale = False
         is_ev_stale = False
@@ -359,20 +351,22 @@ class W08CorrectionService:
                     f"Partial SPLIT requires n >= 2 and 1 <= k < n (current k={k_move}, n={n_open})."
                 )
 
+        snapshot = None
         if not is_mem_stale and not is_ev_stale and entity is not None and len(live_pinned) == len(items):
-            live_fp = self._compute_snapshot_fingerprint(
+            snapshot = self._build_approval_snapshot(
                 canonical_entity_id=entity.id,
                 entity_status=entity.status,
                 change_type=proposal.change_type,
                 target_mode=proposal.target_mode,
-                total_usable_count=len(all_usable),
+                usable_memberships=all_usable,
                 pinned_items=live_pinned,
             )
-            if live_fp != proposal.snapshot_fingerprint:
+            if correction_snapshot_fingerprint(snapshot) != proposal.snapshot_fingerprint:
                 is_mem_stale = True
                 stale_reasons.append("Canonical cluster composition changed since proposal creation.")
+                snapshot = None
 
-        return is_ev_stale, is_mem_stale, stale_reasons
+        return is_ev_stale, is_mem_stale, stale_reasons, snapshot
 
     def _serialize_proposal(
         self,
@@ -387,7 +381,7 @@ class W08CorrectionService:
     ) -> W08CorrectionProposalView:
         is_terminal = proposal.status in TERMINAL_PROPOSAL_STATUSES
         if proposal.status in ("PENDING_APPROVAL", "DEFERRED"):
-            is_ev_stale, is_mem_stale, stale_reasons = self._evaluate_live_staleness(
+            is_ev_stale, is_mem_stale, stale_reasons, _ = self._evaluate_live_staleness(
                 session, proposal, items
             )
         else:
@@ -604,12 +598,12 @@ class W08CorrectionService:
             )
 
         target_mode = "CREATE_NEW" if clean_type == "SPLIT" else "NONE"
-        fingerprint = self._compute_snapshot_fingerprint(
+        snapshot = self._build_approval_snapshot(
             canonical_entity_id=entity.id,
             entity_status=entity.status,
             change_type=clean_type,
             target_mode=target_mode,
-            total_usable_count=n_open,
+            usable_memberships=all_usable,
             pinned_items=pinned_items,
         )
 
@@ -671,7 +665,7 @@ class W08CorrectionService:
             change_type=clean_type,
             target_mode=target_mode,
             status="PENDING_APPROVAL",
-            snapshot_fingerprint=fingerprint,
+            snapshot_fingerprint=correction_snapshot_fingerprint(snapshot),
             decision_rationale=rationale,
             evidence_summary=request.evidence_summary.strip() if request.evidence_summary else None,
             before_state_json=before_state,
@@ -733,7 +727,7 @@ class W08CorrectionService:
                 "change_type": clean_type,
                 "canonical_entity_id": str(entity.id),
                 "source_record_ids": [str(p["source_record_id"]) for p in pinned_items],
-                "snapshot_fingerprint": fingerprint,
+                "snapshot_fingerprint": proposal.snapshot_fingerprint,
                 "task_id": str(task.id),
             },
         )
@@ -855,21 +849,20 @@ class W08CorrectionService:
         checker_user_id: Union[str, UUID],
     ) -> W08CorrectionAdjudicateResponse:
         """Adjudicate a W08 CorrectionProposal with strict Maker-Checker, scope, and idempotency."""
-        checker, _, _ = self._auth_w08_user(
-            session,
-            checker_user_id,
-            required_roles={"APPROVER"},
-            required_permissions={"DECISION_APPROVE"},
-            forbid_admin=True,
-        )
-        resolved_reason = _resolve_reason_fields(request.decision_reason, request.adjudication_notes)
-        clean_rejection = (
-            request.rejection_reason.strip()
-            if request.rejection_reason and request.rejection_reason.strip()
-            else None
-        )
-
         try:
+            checker, _, _ = self._auth_w08_user(
+                session,
+                checker_user_id,
+                required_roles={"APPROVER"},
+                required_permissions={"DECISION_APPROVE"},
+                forbid_admin=True,
+            )
+            resolved_reason = _resolve_reason_fields(request.decision_reason, request.adjudication_notes)
+            clean_rejection = (
+                request.rejection_reason.strip()
+                if request.rejection_reason and request.rejection_reason.strip()
+                else None
+            )
             reserve_sqlite_writer(session)
             proposal = self._lock_proposal_nowait(session, proposal_id)
             if proposal is None:
@@ -890,7 +883,8 @@ class W08CorrectionService:
             ).scalar_one_or_none()
             task = (
                 session.execute(
-                    select(ReviewTask).where(ReviewTask.id == task_id_row).with_for_update()
+                    select(ReviewTask).where(ReviewTask.id == task_id_row)
+                    .with_for_update().execution_options(populate_existing=True)
                 ).scalar_one_or_none()
                 if task_id_row is not None
                 else None
@@ -1023,10 +1017,10 @@ class W08CorrectionService:
             decision_status: Optional[str] = None
 
             if request.action == "APPROVE":
-                is_ev_stale, is_mem_stale, stale_reasons = self._evaluate_live_staleness(
+                _, _, stale_reasons, snapshot = self._evaluate_live_staleness(
                     session, proposal, items
                 )
-                if is_ev_stale or is_mem_stale:
+                if snapshot is None:
                     raise CorrectionConflictError(
                         "STALE_PROPOSAL_STATE",
                         "Proposal is stale and cannot be approved: " + "; ".join(stale_reasons),
@@ -1051,6 +1045,7 @@ class W08CorrectionService:
                     adjudication_notes=resolved_reason,
                     evidence_snapshot={
                         "correction": {
+                            "task_id": str(task.id),
                             "proposal_id": str(proposal.id),
                             "canonical_entity_id": str(proposal.canonical_entity_id),
                             "change_type": proposal.change_type,
@@ -1058,6 +1053,7 @@ class W08CorrectionService:
                             "effective_at": None,
                             "persist_must_not_merge": True,
                             "snapshot_fingerprint": proposal.snapshot_fingerprint,
+                            "approved_snapshot": snapshot,
                         }
                     },
                     created_at=now_dt,
@@ -1173,8 +1169,7 @@ class W08CorrectionService:
                     details={"reason": resolved_reason},
                 )
 
-            session.commit()
-            return W08CorrectionAdjudicateResponse(
+            response = W08CorrectionAdjudicateResponse(
                 proposal_id=str(proposal.id),
                 task_id=str(task.id) if task else "",
                 action_taken=request.action,
@@ -1194,6 +1189,8 @@ class W08CorrectionService:
                 adjudicated_by=str(checker.id),
                 adjudicated_at=now_dt,
             )
+            session.commit()
+            return response
         except (
             CorrectionRevokedError,
             CorrectionAuthError,
@@ -1206,6 +1203,13 @@ class W08CorrectionService:
         except IntegrityError as exc:
             session.rollback()
             raise CorrectionConflictError("CONCURRENT_ADJUDICATION_CONFLICT", str(exc)) from exc
+        except OperationalError as exc:
+            session.rollback()
+            if is_retryable_lock_error(exc):
+                raise CorrectionConflictError(
+                    "CONCURRENT_ADJUDICATION_BUSY", "Concurrent correction prevented adjudication; retry shortly.",
+                ) from exc
+            raise
         except Exception:
             session.rollback()
             raise
@@ -1279,49 +1283,17 @@ class W08CorrectionService:
                 "Correction decision/task must be APPROVED and RESOLVED before activation.",
             )
 
-        activation_pin_fp = _sha256_json(
-            {
+        activation_pin_fp = None
+        if any(value is not None for value in request.model_dump().values()):
+            activation_pin_fp = _sha256_json({
                 "expected_proposal_id_present": request.expected_proposal_id is not None,
                 "expected_snapshot_fingerprint_present": request.expected_snapshot_fingerprint is not None,
                 "expected_active_membership_ids_present": request.expected_active_membership_ids is not None,
                 "expected_source_record_version_ids_present": request.expected_source_record_version_ids is not None,
                 "persist_must_not_merge_present": request.persist_must_not_merge is not None,
                 "persist_must_not_merge": True if request.persist_must_not_merge is None else request.persist_must_not_merge,
-            }
-        )
+            })
 
-        # If already EXECUTED, verify replay consistency including optional pin presence before delegating
-        if proposal.status == "EXECUTED":
-            prior_exec = session.execute(
-                select(AuditEvent)
-                .where(
-                    AuditEvent.event_type == "W08_CORRECTION_ACTIVATED",
-                    AuditEvent.target_entity_id == str(proposal.id),
-                )
-                .order_by(AuditEvent.created_at.desc())
-                .limit(1)
-            ).scalar_one_or_none()
-            if (
-                prior_exec is None
-                or not isinstance(prior_exec.details_payload, dict)
-                or prior_exec.details_payload.get("activation_pin_fp") != activation_pin_fp
-            ):
-                raise CorrectionConflictError(
-                    "REPLAY_MISMATCH",
-                    "Stored correction activation differs from replay request parameters.",
-                )
-
-        if proposal.status == "APPROVED":
-            is_ev_stale, is_mem_stale, stale_reasons = self._evaluate_live_staleness(
-                session, proposal, items
-            )
-            if is_ev_stale or is_mem_stale:
-                raise CorrectionConflictError(
-                    "STALE_PROPOSAL_STATE",
-                    "Approved proposal became stale before activation: " + "; ".join(stale_reasons),
-                )
-
-        reason_for_db = proposal.decision_reason or decision.adjudication_notes or proposal.decision_rationale
         cmd = BatchTemporalCorrectionCommand(
             source_canonical_entity_id=proposal.canonical_entity_id,
             change_type=proposal.change_type,
@@ -1333,12 +1305,12 @@ class W08CorrectionService:
                 )
                 for i in items
             ],
-            reason=reason_for_db,
+            reason=decision.adjudication_notes or decision.decision_rationale,
             actor_user_id=caller.id,
             actor_username=caller.username,
             review_decision_id=decision.id,
             persist_must_not_merge=True,
-            allow_unscoped_default=False,
+            activation_pin_fingerprint=activation_pin_fp,
         )
 
         try:
@@ -1349,30 +1321,16 @@ class W08CorrectionService:
             raise CorrectionAuthError(exc.code, exc.message) from exc
         except ReversalNotFoundError as exc:
             raise CorrectionNotFoundError(exc.code, exc.message) from exc
-        except (ReversalStaleMappingError, ReversalConflictError) as exc:
+        except ReversalStaleMappingError as exc:
+            raise CorrectionConflictError("STALE_PROPOSAL_STATE", exc.message) from exc
+        except ReversalConflictError as exc:
+            if exc.code == "ENTITY_NOT_ACTIVE":
+                raise CorrectionConflictError("STALE_PROPOSAL_STATE", exc.message) from exc
             raise CorrectionConflictError(exc.code, exc.message) from exc
         except ReversalValidationError as exc:
+            if exc.code in ("INACTIVE_SOURCE_RECORD", "PARTIAL_SPLIT_MUST_RETAIN_MEMBER"):
+                raise CorrectionConflictError("STALE_PROPOSAL_STATE", exc.message) from exc
             raise CorrectionValidationError(exc.code, exc.message) from exc
-
-        if not batch_res.idempotent_replay:
-            proposal.status = "EXECUTED"
-            proposal.executed_at = batch_res.batch_effective_at
-            proposal.updated_at = datetime.now(timezone.utc)
-            self._append_audit_event(
-                session,
-                event_type="W08_CORRECTION_ACTIVATED",
-                actor=caller,
-                target_type="correction_proposals",
-                target_id=str(proposal.id),
-                action=proposal.change_type,
-                details={
-                    "review_decision_id": str(decision.id),
-                    "activation_pin_fp": activation_pin_fp,
-                    "batch_effective_at": batch_res.batch_effective_at.isoformat(),
-                    "new_canonical_entity_id": batch_res.new_canonical_entity_id,
-                },
-            )
-            session.commit()
 
         src_entity = session.get(CanonicalEntity, proposal.canonical_entity_id)
         new_entity = (
@@ -1381,7 +1339,7 @@ class W08CorrectionService:
             else None
         )
 
-        return W08CorrectionActivationResponse(
+        response = W08CorrectionActivationResponse(
             decision_id=str(decision.id),
             proposal_id=str(proposal.id),
             decision_type=proposal.change_type,
@@ -1415,6 +1373,9 @@ class W08CorrectionService:
             manifest_ids=batch_res.manifest_ids,
             audit_event_id=batch_res.audit_event_id,
         )
+        if not batch_res.idempotent_replay:
+            session.commit()
+        return response
 
     def get_entity_history_safe(
         self,

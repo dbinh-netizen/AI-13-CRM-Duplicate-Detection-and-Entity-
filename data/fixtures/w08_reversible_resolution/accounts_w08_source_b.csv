@@ -1,0 +1,8 @@
+source_key,source_system,entity_type,legal_name,tax_code,phone,email,address
+ACC-W08-201,CRM_B,COMPANY,Cong ty Co phan Cong nghe Sao Viet - Chi nhanh Ha Noi,0316001101-001,02438220001,hn@saoviet-tech.vn,"55 Ba Trieu, Hoan Kiem, Ha Noi"
+ACC-W08-202,CRM_B,COMPANY,Cty TNHH TM Minh Long,0316001102,02839119999,support@minhlong.vn,"45 Le Loi, Q1, HCM"
+ACC-W08-203,CRM_B,COMPANY,Cong ty TNHH Van tai Bien Dong Logistics,0316001103,02839110003,cs@biendong-logistics.vn,"90 Ton Duc Thang, Q1, HCM"
+ACC-W08-204,CRM_B,COMPANY,Cty CP XD Hoa Binh Nam,0316001104,02839110004,contact@hoabinhnam.vn,"102 Vo Van Tan, Q3, HCM"
+ACC-W08-205,CRM_B,COMPANY,Cty TNHH Thuc pham An Khang,0316001105,02839115555,order@ankhangfood.vn,"250 Dien Bien Phu, Binh Thanh, HCM"
+ACC-W08-206,CRM_B,COMPANY,Cong ty TNHH Thuong mai Dich vu Tam Duc,0316999888,02839116666,dv@tamduc-trading.vn,"19 Phan Xich Long, Phu Nhuan, TP HCM"
+ACC-W08-207,CRM_B,COMPANY,Cty TNHH Dien tu Tan Tien,0316001107,02839117777,sales@tantien-elec.vn,"18 Ly Thuong Kiet, Q10, HCM"
