@@ -1219,7 +1219,6 @@ def test_w07_postgresql_registry_api_populated_readonly(w07_pg_api):
             None,
         ))
         restricted_target = session.get(CanonicalEntity, entity_ids[3])
-        restricted_target.canonical_code = f"CAN-ACC-PG-RESTRICTED-{uuid4().hex[:8]}"
         public_redirect = CanonicalEntity(
             canonical_code=f"CAN-ACC-PG-REDIRECT-{uuid4().hex[:8]}",
             entity_type="ACCOUNT",
