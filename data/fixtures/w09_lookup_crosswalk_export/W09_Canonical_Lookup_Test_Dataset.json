@@ -1,0 +1,299 @@
+{
+  "schema_version": "w09-lookup-crosswalk-export-1.0",
+  "task_id": "KAN-96",
+  "dataset_name": "W09_Canonical_Lookup_Test_Dataset",
+  "generated_at_utc": "2026-12-27T00:00:00Z",
+  "scenario_count": 10,
+  "scenarios": [
+    {
+      "scenario_id": "LKP-W09-01",
+      "category": "POSITIVE_CANONICAL_ID_AND_CODE",
+      "title": "Tra cuu Canonical Entity theo canonical_id va canonical_code",
+      "endpoint": "GET /api/canonical/entities/{canonical_id} & GET /api/canonical/entities/by-code/{canonical_code}",
+      "actor_role": "DATA_STEWARD",
+      "query": {
+        "canonical_id": "00000000-0000-4000-8000-000000000901",
+        "canonical_code": "CAN-ACC-00000901",
+        "access_label": "internal_sales"
+      },
+      "state_setup": {
+        "canonical_entity": {
+          "id": "00000000-0000-4000-8000-000000000901",
+          "canonical_code": "CAN-ACC-00000901",
+          "entity_type": "ACCOUNT",
+          "status": "ACTIVE"
+        },
+        "memberships": [
+          {
+            "membership_id": "mem-w09-01a",
+            "source_key": "ACC-W09-101",
+            "source_system": "CRM_A",
+            "status": "USABLE",
+            "valid_from": "2026-12-20T01:00:00Z",
+            "valid_to": null,
+            "access_label": "internal_sales",
+            "provenance_ref": "accounts_w09_shared_fixture.csv:line_2"
+          }
+        ]
+      }
+    },
+    {
+      "scenario_id": "LKP-W09-02",
+      "category": "POSITIVE_SOURCE_TUPLE",
+      "title": "Tra cuu theo tuple (source_system, entity_type, source_key)",
+      "endpoint": "GET /api/canonical/mappings?lookup_mode=BY_SOURCE_TUPLE&source_system_code=CRM_A&entity_type=ACCOUNT&source_key=ACC-W09-101",
+      "actor_role": "VIEWER",
+      "query": {
+        "lookup_mode": "BY_SOURCE_TUPLE",
+        "source_system_code": "CRM_A",
+        "entity_type": "ACCOUNT",
+        "source_key": "ACC-W09-101",
+        "include_historical": false
+      },
+      "state_setup": {
+        "source_record_id": "sr-w09-101",
+        "access_label": "internal_sales",
+        "active_membership_id": "mem-w09-01a",
+        "canonical_entity_id": "00000000-0000-4000-8000-000000000901"
+      }
+    },
+    {
+      "scenario_id": "LKP-W09-03",
+      "category": "POSITIVE_MULTI_SOURCE_ENTITY",
+      "title": "Tra cuu nhieu source records (CRM_A + CRM_B) thuoc cung mot Canonical Entity",
+      "endpoint": "GET /api/canonical/entities/00000000-0000-4000-8000-000000000902",
+      "actor_role": "DATA_STEWARD",
+      "query": {
+        "canonical_id": "00000000-0000-4000-8000-000000000902",
+        "canonical_code": "CAN-ACC-00000902"
+      },
+      "state_setup": {
+        "canonical_entity": {
+          "id": "00000000-0000-4000-8000-000000000902",
+          "canonical_code": "CAN-ACC-00000902",
+          "entity_type": "ACCOUNT",
+          "status": "ACTIVE"
+        },
+        "memberships": [
+          {
+            "membership_id": "mem-w09-02a",
+            "source_key": "ACC-W09-102",
+            "source_system": "CRM_A",
+            "status": "USABLE",
+            "valid_from": "2026-12-20T02:00:00Z",
+            "valid_to": null,
+            "access_label": "internal_sales",
+            "provenance_ref": "accounts_w09_shared_fixture.csv:line_4"
+          },
+          {
+            "membership_id": "mem-w09-02b",
+            "source_key": "ACC-W09-202",
+            "source_system": "CRM_B",
+            "status": "USABLE",
+            "valid_from": "2026-12-20T02:00:00Z",
+            "valid_to": null,
+            "access_label": "internal_sales",
+            "provenance_ref": "accounts_w09_shared_fixture.csv:line_5"
+          }
+        ]
+      }
+    },
+    {
+      "scenario_id": "LKP-W09-04",
+      "category": "NEGATIVE_UNMAPPED_RECORD",
+      "title": "Tra cuu ban ghi chua duoc lien ket (UNMAPPED)",
+      "endpoint": "GET /api/canonical/mappings?lookup_mode=BY_SOURCE_TUPLE&source_system_code=CRM_A&entity_type=ACCOUNT&source_key=ACC-W09-108",
+      "actor_role": "DATA_STEWARD",
+      "query": {
+        "lookup_mode": "BY_SOURCE_TUPLE",
+        "source_system_code": "CRM_A",
+        "entity_type": "ACCOUNT",
+        "source_key": "ACC-W09-108"
+      },
+      "state_setup": {
+        "source_record_id": "sr-w09-108",
+        "access_label": "internal_sales",
+        "memberships": [],
+        "provenance_ref": "accounts_w09_shared_fixture.csv:line_12"
+      }
+    },
+    {
+      "scenario_id": "LKP-W09-05",
+      "category": "NEGATIVE_HELD_MEMBERSHIP_EXCLUDED",
+      "title": "Tra cuu membership HELD — khong xuat hien trong current lookup/export",
+      "endpoint": "GET /api/canonical/mappings?lookup_mode=BY_SOURCE_TUPLE&source_system_code=CRM_A&entity_type=ACCOUNT&source_key=ACC-W09-105",
+      "actor_role": "DATA_STEWARD",
+      "query": {
+        "lookup_mode": "BY_SOURCE_TUPLE",
+        "source_system_code": "CRM_A",
+        "entity_type": "ACCOUNT",
+        "source_key": "ACC-W09-105",
+        "include_historical": false
+      },
+      "state_setup": {
+        "source_record_id": "sr-w09-105",
+        "access_label": "internal_sales",
+        "memberships": [
+          {
+            "membership_id": "mem-w09-05-held",
+            "canonical_entity_id": "00000000-0000-4000-8000-000000000905",
+            "status": "HELD",
+            "valid_from": "2026-12-21T03:00:00Z",
+            "valid_to": null,
+            "hold_reason": "EMERGENCY_MATERIAL_CHANGE_HOLD",
+            "provenance_ref": "accounts_w09_shared_fixture.csv:line_9"
+          }
+        ]
+      }
+    },
+    {
+      "scenario_id": "LKP-W09-06",
+      "category": "NEGATIVE_STALE_SOURCE_VERSION",
+      "title": "Tra cuu membership stale (source record co version v2 moi hon pinned version v1)",
+      "endpoint": "GET /api/canonical/source-records/sr-w09-104/links",
+      "actor_role": "DATA_STEWARD",
+      "query": {
+        "source_record_id": "sr-w09-104",
+        "source_key": "ACC-W09-104"
+      },
+      "state_setup": {
+        "source_record_id": "sr-w09-104",
+        "access_label": "internal_sales",
+        "pinned_version_number": 1,
+        "latest_version_number": 2,
+        "memberships": [
+          {
+            "membership_id": "mem-w09-04-stale",
+            "canonical_entity_id": "00000000-0000-4000-8000-000000000904",
+            "status": "USABLE",
+            "valid_from": "2026-12-20T04:00:00Z",
+            "valid_to": null,
+            "has_stale_source_since_activation": true,
+            "provenance_ref": "accounts_w09_shared_fixture.csv:line_8"
+          }
+        ]
+      }
+    },
+    {
+      "scenario_id": "LKP-W09-07",
+      "category": "NEGATIVE_EXPIRED_SUPERSEDED_MAPPING",
+      "title": "Tra cuu membership da het hieu luc (SUPERSEDED / RETRACTED) voi include_historical=false vs true",
+      "endpoint": "GET /api/canonical/mappings?lookup_mode=BY_SOURCE_TUPLE&source_system_code=CRM_A&entity_type=ACCOUNT&source_key=ACC-W09-106",
+      "actor_role": "DATA_STEWARD",
+      "query": {
+        "lookup_mode": "BY_SOURCE_TUPLE",
+        "source_system_code": "CRM_A",
+        "entity_type": "ACCOUNT",
+        "source_key": "ACC-W09-106"
+      },
+      "state_setup": {
+        "source_record_id": "sr-w09-106",
+        "access_label": "internal_sales",
+        "memberships": [
+          {
+            "membership_id": "mem-w09-06-ret",
+            "canonical_entity_id": "00000000-0000-4000-8000-000000000906",
+            "status": "RETRACTED",
+            "valid_from": "2026-12-20T05:00:00Z",
+            "valid_to": "2026-12-22T05:00:00Z",
+            "provenance_ref": "accounts_w09_shared_fixture.csv:line_10"
+          }
+        ]
+      }
+    },
+    {
+      "scenario_id": "LKP-W09-08",
+      "category": "POSITIVE_RETIRED_WITH_REDIRECT",
+      "title": "Tra cuu Canonical ID da RETIRED va redirect sang Canonical Entity dich ACTIVE",
+      "endpoint": "GET /api/canonical/entities/00000000-0000-4000-8000-000000000910",
+      "actor_role": "DATA_STEWARD",
+      "query": {
+        "canonical_id": "00000000-0000-4000-8000-000000000910",
+        "canonical_code": "CAN-ACC-00000910"
+      },
+      "state_setup": {
+        "retired_entity": {
+          "id": "00000000-0000-4000-8000-000000000910",
+          "canonical_code": "CAN-ACC-00000910",
+          "entity_type": "ACCOUNT",
+          "status": "RETIRED",
+          "redirect_to_canonical_id": "00000000-0000-4000-8000-000000000901",
+          "retired_at": "2026-12-22T06:00:00Z",
+          "retirement_reason": "CONSOLIDATED_INTO_CAN_ACC_00000901"
+        },
+        "target_entity": {
+          "id": "00000000-0000-4000-8000-000000000901",
+          "canonical_code": "CAN-ACC-00000901",
+          "entity_type": "ACCOUNT",
+          "status": "ACTIVE",
+          "access_label": "internal_sales"
+        }
+      }
+    },
+    {
+      "scenario_id": "LKP-W09-09",
+      "category": "POSITIVE_HISTORICAL_POINT_IN_TIME",
+      "title": "Tra cuu historical membership tai 3 moc thoi gian T1, T2, T3",
+      "endpoint": "GET /api/canonical/source-records/sr-w09-107/links?include_historical=true",
+      "actor_role": "DATA_STEWARD",
+      "query": {
+        "source_record_id": "sr-w09-107",
+        "source_key": "ACC-W09-107",
+        "evaluation_timestamps": {
+          "T1": "2026-12-20T12:00:00Z",
+          "T2": "2026-12-22T12:00:00Z",
+          "T3": "2026-12-25T12:00:00Z"
+        }
+      },
+      "state_setup": {
+        "source_record_id": "sr-w09-107",
+        "access_label": "internal_sales",
+        "memberships": [
+          {
+            "membership_id": "mem-w09-07-v1",
+            "canonical_entity_id": "00000000-0000-4000-8000-000000000907",
+            "status": "SUPERSEDED",
+            "valid_from": "2026-12-20T00:00:00Z",
+            "valid_to": "2026-12-23T00:00:00Z",
+            "provenance_ref": "accounts_w09_shared_fixture.csv:line_11"
+          },
+          {
+            "membership_id": "mem-w09-07-v2",
+            "canonical_entity_id": "00000000-0000-4000-8000-000000000908",
+            "status": "USABLE",
+            "valid_from": "2026-12-23T00:00:00Z",
+            "valid_to": null,
+            "provenance_ref": "accounts_w09_shared_fixture.csv:line_11"
+          }
+        ]
+      }
+    },
+    {
+      "scenario_id": "LKP-W09-10",
+      "category": "NEGATIVE_ACCESS_LABEL_RESTRICTED",
+      "title": "Tra cuu ban ghi ngoai pham vi quyen truy cap (access_label=restricted_vip) — Fail-Closed 403",
+      "endpoint": "GET /api/canonical/mappings?lookup_mode=BY_SOURCE_TUPLE&source_system_code=CRM_A&entity_type=ACCOUNT&source_key=ACC-W09-109",
+      "actor_role": "ADMINISTRATOR",
+      "query": {
+        "lookup_mode": "BY_SOURCE_TUPLE",
+        "source_system_code": "CRM_A",
+        "entity_type": "ACCOUNT",
+        "source_key": "ACC-W09-109"
+      },
+      "state_setup": {
+        "source_record_id": "sr-w09-109",
+        "access_label": "restricted_vip",
+        "memberships": [
+          {
+            "membership_id": "mem-w09-09-vip",
+            "canonical_entity_id": "00000000-0000-4000-8000-000000000909",
+            "status": "USABLE",
+            "valid_from": "2026-12-20T09:00:00Z",
+            "valid_to": null,
+            "provenance_ref": "accounts_w09_shared_fixture.csv:line_13"
+          }
+        ]
+      }
+    }
+  ]
+}

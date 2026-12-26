@@ -1,0 +1,162 @@
+{
+  "schema_version": "w09-lookup-crosswalk-export-1.0",
+  "task_id": "KAN-96",
+  "generated_at_utc": "2026-12-27T00:00:00Z",
+  "summary": {
+    "lookup_scenarios": 10,
+    "crosswalk_transitions": 3,
+    "export_scenarios": 6
+  },
+  "lookup_expected_results": [
+    {
+      "scenario_id": "LKP-W09-01",
+      "http_status": 200,
+      "canonical_code": "CAN-ACC-00000901",
+      "status": "ACTIVE",
+      "active_membership_count": 1,
+      "metadata_only": true
+    },
+    {
+      "scenario_id": "LKP-W09-02",
+      "http_status": 200,
+      "lookup_mode": "BY_SOURCE_TUPLE",
+      "mapping_status": "ACTIVE_MAPPED",
+      "active_canonical_code": "CAN-ACC-00000901"
+    },
+    {
+      "scenario_id": "LKP-W09-03",
+      "http_status": 200,
+      "canonical_code": "CAN-ACC-00000902",
+      "active_membership_count": 2,
+      "source_systems": [
+        "CRM_A",
+        "CRM_B"
+      ]
+    },
+    {
+      "scenario_id": "LKP-W09-04",
+      "http_status": 200,
+      "mapping_status": "UNMAPPED",
+      "active_canonical_entity": null,
+      "total_links": 0
+    },
+    {
+      "scenario_id": "LKP-W09-05",
+      "http_status": 200,
+      "mapping_status": "UNMAPPED",
+      "active_canonical_entity": null,
+      "excluded_from_current_lookup": true,
+      "excluded_from_export": true
+    },
+    {
+      "scenario_id": "LKP-W09-06",
+      "http_status": 200,
+      "has_stale_source_since_activation": true,
+      "pinned_version_number": 1,
+      "latest_version_number": 2,
+      "excluded_from_export": true
+    },
+    {
+      "scenario_id": "LKP-W09-07",
+      "http_status": 200,
+      "mapping_status": "HISTORICAL_ONLY",
+      "active_canonical_entity": null,
+      "historical_link_count": 1,
+      "excluded_from_export": true
+    },
+    {
+      "scenario_id": "LKP-W09-08",
+      "http_status": 200,
+      "status": "RETIRED",
+      "redirect_info": {
+        "has_redirect": true,
+        "redirect_to_canonical_id": "00000000-0000-4000-8000-000000000901",
+        "target_canonical_code": "CAN-ACC-00000901",
+        "target_status": "ACTIVE",
+        "target_accessible": true
+      }
+    },
+    {
+      "scenario_id": "LKP-W09-09",
+      "http_status": 200,
+      "point_in_time_resolution": {
+        "T1": "CAN-ACC-00000907",
+        "T2": "CAN-ACC-00000907",
+        "T3": "CAN-ACC-00000908"
+      },
+      "active_count_at_each_t": 1
+    },
+    {
+      "scenario_id": "LKP-W09-10",
+      "http_status": 403,
+      "error_code": "ACCESS_LABEL_RESTRICTED",
+      "admin_bypass": false,
+      "excluded_from_export": true
+    }
+  ],
+  "crosswalk_expected_results": [
+    {
+      "transition_id": "XWK-W09-01",
+      "operation": "SPLIT",
+      "history_preserved": true,
+      "duplicate_current_memberships": 0,
+      "current_canonical_code": "CAN-ACC-00000913",
+      "historical_canonical_code": "CAN-ACC-00000903"
+    },
+    {
+      "transition_id": "XWK-W09-02",
+      "operation": "UNLINK",
+      "history_preserved": true,
+      "duplicate_current_memberships": 0,
+      "current_mapping_count": 0,
+      "historical_status": "RETRACTED"
+    },
+    {
+      "transition_id": "XWK-W09-03",
+      "operation": "CORRECTION",
+      "history_preserved": true,
+      "duplicate_current_memberships": 0,
+      "current_canonical_code": "CAN-ACC-00000908",
+      "historical_canonical_code": "CAN-ACC-00000907"
+    }
+  ],
+  "export_expected_results": [
+    {
+      "scenario_id": "EXP-W09-01",
+      "job_status": "COMPLETED",
+      "account_crosswalk_rows": 5,
+      "contact_mapping_rows": 2,
+      "all_rows_usable_and_approved": true
+    },
+    {
+      "scenario_id": "EXP-W09-02",
+      "excluded_count": 5,
+      "held_in_export": 0,
+      "stale_in_export": 0,
+      "restricted_in_export": 0
+    },
+    {
+      "scenario_id": "EXP-W09-03",
+      "job_code": "JOB-W09-20261221-001",
+      "initial_status": "COMPLETED",
+      "contains_mem_w09_07_v1": true
+    },
+    {
+      "scenario_id": "EXP-W09-04",
+      "job_code": "JOB-W09-20261221-001",
+      "updated_status": "SUPERSEDED",
+      "superseded_by_job_code": "JOB-W09-20261223-002",
+      "manifest_item_is_superseded": true
+    },
+    {
+      "scenario_id": "EXP-W09-05",
+      "snapshot_consistent": true,
+      "torn_read_count": 0
+    },
+    {
+      "scenario_id": "EXP-W09-06",
+      "historical_artifact_preserved": true,
+      "checksum_unchanged": true
+    }
+  ]
+}

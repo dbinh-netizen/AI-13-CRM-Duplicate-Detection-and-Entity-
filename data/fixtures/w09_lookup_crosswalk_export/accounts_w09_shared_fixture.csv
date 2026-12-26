@@ -1,0 +1,13 @@
+source_key,source_system,entity_type,legal_name,tax_code,phone,email,address
+ACC-W09-101,CRM_A,COMPANY,Cong ty Co phan Cong nghe Sao Viet,0316001101,02839110001,contact@saoviet-tech.example.vn,"12 Nguyen Hue, Quan 1, TP HCM"
+ACC-W09-201,CRM_B,COMPANY,Cong ty Co phan Cong nghe Sao Viet - Chi nhanh Ha Noi,0316001101-001,02438220001,hn@saoviet-tech.example.vn,"55 Ba Trieu, Hoan Kiem, Ha Noi"
+ACC-W09-102,CRM_A,COMPANY,Cong ty TNHH Thuong mai Minh Long,0316001102,02839110002,info@minhlong.example.vn,"45 Le Loi, Quan 1, TP HCM"
+ACC-W09-202,CRM_B,COMPANY,Cty TNHH TM Minh Long,0316001102,02839119999,support@minhlong.example.vn,"45 Le Loi, Q1, HCM"
+ACC-W09-103,CRM_A,COMPANY,Cong ty TNHH Van tai Bien Dong,0316001103,02839110003,ops@biendong-logistics.example.vn,"90 Ton Duc Thang, Quan 1, TP HCM"
+ACC-W09-203,CRM_B,COMPANY,Cong ty TNHH Van tai Bien Dong Logistics,0316001103,02839110003,cs@biendong-logistics.example.vn,"90 Ton Duc Thang, Q1, HCM"
+ACC-W09-104,CRM_A,COMPANY,Cong ty CP Tap doan Xay dung Hoa Binh Nam,0316001104,02839998888,legal@hoabinhnam.example.vn,"102 Vo Van Tan, Quan 3, TP HCM"
+ACC-W09-105,CRM_A,COMPANY,Cong ty TNHH Thuc pham An Khang,0316001105,02839110005,sales@ankhangfood.example.vn,"250 Dien Bien Phu, Binh Thanh, TP HCM"
+ACC-W09-106,CRM_A,COMPANY,Cong ty CP Duoc pham Tam Duc,0316001106,02839110006,info@tamducpharma.example.vn,"77 Cach Mang Thang Tam, Quan 3, TP HCM"
+ACC-W09-107,CRM_A,COMPANY,Cong ty TNHH Dien tu Tan Tien,0316001107,02839110007,support@tantien-elec.example.vn,"18 Ly Thuong Kiet, Quan 10, TP HCM"
+ACC-W09-108,CRM_A,COMPANY,Cong ty TNHH Noi that Gia Phuc,0316001108,02839110008,hello@giaphucdecor.example.vn,"310 Hai Ba Trung, Quan 1, TP HCM"
+ACC-W09-109,CRM_A,COMPANY,Cong ty Co phan Tap doan Tai chinh VIP,0316001109,02839110009,vip@vipfinance.example.vn,"01 Le Duan, Quan 1, TP HCM"
