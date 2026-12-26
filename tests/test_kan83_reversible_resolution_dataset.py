@@ -15,8 +15,20 @@ VALID_MEMBERSHIP_STATUSES = {"USABLE", "HELD", "SUPERSEDED", "RETRACTED"}
 VALID_DECISION_TYPES = {"DUPLICATE", "MERGE", "DISTINCT", "RELATED"}
 
 
+def canonical_fixture_bytes(path: Path) -> bytes:
+    working = path.read_bytes()
+    if not (REPO_ROOT / ".git").exists():
+        return working
+    relative = path.relative_to(REPO_ROOT).as_posix()
+    canonical = subprocess.check_output(["git", "show", f":{relative}"], cwd=REPO_ROOT)
+    assert working in (canonical, canonical.replace(b"\n", b"\r\n")), (
+        f"Fixture differs from Git beyond checkout line endings: {relative}"
+    )
+    return canonical
+
+
 def sha256_file(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashlib.sha256(canonical_fixture_bytes(path)).hexdigest()
 
 
 def test_all_six_kan83_deliverables_exist():
@@ -126,9 +138,18 @@ def test_db_schema_invariants_and_w06_w07_regression():
         assert sha256_file(w07_dir / f"{stem}.csv") == m["file_sha256"]
 
 
-def test_generation_script_is_deterministic_and_idempotent():
-    manifest_path = FIXTURE_DIR / "W08_Test_Data_Manifest.json"
-    before = manifest_path.read_bytes()
-    subprocess.run([sys.executable, str(GENERATOR_SCRIPT)], check=True)
-    assert before == manifest_path.read_bytes()
+def test_generation_script_is_deterministic_and_idempotent(tmp_path):
+    script = tmp_path / GENERATOR_SCRIPT.relative_to(REPO_ROOT)
+    script.parent.mkdir(parents=True)
+    script.write_bytes(GENERATOR_SCRIPT.read_bytes())
+    fixture_dir = tmp_path / FIXTURE_DIR.relative_to(REPO_ROOT)
+    manifest_path = fixture_dir / "W08_Test_Data_Manifest.json"
+    before = canonical_fixture_bytes(FIXTURE_DIR / manifest_path.name)
 
+    for _ in range(2):
+        subprocess.run([sys.executable, str(script)], cwd=tmp_path, check=True)
+        assert manifest_path.read_bytes() == before
+        manifest = json.loads(before)
+        artifacts = manifest["artifacts"]
+        for meta in (*artifacts["source_csv_files"].values(), artifacts["dataset_json"], artifacts["expected_results_json"]):
+            assert hashlib.sha256((tmp_path / meta["relative_path"]).read_bytes()).hexdigest() == meta["sha256"]

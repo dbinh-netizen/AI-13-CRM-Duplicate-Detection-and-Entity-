@@ -38,7 +38,7 @@ from backend.matching.evidence_builder import EvidenceBuilder
 from backend.matching.matching_engine import MatchingEngine, MatchingRunRequest, MatchingRunType
 from backend.matching.matching_run_service import MatchingRunService
 from backend.matching.similarity_scorer import SimilarityScorer
-from backend.models.access_control import Role, User, UserRole
+from backend.models.access_control import Role, User, UserAccessScope, UserRole
 from backend.models.canonical import (
     CanonicalEntity, CanonicalField, CanonicalFieldProvenance, CanonicalMembership, EntityRelationship,
 )
@@ -81,16 +81,25 @@ def _build_sqlite_engine(db_path: Path, *, timeout: float = 5):
 @pytest.fixture
 def migrated_db(tmp_path, request):
     """Use SQLite by default or a database from the verified PostgreSQL runner."""
+    yield from _migrated_database(tmp_path, request, "head")
+
+
+@pytest.fixture
+def migrated_0016_db(tmp_path, request):
+    yield from _migrated_database(tmp_path, request, "0016")
+
+
+def _migrated_database(tmp_path, request, target):
     postgres = request.config.pluginmanager.get_plugin("w06_postgresql_databases")
     if postgres is not None:
         with postgres.database() as engine:
-            postgres.migrate(engine)
+            postgres.migrate(engine, target)
             with sessionmaker(autocommit=False, autoflush=False, bind=engine)() as session:
                 yield None, engine, session
         return
 
     db_path = tmp_path / "w06_test.db"
-    request.getfixturevalue("sqlite_migrate")(db_path, "head")
+    request.getfixturevalue("sqlite_migrate")(db_path, target)
     eng = _build_sqlite_engine(db_path)
     Session = sessionmaker(autocommit=False, autoflush=False, bind=eng)
     session = Session()
@@ -152,8 +161,8 @@ def test_w06_01_alembic_fresh_migration_to_head(migrated_db):
     insp = inspect(eng)
     tables = set(insp.get_table_names())
 
-    # 38 core (incl. 0015 & 0016 tables) + 3 legacy + 1 alembic_version = 42
-    assert len(tables) == 42
+    # 40 core (incl. 0015, 0016 & 0017 tables) + 3 legacy + 1 alembic_version = 44
+    assert len(tables) == 44
     assert "alembic_version" in tables
     assert {"legacy_source_records", "legacy_candidate_pairs", "legacy_audit_logs"}.issubset(tables)
 
@@ -1754,7 +1763,8 @@ def test_ai31_03_match_all_tracks_incremental_versions_and_lost_blockers(
     session = snapshot_db
     maker, checker = snapshot_reviewers
     headers = _governance_token(maker, "DATA_STEWARD")
-    assert session.scalar(text("SELECT version_num FROM alembic_version")) == "0016"
+    graph = ScriptDirectory(str(Path(__file__).resolve().parents[1] / "backend" / "alembic"))
+    assert session.scalar(text("SELECT version_num FROM alembic_version")) == graph.get_current_head()
 
     def run(mode=None):
         params = {"run_type": mode} if mode else {}
@@ -1891,7 +1901,7 @@ def test_ai31_03_failed_incremental_run_preserves_checkpoint_and_review(snapshot
 @pytest.mark.parametrize("action", ["SPLIT", "UNLINK"])
 @pytest.mark.parametrize("explicit_constraint", [False, True])
 def test_ai31_04_temporal_separation_holds_only_former_peers(
-    snapshot_db, snapshot_reviewers, action, explicit_constraint,
+    migrated_0016_db, action, explicit_constraint,
 ):
     from dataclasses import replace
     from datetime import timedelta
@@ -1904,9 +1914,13 @@ def test_ai31_04_temporal_separation_holds_only_former_peers(
     )
     from backend.models.governance import ChangedMappingManifest
 
-    session = snapshot_db
-    maker, checker = snapshot_reviewers
+    _, _, session = migrated_0016_db
     assert session.scalar(text("SELECT version_num FROM alembic_version")) == "0016"
+    _snapshot_intake(session, "CRM_A", "Acme Alpha")
+    _snapshot_intake(session, "CRM_B", "Acme Beta")
+    maker, checker, _ = _seed_steward_and_approver(session)
+    snapshot_reviewers = maker, checker
+    session.commit()
     inputs = _snapshot_inputs(session)
     origin = _snapshot_match(session, inputs)
     original_decision = _snapshot_approve(session, origin, snapshot_reviewers)
@@ -1962,12 +1976,17 @@ def test_ai31_04_temporal_separation_holds_only_former_peers(
     assert session.query(ChangedMappingManifest).count() == 0
     result = reversal.apply_temporal_correction(session, command)
     session.commit()
-    before = reversal.query_membership_as_of(session, former_id, effective - timedelta(microseconds=1))
+    just_before = effective - timedelta(microseconds=1)
+    before = reversal.query_membership_as_of(session, former_id, just_before, usable_only=False)
+    usable_before = reversal.query_membership_as_of(session, former_id, just_before)
+    assert usable_before.membership_id == (str(old_id) if action == "SPLIT" else None)
     after = reversal.query_membership_as_of(session, former_id, effective)
     assert before.membership_id == str(old_id)
     assert after.canonical_entity_id == result.new_canonical_entity_id
     assert bool(after.membership_id) == (action == "SPLIT")
-    assert session.get(CanonicalMembership, old_id).status == "SUPERSEDED"
+    assert session.get(CanonicalMembership, old_id).status == (
+        "SUPERSEDED" if action == "SPLIT" else "RETRACTED"
+    )
     assert session.get(CanonicalEntity, old_canonical).status == "ACTIVE"
     assert session.query(ChangedMappingManifest).filter_by(review_decision_id=decision.id).count() == 1
     assert session.get(AuditEvent, uuid.UUID(result.audit_event_id)).event_type == f"TEMPORAL_REVERSAL_{action}"
@@ -2030,6 +2049,8 @@ def test_ai31_04_audited_candidate_split_does_not_veto_unrelated_pair(snapshot_d
 
     session = snapshot_db
     maker, checker = snapshot_reviewers
+    session.add(UserAccessScope(user_id=checker.id, entity_type="ACCOUNT", access_label="internal_sales"))
+    session.commit()
     inputs = _snapshot_inputs(session)
     origin = _snapshot_match(session, inputs)
     cluster, = ClusterService().create_clusters_from_pairs(session, origin.matching_run_id, "ACCOUNT")

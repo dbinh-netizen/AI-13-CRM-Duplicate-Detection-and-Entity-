@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Union
@@ -41,6 +42,7 @@ from backend.canonical.constants import CanonicalStatus, MembershipStatus
 from backend.canonical.snapshot_transactions import reserve_sqlite_writer
 from backend.models.access_control import (
     Permission,
+    Role,
     RolePermission,
     User,
     UserAccessScope,
@@ -54,6 +56,7 @@ from backend.models.canonical import (
     CanonicalMembership,
     EntityRelationship,
 )
+from backend.models.correction import CorrectionProposal, CorrectionProposalItem
 from backend.models.governance import (
     AuditEvent,
     ChangedMappingManifest,
@@ -107,6 +110,11 @@ class ReversalConflictError(ReversalPersistenceError):
     pass
 
 
+def is_retryable_lock_error(error: OperationalError) -> bool:
+    sqlstate = getattr(error.orig, "pgcode", None) or getattr(error.orig, "sqlstate", None)
+    return sqlstate in {"55P03", "40P01", "40001"}
+
+
 # ---------------------------------------------------------------------------
 # Persistence Data Contracts
 # ---------------------------------------------------------------------------
@@ -147,6 +155,61 @@ class TemporalCorrectionResult:
     old_canonical_entity_status: Optional[str] = None
     audit_event_id: Optional[str] = None
     idempotent_replay: bool = False
+
+
+@dataclass(frozen=True)
+class BatchCorrectionItem:
+    """Single source record item inside an atomic W08 Batch Correction command."""
+
+    source_record_id: Union[UUID, str]
+    expected_active_membership_id: Union[UUID, str]
+    expected_source_record_version_id: Union[UUID, str]
+
+
+@dataclass(frozen=True)
+class BatchTemporalCorrectionCommand:
+    """Atomic batch persistence command for W08 Partial Split or Unlink."""
+
+    source_canonical_entity_id: Union[UUID, str]
+    change_type: str  # SPLIT, UNLINK
+    items: Sequence[BatchCorrectionItem]
+    reason: str
+    actor_user_id: Union[UUID, str]
+    actor_username: str
+    review_decision_id: Union[UUID, str]
+    persist_must_not_merge: bool = True
+    allow_unscoped_default: bool = False
+    activation_pin_fingerprint: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class BatchTemporalCorrectionResult:
+    source_canonical_entity_id: str
+    change_type: str
+    old_canonical_entity_status: str
+    new_canonical_entity_id: Optional[str]
+    new_canonical_code: Optional[str]
+    batch_effective_at: datetime
+    source_record_ids: List[str] = field(default_factory=list)
+    closed_membership_ids: List[str] = field(default_factory=list)
+    created_membership_ids: List[str] = field(default_factory=list)
+    manifest_ids: List[str] = field(default_factory=list)
+    superseded_export_job_ids: List[str] = field(default_factory=list)
+    invalidated_canonical_field_ids: List[str] = field(default_factory=list)
+    created_constraint_ids: List[str] = field(default_factory=list)
+    audit_event_id: Optional[str] = None
+    idempotent_replay: bool = False
+
+
+def correction_snapshot_fingerprint(snapshot: Dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def correction_membership_pins(memberships: Sequence[CanonicalMembership]) -> List[List[Optional[str]]]:
+    return [
+        [str(m.source_record_id), str(m.id), str(m.source_record_version_id) if m.source_record_version_id else None]
+        for m in sorted(memberships, key=lambda m: (m.source_record_id, m.id))
+    ]
 
 
 @dataclass(frozen=True)
@@ -266,18 +329,20 @@ class TemporalReversalPersistence:
         required_permissions: Set[str],
         decision: Optional[ReviewDecision] = None,
         involved_records: Iterable[SourceRecord] = (),
+        allow_unscoped_default: bool = True,
+        forbid_admin: bool = False,
     ) -> User:
         """Enforce SEC 01 (RBAC no-admin-write), SEC 02 (immediate revocation),
         SEC 03 (combined-cluster access_label scoping), and REV 03 (no proposer self-execution).
         """
-        user = session.get(User, actor_id)
+        user = session.get(User, actor_id, populate_existing=True)
         if user is None or not user.is_active or user.status != "ACTIVE":
             raise ReversalAuthorizationError(
                 "ACTOR_INACTIVE",
                 f"Actor user '{actor_id}' does not exist or is not ACTIVE.",
             )
 
-        sec_state = session.get(UserSecurityState, actor_id)
+        sec_state = session.get(UserSecurityState, actor_id, populate_existing=True)
         if sec_state is not None and sec_state.revoked_at is not None:
             raise ReversalAuthorizationError(
                 "ACTOR_REVOKED",
@@ -289,6 +354,22 @@ class TemporalReversalPersistence:
                 "SELF_EXECUTION_BLOCKED",
                 "Maker-Checker violation: proposal author cannot execute canonical reversal or activation.",
             )
+
+        if forbid_admin:
+            actor_roles = {
+                row[0].upper()
+                for row in session.execute(
+                    select(Role.role_code)
+                    .join(UserRole, UserRole.role_id == Role.id)
+                    .where(UserRole.user_id == actor_id)
+                ).all()
+                if row[0]
+            }
+            if "ADMINISTRATOR" in actor_roles:
+                raise ReversalAuthorizationError(
+                    "ADMINISTRATOR_WRITE_FORBIDDEN",
+                    "SEC 01: ADMINISTRATOR role is prohibited from executing W08 canonical corrections.",
+                )
 
         actor_perms = {
             row[0].upper()
@@ -334,10 +415,10 @@ class TemporalReversalPersistence:
                             f"Actor '{user.username}' lacks active UserAccessScope for record "
                             f"'{rec.id}' (access_label='{label}', pool='{rec.entity_type}').",
                         )
-                elif label not in DEFAULT_UNSCOPED_ACCESS_LABELS:
+                elif not allow_unscoped_default or label not in DEFAULT_UNSCOPED_ACCESS_LABELS:
                     raise ReversalAuthorizationError(
                         "RESTRICTED_ACCESS_LABEL",
-                        f"Record '{rec.id}' carries restricted access_label '{label}' and actor "
+                        f"Record '{rec.id}' carries access_label '{label}' and actor "
                         f"'{user.username}' holds no explicit UserAccessScope grant (SEC 03).",
                     )
 
@@ -763,7 +844,11 @@ class TemporalReversalPersistence:
                 old_mem.status = (
                     MembershipStatus.HELD.value
                     if change_type == "HOLD"
-                    else MembershipStatus.SUPERSEDED.value
+                    else (
+                        MembershipStatus.RETRACTED.value
+                        if change_type == "UNLINK"
+                        else MembershipStatus.SUPERSEDED.value
+                    )
                 )
                 session.flush()
 
@@ -970,6 +1055,581 @@ class TemporalReversalPersistence:
             raise
         except (IntegrityError, OperationalError) as exc:
             raise ReversalConflictError("DB_INTEGRITY_OR_LOCK_CONFLICT", str(exc)) from exc
+
+    @staticmethod
+    def _generate_opaque_canonical_code(session: Session, entity_type: str) -> str:
+        prefix = "CAN-ACC-" if entity_type == "ACCOUNT" else "CAN-CON-"
+        for _ in range(16):
+            candidate = f"{prefix}{uuid.uuid4().hex[:12].upper()}"
+            exists_row = session.execute(
+                select(CanonicalEntity.id).where(CanonicalEntity.canonical_code == candidate).limit(1)
+            ).scalar_one_or_none()
+            if exists_row is None:
+                return candidate
+        raise ReversalConflictError("CANONICAL_CODE_GENERATION_FAILED", "Could not allocate unique canonical_code.")
+
+    @staticmethod
+    def _validate_batch_approval(
+        session: Session,
+        decision: ReviewDecision,
+        task: Optional[ReviewTask],
+        task_proposal_id: Optional[UUID],
+        proposal: Optional[CorrectionProposal],
+        source_entity_id: UUID,
+        change_type: str,
+    ) -> tuple[CorrectionProposal, Dict[str, Any], List[List[str]]]:
+        if (
+            task is None or proposal is None or task_proposal_id != proposal.id
+            or task.task_type != "CORRECTION_REVIEW" or task.status != "RESOLVED"
+            or task.candidate_pair_id is not None or task.candidate_cluster_id is not None
+            or not decision.is_latest or decision.is_active
+            or proposal.status not in ("APPROVED", "EXECUTED")
+            or proposal.canonical_entity_id != source_entity_id
+            or proposal.change_type != change_type or decision.decision_type != change_type
+            or proposal.proposed_by != decision.proposed_by
+            or proposal.adjudicated_by != decision.approved_by
+            or proposal.adjudication_action != "APPROVE"
+            or not proposal.persist_must_not_merge
+        ):
+            raise ReversalConflictError(
+                "APPROVAL_BINDING_MISMATCH", "Decision, task, proposal, or correction target does not match approval.",
+            )
+
+        evidence = decision.evidence_snapshot
+        binding = evidence.get("correction") if isinstance(evidence, dict) else None
+        snapshot = binding.get("approved_snapshot") if isinstance(binding, dict) else None
+        expected_binding = {
+            "task_id": str(task.id),
+            "proposal_id": str(proposal.id),
+            "canonical_entity_id": str(source_entity_id),
+            "change_type": change_type,
+            "target_mode": proposal.target_mode,
+            "persist_must_not_merge": True,
+            "effective_at": None,
+            "snapshot_fingerprint": proposal.snapshot_fingerprint,
+        }
+        if (
+            not isinstance(snapshot, dict)
+            or any(binding.get(key) != value for key, value in expected_binding.items())
+            or correction_snapshot_fingerprint(snapshot) != proposal.snapshot_fingerprint
+        ):
+            raise ReversalConflictError(
+                "APPROVAL_SNAPSHOT_MISMATCH", "Decision lacks a matching immutable correction snapshot. Re-propose the correction.",
+            )
+
+        items = session.scalars(
+            select(CorrectionProposalItem)
+            .where(CorrectionProposalItem.correction_proposal_id == proposal.id)
+            .order_by(CorrectionProposalItem.source_record_id)
+            .with_for_update().execution_options(populate_existing=True)
+        ).all()
+        approved_items = snapshot.get("items")
+        if not isinstance(approved_items, list) or not approved_items or any(
+            not isinstance(item, dict) for item in approved_items
+        ):
+            raise ReversalConflictError("APPROVAL_SNAPSHOT_MISMATCH", "Decision has no approved correction items.")
+        pins = [
+            [item.get("source_record_id"), item.get("membership_id"), item.get("version_id")]
+            for item in approved_items
+        ]
+        if pins != [
+            [str(item.source_record_id), str(item.expected_active_membership_id), str(item.expected_source_record_version_id)]
+            for item in items
+        ]:
+            raise ReversalConflictError("APPROVAL_BINDING_MISMATCH", "Proposal items differ from the approved snapshot.")
+        return proposal, snapshot, pins
+
+    @staticmethod
+    def _batch_scope_record_ids(session: Session, entity_id: UUID) -> Set[UUID]:
+        memberships = select(CanonicalMembership.source_record_id).where(
+            CanonicalMembership.canonical_entity_id == entity_id
+        )
+        provenance = (
+            select(CanonicalFieldProvenance.source_record_id)
+            .join(CanonicalField, CanonicalField.id == CanonicalFieldProvenance.canonical_field_id)
+            .where(CanonicalField.canonical_entity_id == entity_id)
+        )
+        return set(session.scalars(memberships.union(provenance)))
+
+    def apply_temporal_correction_batch(
+        self,
+        session: Session,
+        cmd: BatchTemporalCorrectionCommand,
+    ) -> BatchTemporalCorrectionResult:
+        """Apply the immutable W08 approval in the caller's transaction."""
+        change_type = cmd.change_type.upper()
+        if change_type not in {"SPLIT", "UNLINK"}:
+            raise ReversalValidationError(
+                "UNSUPPORTED_BATCH_CHANGE_TYPE",
+                f"W08 Batch Correction supports only SPLIT and UNLINK (got '{cmd.change_type}').",
+            )
+        if not cmd.persist_must_not_merge:
+            raise ReversalValidationError(
+                "INVALID_PERSIST_MUST_NOT_MERGE",
+                "BA-DEC-06 requires persist_must_not_merge=True (fail-closed) for SPLIT and UNLINK.",
+            )
+        if not cmd.reason or not cmd.reason.strip():
+            raise ReversalValidationError("REASON_REQUIRED", "Correction reason is mandatory.")
+        if not cmd.items:
+            raise ReversalValidationError("EMPTY_BATCH_ITEMS", "At least one correction item is required.")
+        if cmd.allow_unscoped_default:
+            raise ReversalAuthorizationError("RESTRICTED_ACCESS_LABEL", "W08 batch corrections require explicit access scope.")
+
+        src_entity_id = self._to_uuid(cmd.source_canonical_entity_id)
+        dec_id = self._to_uuid(cmd.review_decision_id)
+        actor_id = self._to_uuid(cmd.actor_user_id)
+
+        parsed_items: List[tuple[UUID, UUID, UUID]] = []
+        seen_recs: Set[UUID] = set()
+        seen_mems: Set[UUID] = set()
+        for item in cmd.items:
+            rid = self._to_uuid(item.source_record_id)
+            mid = self._to_uuid(item.expected_active_membership_id)
+            vid = self._to_uuid(item.expected_source_record_version_id)
+            if rid in seen_recs:
+                raise ReversalValidationError("DUPLICATE_SOURCE_RECORD_IN_BATCH", f"Duplicate source_record_id '{rid}'.")
+            if mid in seen_mems:
+                raise ReversalValidationError("DUPLICATE_MEMBERSHIP_IN_BATCH", f"Duplicate membership_id '{mid}'.")
+            seen_recs.add(rid)
+            seen_mems.add(mid)
+            parsed_items.append((rid, mid, vid))
+
+        parsed_items.sort(key=lambda t: str(t[0]))
+        batch_request = {
+            "source_canonical_entity_id": str(src_entity_id),
+            "change_type": change_type,
+            "items": [[str(r), str(m), str(v)] for r, m, v in parsed_items],
+            "actor": str(actor_id),
+            "reason": cmd.reason.strip(),
+            "decision": str(dec_id),
+            "persist_must_not_merge": True,
+            "activation_pin_fp": cmd.activation_pin_fingerprint,
+        }
+
+        try:
+            # SQLite must start the outer write transaction before the savepoint is opened.
+            reserve_sqlite_writer(session)
+            with session.begin_nested():
+                # Share adjudication's proposal-before-task order. The decision is append-only.
+                proposal = session.scalar(
+                    select(CorrectionProposal).where(CorrectionProposal.review_decision_id == dec_id)
+                    .with_for_update(nowait=True).execution_options(populate_existing=True)
+                )
+                decision = self._validate_approved_decision(session, dec_id)
+                task, task_proposal_id = None, None
+                if proposal is not None:
+                    task, task_proposal_id = session.execute(
+                        select(ReviewTask, ReviewTask.__table__.c.correction_proposal_id)
+                        .where(ReviewTask.id == decision.review_task_id)
+                        .with_for_update().execution_options(populate_existing=True)
+                    ).one_or_none() or (None, None)
+
+                # Scope covers the source's history and provenance, including on replay.
+                existing_manifests = session.execute(
+                    select(ChangedMappingManifest)
+                    .where(
+                        ChangedMappingManifest.review_decision_id == dec_id,
+                        ChangedMappingManifest.change_type == change_type,
+                    )
+                    .order_by(ChangedMappingManifest.created_at, ChangedMappingManifest.id)
+                ).scalars().all()
+
+                scope_rec_ids = (
+                    seen_recs | self._batch_scope_record_ids(session, src_entity_id)
+                    | {manifest.source_record_id for manifest in existing_manifests}
+                )
+                # Acquire the full source set in one pass before the entity and membership rows.
+                self._acquire_locks(session, list(scope_rec_ids), [src_entity_id])
+                src_entity = session.get(CanonicalEntity, src_entity_id, populate_existing=True)
+                if src_entity is None:
+                    raise ReversalNotFoundError("CANONICAL_NOT_FOUND", f"CanonicalEntity '{src_entity_id}' not found.")
+                if self._batch_scope_record_ids(session, src_entity_id) - scope_rec_ids:
+                    raise ReversalConflictError(
+                        "CONCURRENT_ACTIVATION_BUSY", "Correction access scope changed while acquiring locks; retry shortly.",
+                    )
+                all_usable = session.scalars(
+                    select(CanonicalMembership).where(
+                        CanonicalMembership.canonical_entity_id == src_entity_id,
+                        CanonicalMembership.status == MembershipStatus.USABLE.value,
+                        CanonicalMembership.valid_to.is_(None),
+                    ).order_by(CanonicalMembership.id)
+                    .with_for_update().execution_options(populate_existing=True)
+                ).all()
+
+                scope_records = list(
+                    session.execute(
+                        select(SourceRecord).where(SourceRecord.id.in_(list(scope_rec_ids)))
+                        .execution_options(populate_existing=True)
+                    ).scalars().all()
+                )
+                record_map: Dict[UUID, SourceRecord] = {rec.id: rec for rec in scope_records}
+
+                # 2. Enforce Auth, revocation, RBAC (no ADMIN), Maker-Checker, and UserAccessScope BEFORE replay check
+                actor = self._verify_actor_and_scopes(
+                    session,
+                    actor_id=actor_id,
+                    required_permissions={"CANONICAL_SPLIT"},
+                    decision=decision,
+                    involved_records=scope_records,
+                    allow_unscoped_default=False,
+                    forbid_admin=True,
+                )
+                proposal, approved_snapshot, approved_pins = self._validate_batch_approval(
+                    session, decision, task, task_proposal_id, proposal, src_entity_id, change_type,
+                )
+                if bool(existing_manifests) != (proposal.status == "EXECUTED"):
+                    raise ReversalConflictError(
+                        "CORRECTION_EXECUTION_MISMATCH", "Proposal execution state does not match its correction manifests.",
+                    )
+
+                # 3. Idempotent replay check (only AFTER security gate)
+                if existing_manifests:
+                    event_type = f"TEMPORAL_REVERSAL_BATCH_{change_type}"
+                    candidates = session.scalars(
+                        select(AuditEvent).where(
+                            AuditEvent.event_type == event_type,
+                            AuditEvent.target_entity_id == str(src_entity_id),
+                        )
+                    ).all()
+                    matching_events = [
+                        ev for ev in candidates
+                        if isinstance(ev.details_payload, dict)
+                        and ev.details_payload.get("review_decision_id") == str(dec_id)
+                    ]
+                    if (
+                        approved_pins != batch_request["items"] or len(matching_events) != 1
+                        or matching_events[0].details_payload.get("request") != batch_request
+                    ):
+                        raise ReversalConflictError(
+                            "REPLAY_MISMATCH",
+                            "Stored batch correction differs from replay request.",
+                        )
+                    payload = matching_events[0].details_payload
+                    manifest_ids = payload.get("manifest_ids", [])
+                    if sorted(manifest_ids) != sorted(str(manifest.id) for manifest in existing_manifests):
+                        raise ReversalConflictError("REPLAY_MISMATCH", "Stored correction manifest IDs do not match.")
+                    return BatchTemporalCorrectionResult(
+                        source_canonical_entity_id=str(src_entity_id),
+                        change_type=change_type,
+                        old_canonical_entity_status=payload["old_canonical_entity_status"],
+                        new_canonical_entity_id=payload.get("new_canonical_entity_id"),
+                        new_canonical_code=payload.get("new_canonical_code"),
+                        batch_effective_at=datetime.fromisoformat(payload["effective_at"]),
+                        source_record_ids=payload.get("source_record_ids", []),
+                        closed_membership_ids=payload.get("closed_membership_ids", []),
+                        created_membership_ids=payload.get("created_membership_ids", []),
+                        manifest_ids=manifest_ids,
+                        superseded_export_job_ids=payload.get("superseded_export_job_ids", []),
+                        invalidated_canonical_field_ids=payload.get("invalidated_canonical_field_ids", []),
+                        created_constraint_ids=payload.get("created_constraint_ids", []),
+                        audit_event_id=str(matching_events[0].id),
+                        idempotent_replay=True,
+                    )
+
+                # 4. Validate active entity, active source records, live memberships, versions & k/n invariants
+                if src_entity.status != CanonicalStatus.ACTIVE.value:
+                    raise ReversalConflictError(
+                        "ENTITY_NOT_ACTIVE",
+                        f"Source CanonicalEntity '{src_entity_id}' has status '{src_entity.status}'; must be ACTIVE.",
+                    )
+
+                usable_by_rec: Dict[UUID, CanonicalMembership] = {m.source_record_id: m for m in all_usable}
+                resolved_items: List[tuple[UUID, CanonicalMembership, SourceRecordVersion]] = []
+                for rid, expected_mid, expected_vid in parsed_items:
+                    rec = record_map.get(rid)
+                    if rec is None:
+                        raise ReversalNotFoundError("SOURCE_RECORD_NOT_FOUND", f"SourceRecord '{rid}' not found.")
+                    if rec.status != "ACTIVE":
+                        raise ReversalValidationError(
+                            "INACTIVE_SOURCE_RECORD",
+                            f"SourceRecord '{rid}' has status '{rec.status}'; must be ACTIVE for W08 correction.",
+                        )
+                    live_mem = usable_by_rec.get(rid)
+                    if live_mem is None or live_mem.id != expected_mid:
+                        raise ReversalStaleMappingError(
+                            "STALE_ACTIVE_MEMBERSHIP",
+                            f"Expected active membership '{expected_mid}' for SourceRecord '{rid}' is stale or missing.",
+                        )
+                    current_ver = session.execute(
+                        select(SourceRecordVersion).where(
+                            SourceRecordVersion.source_record_id == rid,
+                            SourceRecordVersion.is_current.is_(True),
+                        )
+                    ).scalar_one_or_none()
+                    if current_ver is None or current_ver.id != expected_vid:
+                        raise ReversalStaleMappingError(
+                            "STALE_SOURCE_VERSION",
+                            f"Expected SourceRecordVersion '{expected_vid}' for SourceRecord '{rid}' is stale.",
+                        )
+                    resolved_items.append((rid, live_mem, current_ver))
+
+                n_open = len(all_usable)
+                k_moving = len(resolved_items)
+                if change_type == "SPLIT":
+                    if n_open < 2 or not (1 <= k_moving < n_open):
+                        raise ReversalValidationError(
+                            "PARTIAL_SPLIT_MUST_RETAIN_MEMBER",
+                            f"Partial SPLIT requires n >= 2 and 1 <= k < n (got k={k_moving}, n={n_open}).",
+                        )
+
+                if approved_pins != batch_request["items"]:
+                    raise ReversalConflictError("APPROVAL_BINDING_MISMATCH", "Requested items differ from the approved snapshot.")
+                locked_snapshot = {
+                    **approved_snapshot,
+                    "entity_status": src_entity.status,
+                    "usable_memberships": correction_membership_pins(all_usable),
+                    "items": [
+                        {
+                            "source_record_id": str(rid), "membership_id": str(membership.id),
+                            "version_id": str(version.id), "version_number": version.version_number,
+                            "source_status": record_map[rid].status,
+                        }
+                        for rid, membership, version in resolved_items
+                    ],
+                }
+                if correction_snapshot_fingerprint(locked_snapshot) != proposal.snapshot_fingerprint:
+                    raise ReversalStaleMappingError(
+                        "STALE_PROPOSAL_STATE", "Canonical membership or evidence changed since correction approval.",
+                    )
+
+                # 5. Single server UTC timestamp for entire batch
+                batch_effective_at = datetime.now(timezone.utc)
+                for _, mem, _ in resolved_items:
+                    mem_valid_from = self._ensure_utc(mem.valid_from)
+                    if batch_effective_at <= mem_valid_from:
+                        batch_effective_at = mem_valid_from
+
+                if any(batch_effective_at <= self._ensure_utc(mem.valid_from) for _, mem, _ in resolved_items):
+                    # Bump by 1 microsecond only if clock tie with valid_from
+                    from datetime import timedelta
+                    batch_effective_at = max(self._ensure_utc(mem.valid_from) for _, mem, _ in resolved_items) + timedelta(microseconds=1)
+
+                # 6. Close old memberships (SPLIT -> SUPERSEDED, UNLINK -> RETRACTED)
+                closed_membership_ids: List[str] = []
+                closed_status = (
+                    MembershipStatus.SUPERSEDED.value
+                    if change_type == "SPLIT"
+                    else MembershipStatus.RETRACTED.value
+                )
+                for _, mem, _ in resolved_items:
+                    mem.valid_to = batch_effective_at
+                    mem.status = closed_status
+                    closed_membership_ids.append(str(mem.id))
+                session.flush()
+
+                # 7. Invalidate CanonicalFields derived from moving records (NO Golden Record recompute)
+                affected_fields = session.execute(
+                    select(CanonicalField)
+                    .join(
+                        CanonicalFieldProvenance,
+                        CanonicalFieldProvenance.canonical_field_id == CanonicalField.id,
+                    )
+                    .where(
+                        CanonicalField.canonical_entity_id == src_entity_id,
+                        CanonicalField.is_current.is_(True),
+                        CanonicalFieldProvenance.source_record_id.in_(list(seen_recs)),
+                    )
+                ).scalars().all()
+                invalidated_field_ids: List[str] = []
+                seen_fields: Set[UUID] = set()
+                for cfield in affected_fields:
+                    if cfield.id in seen_fields:
+                        continue
+                    seen_fields.add(cfield.id)
+                    cfield.is_current = False
+                    if batch_effective_at > self._ensure_utc(cfield.valid_from):
+                        cfield.valid_to = batch_effective_at
+                    invalidated_field_ids.append(str(cfield.id))
+                if invalidated_field_ids:
+                    session.flush()
+
+                # 8. Create single new entity & memberships on SPLIT (BA-DEC-04: opaque at ACTIVATE)
+                new_entity_id: Optional[UUID] = None
+                new_canonical_code: Optional[str] = None
+                created_membership_ids: List[str] = []
+                new_mem_by_rec: Dict[UUID, CanonicalMembership] = {}
+                if change_type == "SPLIT":
+                    new_canonical_code = self._generate_opaque_canonical_code(session, src_entity.entity_type)
+                    new_entity = CanonicalEntity(
+                        canonical_code=new_canonical_code,
+                        entity_type=src_entity.entity_type,
+                        status=CanonicalStatus.ACTIVE.value,
+                        created_by=actor_id,
+                    )
+                    session.add(new_entity)
+                    session.flush()
+                    new_entity_id = new_entity.id
+
+                    for rid, _, ver in resolved_items:
+                        new_mem = CanonicalMembership(
+                            canonical_entity_id=new_entity.id,
+                            source_record_id=rid,
+                            source_record_version_id=ver.id,
+                            entity_type=src_entity.entity_type,
+                            valid_from=batch_effective_at,
+                            valid_to=None,
+                            status=MembershipStatus.USABLE.value,
+                            review_decision_id=dec_id,
+                        )
+                        session.add(new_mem)
+                        session.flush()
+                        new_mem_by_rec[rid] = new_mem
+                        created_membership_ids.append(str(new_mem.id))
+
+                # 9. Retire old entity ONLY when UNLINK removes final USABLE membership (k = n)
+                staying_peers = sorted(
+                    {m.source_record_id for m in all_usable if m.source_record_id not in seen_recs},
+                    key=str,
+                )
+                if change_type == "UNLINK" and not staying_peers:
+                    src_entity.status = CanonicalStatus.RETIRED.value
+                    src_entity.retired_at = batch_effective_at
+                    src_entity.retirement_reason = cmd.reason.strip()
+                    session.flush()
+
+                # 10. Persist MUST_NOT_MERGE strictly for moving_set x staying_peers
+                created_constraint_ids: List[str] = []
+                if staying_peers:
+                    for rid, _, _ in resolved_items:
+                        for peer_id in staying_peers:
+                            a_id, b_id = self._ordered_pair(rid, peer_id)
+                            existing_c = session.execute(
+                                select(PairDecisionConstraint).where(
+                                    PairDecisionConstraint.source_record_a_id == a_id,
+                                    PairDecisionConstraint.source_record_b_id == b_id,
+                                    PairDecisionConstraint.is_active.is_(True),
+                                )
+                            ).scalar_one_or_none()
+                            if existing_c is None:
+                                new_c = PairDecisionConstraint(
+                                    source_record_a_id=a_id,
+                                    source_record_b_id=b_id,
+                                    constraint_type="MUST_NOT_MERGE",
+                                    review_decision_id=dec_id,
+                                    is_active=True,
+                                )
+                                session.add(new_c)
+                                session.flush()
+                                created_constraint_ids.append(str(new_c.id))
+
+                # 11. Supersede dependent export jobs & record ChangedMappingManifest per moved item
+                old_mem_ids = [mem.id for _, mem, _ in resolved_items]
+                export_items = session.execute(
+                    select(ExportManifestItem).where(
+                        ExportManifestItem.canonical_membership_id.in_(old_mem_ids)
+                    )
+                ).scalars().all()
+                superseded_by_mem: Dict[UUID, List[UUID]] = {}
+                all_superseded_jobs: List[UUID] = []
+                for e_item in export_items:
+                    e_item.is_superseded = True
+                    job = session.get(ExportJob, e_item.export_job_id)
+                    if job is not None and job.status != "SUPERSEDED":
+                        job.status = "SUPERSEDED"
+                    superseded_by_mem.setdefault(e_item.canonical_membership_id, []).append(e_item.export_job_id)
+                    all_superseded_jobs.append(e_item.export_job_id)
+                superseded_job_ids = list(dict.fromkeys(all_superseded_jobs))
+                session.flush()
+
+                manifest_rows: List[ChangedMappingManifest] = []
+                for rid, old_mem, _ in resolved_items:
+                    targets = list(dict.fromkeys(superseded_by_mem.get(old_mem.id, []))) or [None]
+                    n_mem = new_mem_by_rec.get(rid)
+                    for job_id in targets:
+                        manifest = ChangedMappingManifest(
+                            source_record_id=rid,
+                            old_canonical_entity_id=src_entity_id,
+                            new_canonical_entity_id=new_entity_id,
+                            old_membership_id=old_mem.id,
+                            new_membership_id=n_mem.id if n_mem else None,
+                            review_decision_id=dec_id,
+                            affected_export_job_id=job_id,
+                            change_type=change_type,
+                            reason=cmd.reason.strip(),
+                        )
+                        session.add(manifest)
+                        manifest_rows.append(manifest)
+                session.flush()
+                manifest_ids = [
+                    str(row.id) for row in sorted(manifest_rows, key=lambda row: (row.created_at, row.id))
+                ]
+
+                # Persist the replay response and the executed proposal in the same savepoint.
+                audit = self._append_audit_event(
+                    session,
+                    event_type=f"TEMPORAL_REVERSAL_BATCH_{change_type}",
+                    actor_id=actor_id,
+                    actor_username=actor.username,
+                    target_entity_type="CanonicalEntity",
+                    target_entity_id=str(src_entity_id),
+                    action=self._ACTION_MAP[change_type],
+                    details_payload={
+                        "request": batch_request,
+                        "source_canonical_entity_id": str(src_entity_id),
+                        "old_canonical_entity_status": src_entity.status,
+                        "new_canonical_entity_id": str(new_entity_id) if new_entity_id else None,
+                        "new_canonical_code": new_canonical_code,
+                        "source_record_ids": [str(r) for r, _, _ in resolved_items],
+                        "closed_membership_ids": closed_membership_ids,
+                        "created_membership_ids": created_membership_ids,
+                        "manifest_ids": manifest_ids,
+                        "review_decision_id": str(dec_id),
+                        "effective_at": batch_effective_at.isoformat(),
+                        "invalidated_canonical_field_ids": invalidated_field_ids,
+                        "created_constraint_ids": created_constraint_ids,
+                        "superseded_export_job_ids": [str(jid) for jid in superseded_job_ids],
+                    },
+                )
+                proposal.status = "EXECUTED"
+                proposal.executed_at = batch_effective_at
+                proposal.updated_at = datetime.now(timezone.utc)
+                self._append_audit_event(
+                    session,
+                    event_type="W08_CORRECTION_ACTIVATED",
+                    actor_id=actor_id,
+                    actor_username=actor.username,
+                    target_entity_type="correction_proposals",
+                    target_entity_id=str(proposal.id),
+                    action=change_type,
+                    details_payload={
+                        "review_decision_id": str(dec_id),
+                        "activation_pin_fp": cmd.activation_pin_fingerprint,
+                        "batch_effective_at": batch_effective_at.isoformat(),
+                        "new_canonical_entity_id": str(new_entity_id) if new_entity_id else None,
+                    },
+                )
+
+                return BatchTemporalCorrectionResult(
+                    source_canonical_entity_id=str(src_entity_id),
+                    change_type=change_type,
+                    old_canonical_entity_status=src_entity.status,
+                    new_canonical_entity_id=str(new_entity_id) if new_entity_id else None,
+                    new_canonical_code=new_canonical_code,
+                    batch_effective_at=batch_effective_at,
+                    source_record_ids=[str(r) for r, _, _ in resolved_items],
+                    closed_membership_ids=closed_membership_ids,
+                    created_membership_ids=created_membership_ids,
+                    manifest_ids=manifest_ids,
+                    superseded_export_job_ids=[str(jid) for jid in superseded_job_ids],
+                    invalidated_canonical_field_ids=invalidated_field_ids,
+                    created_constraint_ids=created_constraint_ids,
+                    audit_event_id=str(audit.id),
+                    idempotent_replay=False,
+                )
+        except ReversalConflictError as exc:
+            if exc.code == "CONCURRENT_ACTIVATION_BUSY":
+                session.rollback()
+            raise
+        except OperationalError as exc:
+            if is_retryable_lock_error(exc):
+                session.rollback()
+                raise ReversalConflictError(
+                    "CONCURRENT_ACTIVATION_BUSY",
+                    "Concurrent correction transaction locked affected records; retry shortly.",
+                ) from exc
+            raise ReversalConflictError("DB_LOCK_CONFLICT", str(exc)) from exc
+        except IntegrityError as exc:
+            raise ReversalConflictError("DB_INTEGRITY_CONFLICT", str(exc)) from exc
 
     def reverse_entity_relationship(
         self,

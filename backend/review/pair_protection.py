@@ -52,6 +52,43 @@ def _protected_endpoints(session: Session):
 
     departed = aliased(CanonicalMembership)
     peer = aliased(CanonicalMembership)
+    peer_manifest = aliased(ChangedMappingManifest)
+    departed_target = aliased(CanonicalMembership)
+    peer_target = aliased(CanonicalMembership)
+    # Only a verified, shared destination at the correction boundary exempts a pair.
+    moved_together = (
+        select(1)
+        .select_from(peer_manifest)
+        .join(peer_target, and_(
+            peer_target.id == peer_manifest.new_membership_id,
+            peer_target.source_record_id == peer_manifest.source_record_id,
+            peer_target.canonical_entity_id == peer_manifest.new_canonical_entity_id,
+            peer_target.review_decision_id == peer_manifest.review_decision_id,
+        ))
+        .join(departed_target, and_(
+            departed_target.id == ChangedMappingManifest.new_membership_id,
+            departed_target.source_record_id == ChangedMappingManifest.source_record_id,
+            departed_target.canonical_entity_id == peer_target.canonical_entity_id,
+            departed_target.canonical_entity_id == ChangedMappingManifest.new_canonical_entity_id,
+            departed_target.review_decision_id == ChangedMappingManifest.review_decision_id,
+        ))
+        .where(
+            ChangedMappingManifest.change_type == "SPLIT",
+            peer_manifest.change_type == "SPLIT",
+            peer_manifest.review_decision_id == ChangedMappingManifest.review_decision_id,
+            peer_manifest.old_membership_id == peer.id,
+            peer_manifest.source_record_id == peer.source_record_id,
+            peer_manifest.old_canonical_entity_id == peer.canonical_entity_id,
+            departed.status == "SUPERSEDED",
+            peer.status == "SUPERSEDED",
+            peer.valid_to == departed.valid_to,
+            departed_target.valid_from == departed.valid_to,
+            peer_target.valid_from == departed.valid_to,
+            departed_target.canonical_entity_id != departed.canonical_entity_id,
+        )
+        .correlate(ChangedMappingManifest, departed, peer)
+        .exists()
+    )
     # Both records must have belonged to the original identity immediately before the correction.
     # The ended membership supplies the effective boundary even for older 0016 corrections.
     corrected = (
@@ -81,6 +118,7 @@ def _protected_endpoints(session: Session):
             ReviewDecision.decision_type == ChangedMappingManifest.change_type,
             ReviewDecision.status == "APPROVED",
             ReviewDecision.proposed_by != ReviewDecision.approved_by,
+            ~moved_together,
         )
     )
     return explicit.union_all(decisions, corrected).subquery()

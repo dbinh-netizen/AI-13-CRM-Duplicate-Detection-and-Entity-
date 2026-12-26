@@ -20,14 +20,17 @@ from backend.canonical.activation_service import CanonicalActivationService
 from backend.canonical.contact_account_resolver import ContactAccountResolver
 from backend.canonical.golden_record_service import FieldConsolidationPolicy, GoldenRecordService
 from backend.database import get_db
-from backend.models.access_control import RolePermission, User, UserRole
+from backend.models.access_control import RolePermission, User, UserAccessScope, UserRole, UserSecurityState
 from backend.models.canonical import (
     CanonicalEntity, CanonicalField, CanonicalFieldProvenance, CanonicalMembership, EntityRelationship,
 )
-from backend.models.governance import AuditEvent
+from backend.models.correction import CorrectionProposal
+from backend.models.governance import AuditEvent, ChangedMappingManifest
 from backend.models.intake import ImportBatch, SourceRecord, SourceRecordVersion, SourceSystem
 from backend.models.matching import CandidatePair, CandidatePairEvidence
-from backend.models.review import PairDecisionConstraint, ReviewDecision, ReviewTask
+from backend.models.review import (
+    CandidateCluster, CandidateClusterMember, PairDecisionConstraint, ReviewDecision, ReviewTask,
+)
 from backend.review.approval_service import AdjudicationAction, ApprovalService
 from backend.review.pair_protection import pair_is_held
 from backend.review.proposal_service import ProposalService
@@ -69,7 +72,8 @@ def postgres(request):
 @pytest.fixture
 def w07_pg_api(postgres):
     """Provide W07 API requests backed by an isolated, migrated PostgreSQL database."""
-    with _pg_api_at(postgres, "0014") as api:
+    with _pg_api_at(postgres, "0017") as api:
+        assert _revision(api[0]) == "0017"
         yield api
 
 
@@ -180,7 +184,8 @@ def _historical_database(postgres, engine):
 def test_fresh_database(postgres):
     graph = ScriptDirectory.from_config(postgres.config())
     heads = graph.get_heads()
-    assert heads == ["0016"]
+    assert heads == ["0017"]
+    assert graph.get_revision("0017").down_revision == "0016"
     assert graph.get_revision("0016").down_revision == "0015"
     assert graph.get_revision("0015").down_revision == "0014"
     assert graph.get_revision("0014").down_revision == "0013"
@@ -191,7 +196,7 @@ def test_fresh_database(postgres):
     with postgres.database() as engine:
         assert _revision(engine) is None
         postgres.migrate(engine, heads[0])
-        assert _revision(engine) == "0016"
+        assert _revision(engine) == "0017"
         with engine.connect() as db:
             verify_revision(db, graph)
         catalog = inspect(engine)
@@ -201,7 +206,13 @@ def test_fresh_database(postgres):
             "deletion_erasure_metadata",
             "legal_holds",
             "changed_mapping_manifests",
+            "correction_proposals",
+            "correction_proposal_items",
         } <= set(catalog.get_table_names())
+        assert "correction_proposal_id" in {col["name"] for col in catalog.get_columns("review_tasks")}
+        assert {"chk_task_target_exclusivity", "chk_correction_task_type"} <= {
+            check["name"] for check in catalog.get_check_constraints("review_tasks")
+        }
         assert "uq_run_source_per_system" in {
             item["name"] for item in catalog.get_unique_constraints("run_sources")
         }
@@ -393,6 +404,63 @@ def _wait_for_lock(engine, waiter, owner):
                 return
             sleep(0.04)
     pytest.fail("Expected PostgreSQL row lock was not observed")
+
+
+def _contend_on_pg_row_lock(engine, table, lead, follow, *, blocks=False):
+    """Pause the lead request after PostgreSQL grants its lock and observe the follower."""
+    owner_ready, waiter_ready, release = Event(), Event(), Event()
+    owner_pids, waiter_pids, lock_errors = [], [], []
+
+    def is_target(statement):
+        return bool(statement and f"FROM {table}" in statement and "FOR UPDATE" in statement)
+
+    def pause_owner(_conn, cursor, statement, _params, _context, _many):
+        if is_target(statement) and not owner_ready.is_set():
+            owner_pids.append(cursor.connection.get_backend_pid())
+            owner_ready.set()
+            assert release.wait(25), "Timed out waiting to release the PostgreSQL lock owner"
+
+    def observe_waiter(_conn, cursor, statement, _params, _context, _many):
+        if is_target(statement) and owner_ready.is_set() and not release.is_set():
+            waiter = cursor.connection.get_backend_pid()
+            if waiter != owner_pids[0]:
+                waiter_pids.append(waiter)
+                waiter_ready.set()
+
+    def observe_error(context):
+        if is_target(context.statement):
+            lock_errors.append(getattr(context.original_exception, "pgcode", None))
+
+    def bound_statement_wait(connection):
+        if connection.get_execution_options().get("isolation_level") != "AUTOCOMMIT":
+            connection.exec_driver_sql("SET LOCAL statement_timeout = '20s'")
+
+    listeners = (
+        ("begin", bound_statement_wait),
+        ("after_cursor_execute", pause_owner),
+        ("before_cursor_execute", observe_waiter),
+        ("handle_error", observe_error),
+    )
+    for name, listener in listeners:
+        event.listen(engine, name, listener)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            owner = workers.submit(lead)
+            try:
+                assert owner_ready.wait(10), "Lead request did not acquire the expected PostgreSQL row lock"
+                waiter = workers.submit(follow)
+                assert waiter_ready.wait(10), "Second PG session did not reach the expected row lock"
+                if blocks:
+                    _wait_for_lock(engine, waiter_pids[0], owner_pids[0])
+                else:
+                    assert waiter.result(timeout=10).status_code == 409
+                    assert lock_errors == ["55P03"]
+            finally:
+                release.set()
+            return owner.result(timeout=15), waiter.result(timeout=15)
+    finally:
+        for name, listener in listeners:
+            event.remove(engine, name, listener)
 
 
 def test_intake_serializes_with_forbidden_source_version_update(snapshot_db):
@@ -1151,7 +1219,6 @@ def test_w07_postgresql_registry_api_populated_readonly(w07_pg_api):
             None,
         ))
         restricted_target = session.get(CanonicalEntity, entity_ids[3])
-        restricted_target.canonical_code = f"CAN-ACC-PG-RESTRICTED-{uuid4().hex[:8]}"
         public_redirect = CanonicalEntity(
             canonical_code=f"CAN-ACC-PG-REDIRECT-{uuid4().hex[:8]}",
             entity_type="ACCOUNT",
@@ -1324,18 +1391,14 @@ def test_w07_postgresql_explicit_activation_maker_checker(w07_pg_api):
 
 def test_w07_postgresql_concurrent_activation_same_decision(w07_pg_api):
     """Independent HTTP sessions serialize the same decision to ACTIVATED and REUSED."""
-    _engine, sessions, _client = w07_pg_api
+    engine, sessions, client = w07_pg_api
     actors = _pg_w07_actor_bundle(sessions, uuid4().hex[:8])
-    pair = _pg_w07_approve_pair(_client, sessions, actors, f"PG-SAME-{uuid4().hex[:8]}")
-    barrier = Barrier(2)
+    pair = _pg_w07_approve_pair(client, sessions, actors, f"PG-SAME-{uuid4().hex[:8]}")
 
     def activate():
-        barrier.wait(timeout=10)
         return _pg_w07_activation_request(pair["decision_id"], actors["approver_headers"])
 
-    with ThreadPoolExecutor(max_workers=2) as workers:
-        responses = [workers.submit(activate) for _ in range(2)]
-        responses = [future.result(timeout=35) for future in responses]
+    responses = _contend_on_pg_row_lock(engine, "review_decisions", activate, activate, blocks=True)
     assert [response.status_code for response in responses] == [200, 200], [response.text for response in responses]
     assert sorted(response.json()["activation_status"] for response in responses) == ["ACTIVATED", "REUSED"]
     assert len({response.json()["activated_entities"][0]["canonical_entity_id"] for response in responses}) == 1
@@ -1355,7 +1418,7 @@ def test_w07_postgresql_concurrent_activation_same_decision(w07_pg_api):
 
 def test_w07_postgresql_concurrent_activation_overlapping_records(w07_pg_api):
     """Two approved pairs share a source row; bounded concurrent requests leave one consistent entity."""
-    _engine, sessions, client = w07_pg_api
+    engine, sessions, client = w07_pg_api
     actors = _pg_w07_actor_bundle(sessions, uuid4().hex[:8])
     pair_ab = _pg_w07_approve_pair(client, sessions, actors, f"PG-OVERLAP-AB-{uuid4().hex[:6]}")
     with sessions() as session:
@@ -1372,15 +1435,18 @@ def test_w07_postgresql_concurrent_activation_overlapping_records(w07_pg_api):
         task_id=task_bc_id,
     )
     decision_ids = [pair_ab["decision_id"], approval_bc["decision_id"]]
-    barrier = Barrier(2)
 
     def activate(decision_id):
-        barrier.wait(timeout=10)
         return _pg_w07_activation_request(decision_id, actors["approver_headers"])
 
-    with ThreadPoolExecutor(max_workers=2) as workers:
-        futures = [workers.submit(activate, decision_id) for decision_id in decision_ids]
-        responses = [future.result(timeout=35) for future in futures]
+    responses = _contend_on_pg_row_lock(
+        engine, "source_records", lambda: activate(decision_ids[0]), lambda: activate(decision_ids[1]),
+    )
+    assert [response.status_code for response in responses] == [200, 409]
+    assert _pg_w07_error_code(responses[1]) == "SOURCE_SNAPSHOT_BUSY"
+    assert _pg_w07_activation_counts(sessions) == {
+        "entities": 1, "memberships": 2, "active_memberships": 2, "activation_audits": 1,
+    }
 
     assert all(response.status_code in (200, 409) for response in responses), [
         (response.status_code, _pg_w07_error_code(response)) for response in responses
@@ -1515,7 +1581,13 @@ def test_w07_postgresql_activation_atomic_rollback(w07_pg_api, monkeypatch):
     pair = _pg_w07_approve_pair(client, sessions, actors, f"PG-ROLLBACK-{uuid4().hex[:8]}")
     before = _pg_w07_activation_counts(sessions)
 
-    def fail_audit(*_args, **_kwargs):
+    reached = []
+
+    def fail_audit(_service, session, *, payload, **_kwargs):
+        session.flush()
+        decision_id = UUID(payload["decision_id"])
+        membership_count = session.query(CanonicalMembership).filter_by(review_decision_id=decision_id).count()
+        reached.append((str(decision_id), membership_count))
         raise RuntimeError("Synthetic PostgreSQL activation audit fault.")
 
     monkeypatch.setattr(CanonicalActivationService, "_log_audit_event", fail_audit)
@@ -1524,6 +1596,7 @@ def test_w07_postgresql_activation_atomic_rollback(w07_pg_api, monkeypatch):
     )
     assert response.status_code == 500
     assert response.json()["detail"]["code"] == "CANONICAL_ACTIVATION_INTERNAL_ERROR"
+    assert reached == [(pair["decision_id"], 2)]
     assert _pg_w07_activation_counts(sessions) == before == {
         "entities": 0, "memberships": 0, "active_memberships": 0, "activation_audits": 0,
     }
@@ -1823,8 +1896,9 @@ def test_pg28_scope_defaults_and_history(postgres):
 def test_pg28_registry_activation(postgres):
     from backend.models.access_control import Role
 
-    with _pg_api_at(postgres, "0015") as (engine, sessions, client):
-        # The historical API helper reseeds Administrator grants. Use real 0015 grants here.
+    with _pg_api_at(postgres, "0017") as (engine, sessions, client):
+        assert _revision(engine) == "0017"
+        # Keep the role grants seeded by 0015 when exercising the current API.
         actors = {}
         with sessions() as db:
             assert "CANONICAL_MERGE" not in _admin_grants(db)
@@ -2003,43 +2077,50 @@ def test_w08_postgresql_0016_reversal_and_lifecycle_triggers(postgres):
             session.rollback()
 
 
-def test_w08_postgresql_0016_temporal_reversal_and_downgrade_guard(postgres):
-    """Verify TemporalReversalPersistence SPLIT/HOLD locking & lossless downgrade guard on PostgreSQL 15."""
-    from backend.canonical.reversal_persistence import (
-        TemporalCorrectionCommand,
-        TemporalReversalPersistence,
-    )
+def _pg_seed_0016_split(session):
+    from backend.canonical.reversal_persistence import TemporalCorrectionCommand, TemporalReversalPersistence
     from test_w08_temporal_reversal_persistence import _seed_baseline_active_mapping
 
+    effective = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    fx = _seed_baseline_active_mapping(session, suffix="PGW08", new_code="CAN-ACC-PGW08-NEW", month=6)
+    svc = TemporalReversalPersistence()
+    res = svc.apply_temporal_correction(
+        session,
+        TemporalCorrectionCommand(
+            source_record_id=fx["record"].id,
+            review_decision_id=fx["decision"].id,
+            expected_active_membership_id=fx["membership"].id,
+            expected_source_record_version_id=fx["version"].id,
+            change_type="SPLIT",
+            reason="PostgreSQL 15 verified temporal split",
+            actor_user_id=fx["approver"].id,
+            actor_username=fx["approver"].username,
+            effective_at=effective,
+            create_new_canonical_code="CAN-ACC-PGW08-NEW",
+        ),
+    )
+    session.commit()
+    assert not res.idempotent_replay
+    assert res.old_canonical_entity_status == "SPLIT"
+    assert str(fx["field"].id) in res.invalidated_canonical_field_ids
+    assert fx["membership"].status == "SUPERSEDED"
+    before = svc.query_membership_as_of(session, fx["record"].id, effective - timedelta(microseconds=1))
+    at_boundary = svc.query_membership_as_of(session, fx["record"].id, effective)
+    assert before.membership_id == str(fx["membership"].id)
+    assert at_boundary.membership_id == res.new_membership_id
+    return fx
+
+
+def test_w08_postgresql_0016_temporal_reversal_and_downgrade_guard(postgres):
+    """Verify TemporalReversalPersistence SPLIT/HOLD locking & lossless downgrade guard on PostgreSQL 15."""
     with postgres.database() as engine:
         postgres.migrate(engine, "0016")
         with Session(engine) as session:
-            fx = _seed_baseline_active_mapping(session, suffix="PGW08", new_code="CAN-ACC-PGW08-NEW", month=6)
-            svc = TemporalReversalPersistence()
-            res = svc.apply_temporal_correction(
-                session,
-                TemporalCorrectionCommand(
-                    source_record_id=fx["record"].id,
-                    review_decision_id=fx["decision"].id,
-                    expected_active_membership_id=fx["membership"].id,
-                    expected_source_record_version_id=fx["version"].id,
-                    change_type="SPLIT",
-                    reason="PostgreSQL 15 verified temporal split",
-                    actor_user_id=fx["approver"].id,
-                    actor_username=fx["approver"].username,
-                    effective_at=datetime(2026, 6, 1, tzinfo=timezone.utc),
-                    create_new_canonical_code="CAN-ACC-PGW08-NEW",
-                ),
-            )
-            session.commit()
-            assert not res.idempotent_replay
-            assert res.old_canonical_entity_status == "SPLIT"
-            assert str(fx["field"].id) in res.invalidated_canonical_field_ids
+            fx = _pg_seed_0016_split(session)
 
             with pytest.raises(DBAPIError, match="TEMPORAL_HISTORY_PROTECTED"):
                 session.execute(
-                    text("DELETE FROM canonical_memberships WHERE id = :id"),
-                    {"id": fx["membership"].id},
+                    delete(CanonicalMembership).where(CanonicalMembership.id == fx["membership"].id),
                 )
             session.rollback()
 
@@ -2305,3 +2386,291 @@ def test_ai31_postgresql_rejection_rolls_back_task_hold_and_audit(snapshot_db, s
         assert observer.query(PairDecisionConstraint).filter_by(is_active=True).count() == 1
         assert observer.query(AuditEvent).filter_by(event_type="DECISION_REJECTED").count() == 1
         assert observer.query(CanonicalMembership).count() == 0
+
+
+def test_pg33_populated_0017_upgrade_and_downgrade_guard(postgres):
+    from test_w08_batch_reversal_persistence import _seed_cluster_with_members
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "0016")
+        assert _revision(engine) == "0016"
+        with Session(engine) as session:
+            legacy = _pg_seed_0016_split(session)
+            legacy_decision = legacy["decision"].id
+        original = table_rows(engine)
+        old_triggers = _trigger_events(engine)
+        assert len(original["changed_mapping_manifests"][1]) == 1
+
+        def check_upgrade():
+            assert _revision(engine) == "0017"
+            rows = table_rows(engine)
+            for table in ("correction_proposals", "correction_proposal_items"):
+                assert rows.pop(table)[1] == []
+            columns, tasks = rows["review_tasks"]
+            assert columns[-1] == "correction_proposal_id" and all(task[-1] is None for task in tasks)
+            rows["review_tasks"] = columns[:-1], sorted((task[:-1] for task in tasks), key=repr)
+            assert rows == original
+            assert old_triggers <= _trigger_events(engine)
+
+        postgres.migrate(engine, "0017")
+        check_upgrade()
+        postgres.migrate(engine, "0016", downgrade=True)
+        assert _revision(engine) == "0016"
+        assert table_rows(engine) == original and _trigger_events(engine) == old_triggers
+        postgres.migrate(engine, "0017")
+        check_upgrade()
+
+        with Session(engine, autoflush=False) as session:
+            approved = _seed_cluster_with_members(session)
+            proposal_id = approved["proposal"].id
+        before = table_rows(engine)
+        with engine.connect() as connection:
+            with pytest.raises(DBAPIError, match="CORRECTION_DECISION_BINDING_MISMATCH"):
+                proposals = CorrectionProposal.__table__
+                connection.execute(
+                    proposals.update().where(proposals.c.id == proposal_id).values(review_decision_id=legacy_decision),
+                )
+            connection.rollback()
+            with pytest.raises(DBAPIError, match="CORRECTION_HISTORY_PROTECTED"):
+                connection.execute(delete(proposals).where(proposals.c.id == proposal_id))
+            connection.rollback()
+        with pytest.raises(RuntimeError, match="W08 correction data exists"):
+            postgres.migrate(engine, "0016", downgrade=True)
+        assert _revision(engine) == "0017" and table_rows(engine) == before
+
+
+def _pg33_batch_endpoints(sessions):
+    from test_w08_batch_reversal_persistence import _seed_cluster_with_members
+
+    with sessions() as session:
+        approved = _seed_cluster_with_members(session)
+        proposal_id, decision_id = approved["proposal"].id, approved["decision"].id
+        headers = _w07_hdr(approved["checker"], ["APPROVER"])
+    return (
+        headers,
+        f"/api/review/corrections/{proposal_id}/adjudicate",
+        f"/api/canonical/decisions/{decision_id}/activate",
+        {"expected_proposal_id": str(proposal_id)},
+    )
+
+
+@pytest.mark.parametrize("lead_operation", ["adjudicate", "activate"])
+def test_pg33_w08_proposal_contention_and_manifest_replay(w07_pg_api, lead_operation):
+    engine, sessions, client = w07_pg_api
+    headers, adjudicate_path, activate_path, pins = _pg33_batch_endpoints(sessions)
+    before = table_rows(engine)
+
+    def activate():
+        return client.post(activate_path, headers=headers, json=pins)
+
+    def adjudicate():
+        return client.post(adjudicate_path, headers=headers, json={
+            "action": "APPROVE", "decision_reason": "Official approval reason",
+        })
+
+    operations = (adjudicate, activate) if lead_operation == "adjudicate" else (activate, adjudicate)
+
+    def contend():
+        response = operations[1]()
+        assert table_rows(engine) == before
+        return response
+
+    lead, failed = _contend_on_pg_row_lock(engine, "correction_proposals", operations[0], contend)
+    assert lead.status_code == 200
+    if lead_operation == "adjudicate":
+        assert lead.json()["idempotent_replay"] is True
+        assert _pg_w07_error_code(failed) == "CONCURRENT_ACTIVATION_BUSY"
+        assert table_rows(engine) == before
+        applied = activate()
+        assert applied.status_code == 200
+    else:
+        assert _pg_w07_error_code(failed) == "CONCURRENT_ADJUDICATION_BUSY"
+        rejected = adjudicate()
+        assert rejected.status_code == 409
+        assert _pg_w07_error_code(rejected) == "PROPOSAL_ALREADY_EXECUTED"
+        applied = lead
+
+    initial = applied.json()
+    assert initial["activation_status"] == "ACTIVATED"
+    with sessions() as session:
+        manifest_ids = session.scalars(
+            select(ChangedMappingManifest.id).order_by(ChangedMappingManifest.created_at, ChangedMappingManifest.id)
+        ).all()
+    assert len(manifest_ids) == 2 and initial["manifest_ids"] == [str(item) for item in manifest_ids]
+    after = table_rows(engine)
+    assert len(after["audit_events"][1]) == len(before["audit_events"][1]) + 2
+    assert len(after["canonical_memberships"][1]) == len(before["canonical_memberships"][1]) + 2
+    repeated = activate()
+    assert repeated.status_code == 200
+    replay = repeated.json()
+    assert replay["activation_status"] == "REUSED"
+    for key in ("manifest_ids", "new_canonical_entity", "closed_membership_ids", "created_membership_ids"):
+        assert replay[key] == initial[key]
+    assert table_rows(engine) == after
+
+
+def test_pg33_w08_deadlock_sqlstate_rolls_back_and_retries(w07_pg_api, monkeypatch):
+    from backend.canonical.reversal_persistence import TemporalReversalPersistence
+
+    engine, sessions, client = w07_pg_api
+    headers, _, path, body = _pg33_batch_endpoints(sessions)
+    before = table_rows(engine)
+    original = TemporalReversalPersistence._append_audit_event
+    reached = []
+
+    def raise_after_audit(service, session, **kwargs):
+        audit = original(service, session, **kwargs)
+        if audit.event_type == "W08_CORRECTION_ACTIVATED":
+            session.flush()
+            proposal = session.get(CorrectionProposal, UUID(audit.target_entity_id))
+            assert proposal.status == "EXECUTED"
+            assert session.query(CanonicalMembership).count() == len(before["canonical_memberships"][1]) + 2
+            reached.append(str(proposal.id))
+            session.execute(text("DO $$ BEGIN RAISE EXCEPTION 'test deadlock' USING ERRCODE = '40P01'; END; $$"))
+        return audit
+
+    states = []
+
+    def capture_sqlstate(context):
+        states.append(getattr(context.original_exception, "pgcode", None))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(TemporalReversalPersistence, "_append_audit_event", raise_after_audit)
+        event.listen(engine, "handle_error", capture_sqlstate)
+        try:
+            failed = client.post(path, json=body, headers=headers)
+        finally:
+            event.remove(engine, "handle_error", capture_sqlstate)
+    assert failed.status_code == 409 and _pg_w07_error_code(failed) == "CONCURRENT_ACTIVATION_BUSY"
+    assert reached == [body["expected_proposal_id"]] and states == ["40P01"]
+    assert table_rows(engine) == before
+    retry = client.post(path, json=body, headers=headers)
+    assert retry.status_code == 200 and retry.json()["activation_status"] == "ACTIVATED"
+    after = table_rows(engine)
+    assert len(after["changed_mapping_manifests"][1]) == 2
+    assert len(after["canonical_memberships"][1]) == len(before["canonical_memberships"][1]) + 2
+    assert len(after["audit_events"][1]) == len(before["audit_events"][1]) + 2
+
+
+def _pg33_legacy_split_fixture(sessions, client):
+    actors = _pg_w07_actor_bundle(sessions, "legacy")
+    pair = _pg_w07_approve_pair(client, sessions, actors, "PG33-LEGACY")
+    ids = [UUID(value) for value in pair["record_ids"]]
+    with sessions() as session:
+        candidate = session.get(CandidatePair, UUID(pair["pair_id"]))
+        cluster = CandidateCluster(
+            cluster_code="PG33-LEGACY", matching_run_id=candidate.matching_run_id,
+            entity_pool="ACCOUNT", status="PROPOSED", suggested_action="REVIEW",
+        )
+        session.add(cluster)
+        session.flush()
+        session.add_all([
+            CandidateClusterMember(candidate_cluster_id=cluster.id, source_record_id=record)
+            for record in ids
+        ])
+        session.add(UserAccessScope(
+            user_id=actors["approver"].id, entity_type="ACCOUNT", access_label="internal_sales",
+        ))
+        session.commit()
+        cluster_id = str(cluster.id)
+    return actors, pair, ids, f"/api/review/clusters/{cluster_id}/split", {
+        "cluster_id": cluster_id,
+        "groups": [{"group_label": str(i), "source_record_ids": [str(record)]} for i, record in enumerate(ids)],
+        "split_rationale": "Separate these reviewed candidate records.",
+    }
+
+
+@pytest.mark.parametrize("operation", ["split", "unlink"])
+def test_pg33_legacy_resolution_authorization(w07_pg_api, operation):
+    engine, sessions, client = w07_pg_api
+    actors, _, ids, path, body = _pg33_legacy_split_fixture(sessions, client)
+    approver_id = actors["approver"].id
+    if operation == "unlink":
+        path = "/api/review/pairs/unlink"
+        body = {
+            "source_record_a_id": str(ids[0]), "source_record_b_id": str(ids[1]),
+            "unlink_reason": "Request direct Unlink from legacy review.",
+        }
+
+    def assert_denied(expected):
+        before = table_rows(engine)
+        denied = client.post(path, json=body, headers=actors["approver_headers"])
+        assert denied.status_code == expected
+        assert table_rows(engine) == before
+
+    with sessions() as session:
+        state = UserSecurityState(user_id=approver_id, revoked_at=datetime.now(timezone.utc))
+        session.add(state)
+        session.commit()
+    assert_denied(401)
+    with sessions() as session:
+        session.get(UserSecurityState, approver_id).revoked_at = None
+        session.get(User, approver_id).is_active = False
+        session.commit()
+    assert_denied(403)
+    with sessions() as session:
+        session.get(User, approver_id).is_active = True
+        code = "CANONICAL_SPLIT" if operation == "split" else "DECISION_APPROVE"
+        role_id, perm_id = actors["roles"]["APPROVER"].id, actors["permissions"][code].id
+        grant = session.query(RolePermission).filter_by(role_id=role_id, permission_id=perm_id).one()
+        session.delete(grant)
+        session.commit()
+    assert_denied(403)
+    with sessions() as session:
+        session.add(RolePermission(role_id=role_id, permission_id=perm_id))
+        session.get(SourceRecord, ids[1]).access_label = "pg33-restricted"
+        session.commit()
+    assert_denied(403)
+    with sessions() as session:
+        session.get(SourceRecord, ids[1]).access_label = "internal_sales"
+        session.commit()
+
+    if operation == "unlink":
+        assert_denied(409)
+    else:
+        before = table_rows(engine)
+        applied = client.post(path, json=body, headers=actors["approver_headers"])
+        assert applied.status_code == 200 and applied.json()["status"] == "SPLIT"
+        after = table_rows(engine)
+        assert {name for name in before if before[name] != after[name]} == {
+            "candidate_clusters", "candidate_cluster_members", "audit_events",
+        }
+        with sessions() as session:
+            audit = session.query(AuditEvent).filter_by(event_type="CLUSTER_SPLIT").one()
+            assert (audit.target_entity_type, audit.target_entity_id) == ("candidate_clusters", body["cluster_id"])
+            assert audit.actor_id == approver_id
+
+
+@pytest.mark.parametrize("lead_operation", ["split", "activate"])
+def test_pg33_legacy_split_contends_with_w07_activation(w07_pg_api, lead_operation):
+    engine, sessions, client = w07_pg_api
+    actors, pair, _, path, body = _pg33_legacy_split_fixture(sessions, client)
+    before = table_rows(engine)
+
+    def split():
+        return client.post(path, json=body, headers=actors["approver_headers"])
+
+    def activate():
+        return _pg_w07_activation_request(pair["decision_id"], actors["approver_headers"])
+
+    operations = (split, activate) if lead_operation == "split" else (activate, split)
+
+    def contend():
+        response = operations[1]()
+        assert table_rows(engine) == before
+        return response
+
+    applied, busy = _contend_on_pg_row_lock(engine, "source_records", operations[0], contend)
+    assert applied.status_code == 200 and busy.status_code == 409
+    after = table_rows(engine)
+    if lead_operation == "split":
+        assert _pg_w07_error_code(busy) == "SOURCE_SNAPSHOT_BUSY"
+        denied = activate()
+        assert denied.status_code == 409 and _pg_w07_error_code(denied) == "MERGE_SAFETY_BLOCKED"
+        assert after["canonical_memberships"] == before["canonical_memberships"]
+    else:
+        assert busy.json()["detail"] == "Candidate records are busy. Retry the split."
+        denied = split()
+        assert denied.status_code == 409 and "approved W08 correction" in denied.json()["detail"]
+        assert after["candidate_cluster_members"] == before["candidate_cluster_members"]
+    assert table_rows(engine) == after

@@ -832,14 +832,17 @@ def test_scope_keys(migrated_0015_db):
 
 def _check_unlink_history(db):
     from backend.models.access_control import Role, UserRole
-    from backend.review.resolution_service import ResolutionService, UnlinkPairRequest
+    from backend.review.resolution_service import LegacyResolutionConflict, ResolutionService, UnlinkPairRequest
 
     _seed_duplicate_pair_constraint_history(db)
     checker = User(username="checker", email="checker@example.org", password_hash="hash", full_name="Checker")
     db.add(checker)
     db.flush()
     role = db.query(Role).filter_by(role_code="APPROVER").one()
-    db.add(UserRole(user_id=checker.id, role_id=role.id))
+    db.add_all([
+        UserRole(user_id=checker.id, role_id=role.id),
+        UserAccessScope(user_id=checker.id, entity_type="ACCOUNT", access_label="internal_sales"),
+    ])
     db.flush()
     rows = db.query(PairDecisionConstraint)
     history = {row.id: row.review_decision_id for row in rows.filter_by(is_active=False)}
@@ -849,9 +852,26 @@ def _check_unlink_history(db):
                                 source_record_b_id=str(first.source_record_a_id),
                                 unlink_reason="preserve distinct history")
     service = ResolutionService()
-    active = service.unlink_pair(db, request, checker.id, checker.username)
+    watched = (ReviewDecision, ReviewTask, AuditEvent, CandidatePair)
+    counts = {model: db.query(model).count() for model in watched}
+    for _ in range(2):
+        with pytest.raises(LegacyResolutionConflict, match="approved W06 pair review"):
+            service.unlink_pair(db, request, checker.id, checker.username)
+    assert rows.filter_by(is_active=True).count() == 0
+    assert {model: db.query(model).count() for model in watched} == counts
+    assert {row.id: row.review_decision_id for row in rows.filter_by(is_active=False)} == history
+
+    # Exercise the 0015 partial unique index independently of the retired route.
+    active = PairDecisionConstraint(
+        source_record_a_id=first.source_record_a_id,
+        source_record_b_id=first.source_record_b_id,
+        constraint_type="MUST_NOT_MERGE",
+        review_decision_id=first.review_decision_id,
+        is_active=True,
+    )
+    db.add(active)
+    db.flush()
     assert active.is_active and active.id not in history
-    assert service.unlink_pair(db, request, checker.id, checker.username).id == active.id
     assert rows.filter_by(is_active=True).one().id == active.id
     assert {row.id: row.review_decision_id for row in rows.filter_by(is_active=False)} == history
     with pytest.raises(IntegrityError):

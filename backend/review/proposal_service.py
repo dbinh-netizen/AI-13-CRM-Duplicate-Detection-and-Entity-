@@ -270,6 +270,8 @@ class ProposalService:
         task = lock_review_task(session, t_uuid)
         if not task:
             raise LookupError(f"ReviewTask '{request.task_id}' not found.")
+        if task.task_type == "CORRECTION_REVIEW":
+            raise RuntimeError("W08 CORRECTION_REVIEW tasks must use POST /api/review/corrections.")
 
         if (
             task.status == "IN_PROGRESS"
@@ -533,7 +535,11 @@ class ProposalService:
         )
         open_tasks = session.execute(
             select(ReviewTask)
-            .where(ReviewTask.status.in_(["IN_PROGRESS", "ESCALATED", "OPEN"]), ~held_review_task(session))
+            .where(
+                ReviewTask.status.in_(["IN_PROGRESS", "ESCALATED", "OPEN"]),
+                ~held_review_task(session),
+                ReviewTask.task_type != "CORRECTION_REVIEW",
+            )
             .order_by(
                 desc(ReviewTask.priority == "HIGH"),
                 desc(ReviewTask.priority == "MEDIUM"),

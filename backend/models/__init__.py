@@ -40,6 +40,10 @@ from backend.models.review import (
     ReviewDecision,
     PairDecisionConstraint,
 )
+from backend.models.correction import (
+    CorrectionProposal,
+    CorrectionProposalItem,
+)
 
 # Domain 5: Canonical Resolution & Hierarchy (5 tables)
 from backend.models.canonical import (
@@ -86,7 +90,8 @@ DOMAIN_3_NORMALIZATION_MATCHING = [
 
 DOMAIN_4_REVIEW_WORKFLOW = [
     "candidate_clusters", "candidate_cluster_members", "review_tasks",
-    "review_decisions", "pair_decision_constraints"
+    "review_decisions", "pair_decision_constraints",
+    "correction_proposals", "correction_proposal_items",
 ]
 
 DOMAIN_5_CANONICAL_RESOLUTION = [
@@ -132,6 +137,7 @@ __all__ = [
     # Domain 4
     "CandidateCluster", "CandidateClusterMember", "ReviewTask",
     "ReviewDecision", "PairDecisionConstraint",
+    "CorrectionProposal", "CorrectionProposalItem",
     # Domain 5
     "CanonicalEntity", "CanonicalMembership", "CanonicalField",
     "CanonicalFieldProvenance", "EntityRelationship",

@@ -1,5 +1,17 @@
+import csv
+import io
 from datetime import datetime, timedelta, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import select, text
+
+from backend.api.canonical_schemas import W08CorrectionAdjudicateRequest, W08CorrectionCreateRequest
+from backend.canonical.activation_api_service import CanonicalActivationApiService
+from backend.canonical.correction_service import W08CorrectionService
+from backend.canonical.intake_service import IntakeService
+from backend.canonical.matching_pipeline_service import CanonicalMatchingPipelineService
+from backend.canonical.reversal_persistence import TemporalReversalPersistence
 
 from backend.matching.blocking_engine import IdentifierItem, SourceRecordInput
 from backend.matching.matching_engine import (
@@ -13,15 +25,20 @@ from backend.models.intake import (
     SourceRecord,
     SourceRecordVersion,
 )
-from backend.models.governance import AuditEvent
+from backend.models.canonical import CanonicalEntity, CanonicalMembership
+from backend.models.governance import AuditEvent, ChangedMappingManifest
 from backend.models.matching import CandidatePair, CandidatePairEvidence
-from backend.models.review import CandidateClusterMember, ReviewDecision, ReviewTask
+from backend.models.review import CandidateClusterMember, PairDecisionConstraint, ReviewDecision, ReviewTask
 from backend.review.cluster_service import ClusterService
 from backend.review.evidence_snapshot import evaluate_matching_version_freshness
-from backend.review.queue_service import ReviewQueueService
-from backend.review.resolution_service import ResolutionService, UnlinkPairRequest
+from backend.review.pair_protection import protected_pairs
+from backend.review.queue_service import ReviewQueueService, TaskFilterParams
+from backend.review.task_transactions import ACTIVE_PAIR_REVIEW_STATUSES
 from test_candidate_api import candidate_data
+from test_kan83_reversible_resolution_dataset import FIXTURE_DIR, canonical_fixture_bytes
 from test_w06_review_approval_api import _create_pair_fixture, _seed_roles_and_users
+from test_w08_batch_reversal_persistence import batch_db
+from test_w08_reversible_resolution_api import _seed_w08_actors
 
 
 def test_address_evidence_retains_source_text():
@@ -307,21 +324,25 @@ def test_matching_again_does_not_duplicate_active_or_rejected_pair_review(
     assert db_session.query(ReviewTask).count() == 1
 
 
-def test_unlinked_pair_is_held_in_later_matching_run(
+def test_independently_approved_distinct_pair_is_held_in_later_matching_run(
     client, db_session, candidate_data
 ):
     actors = _seed_roles_and_users(db_session)
     original = db_session.get(CandidatePair, candidate_data["ACCOUNT"]["id"])
-    ResolutionService().unlink_pair(
-        db_session,
-        UnlinkPairRequest(
-            source_record_a_id=str(original.left_source_record_id),
-            source_record_b_id=str(original.right_source_record_id),
-            unlink_reason="Business decision explicitly unlinked this pair",
-        ),
-        approver_user_id=actors["approver"].id,
-        actor_username=actors["approver"].username,
+    task = db_session.query(ReviewTask).filter_by(candidate_pair_id=original.id).one()
+    proposal = client.post(
+        f"/api/review/tasks/{task.id}/proposal", headers=actors["steward_headers"],
+        json={
+            "task_id": str(task.id), "decision_type": "DISTINCT",
+            "decision_rationale": "Steward verified that these records represent separate identities.",
+        },
     )
+    assert proposal.status_code == 200, proposal.text
+    approval = client.post(
+        f"/api/review/tasks/{task.id}/adjudicate", headers=actors["approver_headers"],
+        json={"task_id": str(task.id), "action": "APPROVE"},
+    )
+    assert approval.status_code == 200, approval.text
 
     left = SourceRecordInput(
         source_record_id=str(original.left_source_record_id),
@@ -450,3 +471,183 @@ def test_cluster_correction_checks_all_pairs_and_split_is_not_recreated(
     assert service.create_clusters_from_pairs(
         db_session, run.id, "ACCOUNT", min_score_threshold=60.0
     ) == []
+
+
+def _ingest_pr32_accounts(session):
+    rows = {}
+    for suffix, system in (("a", "CRM_A"), ("b", "CRM_B")):
+        csv_path = FIXTURE_DIR / f"accounts_w08_source_{suffix}.csv"
+        contents = canonical_fixture_bytes(csv_path)
+        report = IntakeService().ingest_csv_file(session, contents, system, file_name=csv_path.name)
+        assert report.total_rows_received == report.total_rows_valid > 0
+        rows.update((row["source_key"], row) for row in csv.DictReader(io.StringIO(contents.decode("utf-8"))))
+    session.commit()
+    return rows
+
+
+def _ingest_matching_control(session, row, **changes):
+    row = {**row, **changes}
+    output = io.StringIO(newline="")
+    writer = csv.DictWriter(output, fieldnames=list(row))
+    writer.writeheader()
+    writer.writerow(row)
+    report = IntakeService().ingest_csv_file(
+        session, output.getvalue().encode(), row["source_system"], file_name=f'{row["source_key"]}.csv',
+    )
+    assert report.total_rows_valid == report.total_rows_received == 1
+    session.commit()
+
+
+def _match_pr32_accounts(session, run_type):
+    run = CanonicalMatchingPipelineService().run_account_cross_source_ab(session, run_type=run_type)
+    assert run.status == "COMPLETED"
+    candidates = session.scalars(select(CandidatePair).filter_by(matching_run_id=UUID(str(run.matching_run_id))))
+    return run, {(pair.left_source_record_id, pair.right_source_record_id): pair for pair in candidates}
+
+
+@pytest.mark.parametrize("action", ["SPLIT", "UNLINK"])
+def test_pr32_matching_after_approved_batch_correction(batch_db, action):
+    _, _, session = batch_db
+    assert session.scalar(text("SELECT version_num FROM alembic_version")) == "0017"
+    actors = _seed_w08_actors(session)
+    rows = _ingest_pr32_accounts(session)
+    for key in ("staying-control", "unrelated-control"):
+        _ingest_matching_control(session, rows["ACC-W08-102"], source_key=key)
+    by_key = {row.source_key: row.id for row in session.scalars(select(SourceRecord))}
+    moving = (by_key["ACC-W08-102"], by_key["ACC-W08-202"])
+    staying = (by_key["ACC-W08-206"], by_key["staying-control"])
+    unrelated = by_key["unrelated-control"]
+    same_group = tuple(sorted(moving))
+    cross_match = tuple(sorted((moving[1], staying[1])))
+    third_match = tuple(sorted((moving[1], unrelated)))
+    observed = {same_group, cross_match, third_match}
+
+    source = CanonicalEntity(canonical_code=f"CAN-PR32-{action}", entity_type="ACCOUNT", status="ACTIVE")
+    session.add(source)
+    session.flush()
+    old = {}
+    for record in (*moving, *staying):
+        version = session.scalar(select(SourceRecordVersion.id).filter_by(source_record_id=record, is_current=True))
+        membership = CanonicalMembership(
+            canonical_entity_id=source.id, source_record_id=record, source_record_version_id=version,
+            entity_type="ACCOUNT", valid_from=datetime.now(timezone.utc) - timedelta(hours=1), status="USABLE",
+        )
+        session.add(membership)
+        old[record] = membership
+    session.commit()
+
+    _, baseline = _match_pr32_accounts(session, MatchingRunType.FULL)
+    original_ids = {baseline[endpoints].id for endpoints in observed}
+    for candidate_id in original_ids:
+        ReviewQueueService().create_task_for_pair(session, candidate_id)
+    evidence_query = select(CandidatePairEvidence.__table__).where(
+        CandidatePairEvidence.candidate_pair_id.in_(original_ids),
+    ).order_by(CandidatePairEvidence.id)
+    original_evidence = session.execute(evidence_query).all()
+    assert original_evidence
+
+    def visible_pair_tasks():
+        queue = ReviewQueueService().get_queue(session, TaskFilterParams(page=1, limit=150))
+        pairs = [
+            session.get(CandidatePair, UUID(task.candidate_pair_id)) for task in queue.tasks
+            if task.status in ACTIVE_PAIR_REVIEW_STATUSES and task.candidate_pair_id
+        ]
+        return {(pair.left_source_record_id, pair.right_source_record_id) for pair in pairs} & observed
+
+    assert visible_pair_tasks() == observed
+
+    maker, _ = actors["maker"]
+    checker, _ = actors["checker"]
+    correction = W08CorrectionService()
+    proposal = correction.create_proposal(
+        session, proposer_user_id=maker.id,
+        request=W08CorrectionCreateRequest(
+            canonical_entity_id=source.id, change_type=action, source_record_ids=list(moving),
+            decision_rationale="Review both source records together.",
+        ),
+    )
+    decision = correction.adjudicate_proposal(
+        session, proposal_id=UUID(proposal.proposal_id), checker_user_id=checker.id,
+        request=W08CorrectionAdjudicateRequest(action="APPROVE", decision_reason="Verified correction grouping."),
+    )
+    decision_id = UUID(decision.decision_id)
+    result = CanonicalActivationApiService().resolve_and_activate_decision(
+        session, decision_id=decision_id, caller_user_id=str(checker.id),
+        raw_body={"expected_proposal_id": proposal.proposal_id},
+    )
+    assert result.activation_status == "ACTIVATED"
+    assert result.source_canonical_entity.status == "ACTIVE"
+    assert len(result.manifest_ids) == 2
+    assert set(result.closed_membership_ids) == {str(old[record].id) for record in moving}
+
+    reversal = TemporalReversalPersistence()
+    effective_at = result.batch_effective_at
+    destination = result.new_canonical_entity
+    assert bool(destination) == (action == "SPLIT")
+    for record, previous in old.items():
+        just_before = effective_at - timedelta(microseconds=1)
+        historical = reversal.query_membership_as_of(session, record, just_before, usable_only=False)
+        usable = reversal.query_membership_as_of(session, record, just_before)
+        at_boundary = reversal.query_membership_as_of(session, record, effective_at, usable_only=False)
+        assert historical.membership_id == str(previous.id)
+        if record in staying:
+            assert at_boundary.membership_id == usable.membership_id == str(previous.id)
+            assert previous.status == "USABLE" and previous.valid_to is None
+        elif destination:
+            assert previous.status == "SUPERSEDED" and previous.valid_to == effective_at
+            assert usable.membership_id == str(previous.id)
+            assert at_boundary.canonical_entity_id == str(destination.canonical_entity_id)
+            assert at_boundary.valid_from == effective_at
+        else:
+            assert previous.status == "RETRACTED" and previous.valid_to == effective_at
+            assert usable.membership_id is None and at_boundary.membership_id is None
+
+    manifests = session.scalars(select(ChangedMappingManifest).filter_by(review_decision_id=decision_id)).all()
+    assert len(manifests) == 2
+    assert {row.old_membership_id for row in manifests} == {old[record].id for record in moving}
+    cross_group = {tuple(sorted((departed, peer))) for departed in moving for peer in staying}
+    constraints = session.scalars(select(PairDecisionConstraint).filter_by(review_decision_id=decision_id)).all()
+    assert {(row.source_record_a_id, row.source_record_b_id) for row in constraints if row.is_active} == cross_group
+    assert protected_pairs(session, cross_group | observed) == cross_group
+    assert visible_pair_tasks() == {same_group, third_match}
+
+    fresh_run, fresh = _match_pr32_accounts(session, MatchingRunType.FULL)
+    _ingest_matching_control(session, rows["ACC-W08-202"], phone="02839118888")
+    incremental_run, incremental = _match_pr32_accounts(session, MatchingRunType.INCREMENTAL)
+    assert incremental_run.matching_run_id != fresh_run.matching_run_id
+    assert incremental_run.reconciliation.delta_records_count == 1
+    for candidates in (fresh, incremental):
+        assert observed <= candidates.keys()
+        assert candidates[cross_match].same_entity_blocked
+        assert candidates[cross_match].proposed_category == "HOLD_CONFLICT"
+        with pytest.raises(RuntimeError, match="MUST_NOT_MERGE"):
+            ReviewQueueService().create_task_for_pair(session, candidates[cross_match].id)
+        assert all(
+            not candidates[endpoints].same_entity_blocked
+            and candidates[endpoints].proposed_category != "HOLD_CONFLICT"
+            for endpoints in (same_group, third_match)
+        )
+    for endpoints in (same_group, third_match):
+        task = ReviewQueueService().create_task_for_pair(session, incremental[endpoints].id)
+        assert task.candidate_pair_id == incremental[endpoints].id
+        assert task.status in ACTIVE_PAIR_REVIEW_STATUSES
+    assert visible_pair_tasks() == {same_group, third_match}
+    assert session.execute(evidence_query).all() == original_evidence
+
+    if action == "SPLIT":
+        # A broken link must leave the inferred hold in place.
+        with session.begin_nested() as trial:
+            manifests[0].new_membership_id = None
+            session.flush()
+            assert protected_pairs(session, {same_group}) == {same_group}
+            trial.rollback()
+        # Verified common lineage still honors an independent explicit pair protection.
+        with session.begin_nested() as trial:
+            session.add(PairDecisionConstraint(
+                source_record_a_id=same_group[0], source_record_b_id=same_group[1],
+                review_decision_id=decision_id, constraint_type="MUST_NOT_MERGE", is_active=True,
+            ))
+            session.flush()
+            assert protected_pairs(session, {same_group}) == {same_group}
+            assert same_group not in visible_pair_tasks()
+            trial.rollback()

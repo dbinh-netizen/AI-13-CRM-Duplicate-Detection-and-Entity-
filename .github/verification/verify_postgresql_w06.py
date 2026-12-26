@@ -170,6 +170,37 @@ PLAN.update({
     },
     f"{W06}::test_ai31_06_current_assessment_history_and_constraint_filters": ("PG-AI31-06-WORKLIST",),
 })
+PLAN.update({
+    f"{NATIVE}::test_pg33_populated_0017_upgrade_and_downgrade_guard": ("PG33-01-MIGRATION",),
+    f"{NATIVE}::test_pg33_w08_proposal_contention_and_manifest_replay[adjudicate]": (
+        "PG33-03-ADJUDICATION-FIRST", "PG33-09-MANIFEST-REPLAY",
+    ),
+    f"{NATIVE}::test_pg33_w08_proposal_contention_and_manifest_replay[activate]": (
+        "PG33-03-ACTIVATION-FIRST", "PG33-09-MANIFEST-REPLAY",
+    ),
+    f"{NATIVE}::test_pg33_w08_deadlock_sqlstate_rolls_back_and_retries": ("PG33-03-DEADLOCK-ROLLBACK",),
+    **{
+        f"tests/test_w08_batch_reversal_persistence.py::test_direct_batch_rejects_mismatched_approval_without_writes[{field}]": (
+            f"PG33-04-BINDING-{field.upper()}",
+        )
+        for field in ("task", "proposal", "entity", "action", "membership", "version")
+    },
+    "tests/test_w08_batch_reversal_persistence.py::test_direct_batch_rejects_same_count_staying_member_replacement": (
+        "PG33-05-STALE-MEMBERS",
+    ),
+    **{
+        f"{NATIVE}::test_pg33_legacy_resolution_authorization[{operation}]": (f"PG33-06-{operation.upper()}-AUTH",)
+        for operation in ("split", "unlink")
+    },
+    f"{NATIVE}::test_pg33_legacy_split_contends_with_w07_activation[split]": ("PG33-06-SPLIT-FIRST",),
+    f"{NATIVE}::test_pg33_legacy_split_contends_with_w07_activation[activate]": ("PG33-06-ACTIVATION-FIRST",),
+    **{
+        f"tests/test_w08_matching_safety.py::test_pr32_matching_after_approved_batch_correction[{action}]": (
+            f"PG33-07-{action}-MATCHING",
+        )
+        for action in ("SPLIT", "UNLINK")
+    },
+})
 CASE_IDS = sorted({case for cases in PLAN.values() for case in cases})
 IDENTITY_SQL = (
     "SELECT current_database(), current_user, inet_server_port(), "
