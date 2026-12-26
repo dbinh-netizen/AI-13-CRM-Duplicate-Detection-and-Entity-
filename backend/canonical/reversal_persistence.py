@@ -63,7 +63,7 @@ from backend.models.governance import (
     ExportJob,
     ExportManifestItem,
 )
-from backend.models.intake import SourceRecord, SourceRecordVersion
+from backend.models.intake import SourceRecord, SourceRecordVersion, SourceSystem
 from backend.models.matching import CandidatePair, CandidatePairEvidence
 from backend.models.review import PairDecisionConstraint, ReviewDecision, ReviewTask
 
@@ -76,6 +76,15 @@ EMERGENCY_HOLD_PERMISSIONS = {
     "DECISION_APPROVE",
     "DECISION_PROPOSE",
     "RECORD_EDIT",
+}
+READ_LOOKUP_PERMISSIONS = {
+    "RECORD_VIEW",
+    "AUDIT_VIEW",
+    "DECISION_PROPOSE",
+    "DECISION_APPROVE",
+    "CANONICAL_MERGE",
+    "CANONICAL_SPLIT",
+    "EXPORT_DATA",
 }
 
 
@@ -242,6 +251,72 @@ class HistoricalSnapshot:
     review_decision_id: Optional[str]
     valid_from: Optional[datetime]
     valid_to: Optional[datetime]
+
+
+@dataclass(frozen=True)
+class UsableIdentityLookupResult:
+    """W09 Operational Identity Lookup contract enforcing HELD/stale exclusion and as_of intervals."""
+
+    lookup_mode: str
+    as_of: Optional[datetime]
+    resolution_state: str
+    is_usable: bool
+    is_held: bool
+    is_stale: bool
+    source_record_id: Optional[str] = None
+    source_system_code: Optional[str] = None
+    entity_type: Optional[str] = None
+    source_key: Optional[str] = None
+    current_source_record_version_id: Optional[str] = None
+    membership_id: Optional[str] = None
+    canonical_entity_id: Optional[str] = None
+    canonical_code: Optional[str] = None
+    canonical_status: Optional[str] = None
+    pinned_source_record_version_id: Optional[str] = None
+    review_decision_id: Optional[str] = None
+    valid_from: Optional[datetime] = None
+    valid_to: Optional[datetime] = None
+    redirect_to_canonical_id: Optional[str] = None
+    redirect_to_canonical_code: Optional[str] = None
+    retired_at: Optional[datetime] = None
+    retirement_reason: Optional[str] = None
+    active_usable_member_count: int = 0
+
+
+@dataclass(frozen=True)
+class TemporalCrosswalkRow:
+    """Single usable crosswalk mapping row (current or historical as_of)."""
+
+    source_record_id: str
+    source_system_code: str
+    entity_type: str
+    source_key: str
+    membership_id: str
+    canonical_entity_id: str
+    canonical_code: str
+    canonical_status: str
+    membership_status: str
+    pinned_source_record_version_id: Optional[str]
+    current_source_record_version_id: Optional[str]
+    review_decision_id: Optional[str]
+    valid_from: datetime
+    valid_to: Optional[datetime]
+
+
+@dataclass(frozen=True)
+class TemporalCrosswalkPage:
+    """Paginated Temporal Crosswalk snapshot with authorized-scope unresolved & excluded counts."""
+
+    as_of: Optional[datetime]
+    entity_type: Optional[str]
+    source_system_code: Optional[str]
+    total_usable_rows: int
+    authorized_unresolved_count: int
+    held_excluded_count: int
+    stale_excluded_count: int
+    limit: int
+    offset: int
+    rows: List[TemporalCrosswalkRow] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -2073,3 +2148,795 @@ class TemporalReversalPersistence:
                 for a in audits
             ],
         }
+
+    # -----------------------------------------------------------------------
+    # W09 Operational Identity Lookup & Temporal Crosswalk (Reuse Interface)
+    # -----------------------------------------------------------------------
+
+    @staticmethod
+    def _record_permitted_for_scopes(
+        rec: SourceRecord,
+        active_scopes: Sequence[UserAccessScope],
+        allow_unscoped_default: bool,
+    ) -> bool:
+        label = (rec.access_label or "").strip()
+        if active_scopes:
+            return any(
+                (sc.source_system_id is None or sc.source_system_id == rec.source_system_id)
+                and (sc.entity_type is None or sc.entity_type == rec.entity_type)
+                and (sc.access_label is None or sc.access_label == label)
+                for sc in active_scopes
+            )
+        return bool(allow_unscoped_default and label in DEFAULT_UNSCOPED_ACCESS_LABELS)
+
+    def _load_all_linked_records_for_entities(
+        self,
+        session: Session,
+        canonical_entity_ids: Sequence[UUID],
+    ) -> Dict[UUID, List[SourceRecord]]:
+        if not canonical_entity_ids:
+            return {}
+        rows = session.execute(
+            select(CanonicalMembership.canonical_entity_id, SourceRecord)
+            .join(SourceRecord, SourceRecord.id == CanonicalMembership.source_record_id)
+            .where(CanonicalMembership.canonical_entity_id.in_(list(set(canonical_entity_ids))))
+        ).all()
+        grouped: Dict[UUID, Dict[UUID, SourceRecord]] = {}
+        for cid, srec in rows:
+            grouped.setdefault(cid, {})[srec.id] = srec
+        return {cid: list(rec_map.values()) for cid, rec_map in grouped.items()}
+
+    def _resolve_current_versions_map(
+        self,
+        session: Session,
+        record_ids: Sequence[UUID],
+    ) -> Dict[UUID, SourceRecordVersion]:
+        if not record_ids:
+            return {}
+        versions = session.execute(
+            select(SourceRecordVersion)
+            .where(SourceRecordVersion.source_record_id.in_(list(set(record_ids))))
+            .order_by(
+                SourceRecordVersion.is_current.desc(),
+                SourceRecordVersion.version_number.desc(),
+            )
+        ).scalars().all()
+        current_map: Dict[UUID, SourceRecordVersion] = {}
+        for ver in versions:
+            if ver.source_record_id not in current_map:
+                current_map[ver.source_record_id] = ver
+        return current_map
+
+    def resolve_usable_identity(
+        self,
+        session: Session,
+        *,
+        source_record_id: Optional[Union[UUID, str]] = None,
+        source_system_code: Optional[str] = None,
+        entity_type: Optional[str] = None,
+        source_key: Optional[str] = None,
+        canonical_entity_id: Optional[Union[UUID, str]] = None,
+        canonical_code: Optional[str] = None,
+        as_of: Optional[datetime] = None,
+        actor_user_id: Optional[Union[UUID, str]] = None,
+        allow_unscoped_default: bool = True,
+    ) -> UsableIdentityLookupResult:
+        """Operational Identity Lookup for Backend W09 enforcing HELD & stale exclusion.
+
+        Guarantees (RFP REV 05, REV 06, SEC 01–03, Annex A/B/C):
+        - Current lookup (`as_of=None`): NEVER treats open `HELD` memberships, stale
+          memberships (`source_record_version_id != current SourceRecordVersion.id`),
+          non-ACTIVE SourceRecords, or retired/split CanonicalEntities as valid usable mappings.
+        - Historical lookup (`as_of=<datetime>`): Evaluates half-open `[valid_from, valid_to)`
+          while excluding `RETRACTED` intervals and open-ended `HELD` intervals.
+        - Canonical lookup (`canonical_entity_id` / `canonical_code`): Reports retired/redirect
+          lifecycle state (`RETIRED_REDIRECT` / `RETIRED_TERMINAL`) explicitly without silently
+          auto-following redirects or treating emptied/stale entities as usable.
+        """
+        has_src_id = source_record_id is not None
+        has_tuple = any(v is not None and str(v).strip() != "" for v in (source_system_code, entity_type, source_key))
+        has_can_id = canonical_entity_id is not None
+        has_can_code = canonical_code is not None and canonical_code.strip() != ""
+
+        modes_selected = sum(bool(x) for x in (has_src_id, has_tuple, has_can_id, has_can_code))
+        if modes_selected != 1:
+            raise ReversalValidationError(
+                "AMBIGUOUS_LOOKUP_SELECTOR",
+                "Provide exactly one selector: source_record_id, (source_system_code, entity_type, source_key), "
+                "canonical_entity_id, or canonical_code.",
+            )
+
+        as_of_utc = self._ensure_utc(as_of) if as_of is not None else None
+        actor_uuid = self._to_uuid(actor_user_id) if actor_user_id is not None else None
+
+        # --- Branch 1: Canonical Entity Lookup (by ID or canonical_code) ---
+        if has_can_id or has_can_code:
+            if has_can_id:
+                lookup_mode = "BY_CANONICAL_ID"
+                ent = session.get(CanonicalEntity, self._to_uuid(canonical_entity_id))
+            else:
+                lookup_mode = "BY_CANONICAL_CODE"
+                ent = session.execute(
+                    select(CanonicalEntity).where(CanonicalEntity.canonical_code == canonical_code.strip())
+                ).scalar_one_or_none()
+
+            if ent is None:
+                raise ReversalNotFoundError("CANONICAL_NOT_FOUND", "CanonicalEntity not found for lookup selector.")
+
+            linked_map = self._load_all_linked_records_for_entities(session, [ent.id])
+            involved = list(linked_map.get(ent.id, []))
+            if ent.redirect_to_canonical_id is not None:
+                tgt_linked = self._load_all_linked_records_for_entities(session, [ent.redirect_to_canonical_id])
+                involved.extend(tgt_linked.get(ent.redirect_to_canonical_id, []))
+
+            if actor_uuid is not None:
+                self._verify_actor_and_scopes(
+                    session,
+                    actor_id=actor_uuid,
+                    required_permissions=READ_LOOKUP_PERMISSIONS,
+                    involved_records={r.id: r for r in involved}.values(),
+                    allow_unscoped_default=allow_unscoped_default,
+                )
+            else:
+                for rec in involved:
+                    if not self._record_permitted_for_scopes(rec, (), allow_unscoped_default):
+                        raise ReversalAuthorizationError(
+                            "RESTRICTED_ACCESS_LABEL",
+                            f"CanonicalEntity '{ent.id}' references restricted record '{rec.id}' (SEC 03).",
+                        )
+
+            redirect_code: Optional[str] = None
+            if ent.redirect_to_canonical_id is not None:
+                tgt = session.get(CanonicalEntity, ent.redirect_to_canonical_id)
+                redirect_code = tgt.canonical_code if tgt is not None else None
+
+            mems = session.execute(
+                select(CanonicalMembership)
+                .where(CanonicalMembership.canonical_entity_id == ent.id)
+                .order_by(CanonicalMembership.valid_from.asc(), CanonicalMembership.id.asc())
+            ).scalars().all()
+            rec_ids = [m.source_record_id for m in mems]
+            recs = {
+                r.id: r
+                for r in (
+                    session.execute(select(SourceRecord).where(SourceRecord.id.in_(rec_ids))).scalars().all()
+                    if rec_ids
+                    else []
+                )
+            }
+            cur_vers = self._resolve_current_versions_map(session, rec_ids)
+
+            if as_of_utc is not None:
+                hist_mems = [
+                    m
+                    for m in mems
+                    if self._ensure_utc(m.valid_from) <= as_of_utc
+                    and (m.valid_to is None or self._ensure_utc(m.valid_to) > as_of_utc)
+                    and m.status != MembershipStatus.RETRACTED.value
+                    and not (m.status == MembershipStatus.HELD.value and m.valid_to is None)
+                ]
+                usable_cnt = len(hist_mems)
+                res_state = "HISTORICAL_USABLE" if usable_cnt > 0 else (
+                    "RETIRED_REDIRECT"
+                    if ent.redirect_to_canonical_id is not None
+                    else ("RETIRED_TERMINAL" if ent.status != CanonicalStatus.ACTIVE.value else "UNMAPPED")
+                )
+                return UsableIdentityLookupResult(
+                    lookup_mode=lookup_mode,
+                    as_of=as_of_utc,
+                    resolution_state=res_state,
+                    is_usable=usable_cnt > 0,
+                    is_held=False,
+                    is_stale=False,
+                    entity_type=ent.entity_type,
+                    canonical_entity_id=str(ent.id),
+                    canonical_code=ent.canonical_code,
+                    canonical_status=ent.status,
+                    redirect_to_canonical_id=str(ent.redirect_to_canonical_id) if ent.redirect_to_canonical_id else None,
+                    redirect_to_canonical_code=redirect_code,
+                    retired_at=ent.retired_at,
+                    retirement_reason=ent.retirement_reason,
+                    active_usable_member_count=usable_cnt,
+                )
+
+            if ent.status != CanonicalStatus.ACTIVE.value:
+                res_state = "RETIRED_REDIRECT" if ent.redirect_to_canonical_id is not None else "RETIRED_TERMINAL"
+                return UsableIdentityLookupResult(
+                    lookup_mode=lookup_mode,
+                    as_of=None,
+                    resolution_state=res_state,
+                    is_usable=False,
+                    is_held=False,
+                    is_stale=False,
+                    entity_type=ent.entity_type,
+                    canonical_entity_id=str(ent.id),
+                    canonical_code=ent.canonical_code,
+                    canonical_status=ent.status,
+                    redirect_to_canonical_id=str(ent.redirect_to_canonical_id) if ent.redirect_to_canonical_id else None,
+                    redirect_to_canonical_code=redirect_code,
+                    retired_at=ent.retired_at,
+                    retirement_reason=ent.retirement_reason,
+                    active_usable_member_count=0,
+                )
+
+            open_usable = [
+                m for m in mems if m.status == MembershipStatus.USABLE.value and m.valid_to is None
+            ]
+            # Latest membership per source_record_id on this entity to detect terminal HELD state
+            latest_mem_by_rec: Dict[UUID, CanonicalMembership] = {}
+            for m in mems:
+                latest_mem_by_rec[m.source_record_id] = m
+            held_members = [
+                m
+                for m in latest_mem_by_rec.values()
+                if m.status == MembershipStatus.HELD.value
+            ]
+            fresh_usable = []
+            has_stale_member = False
+            for m in open_usable:
+                srec = recs.get(m.source_record_id)
+                cver = cur_vers.get(m.source_record_id)
+                if (
+                    srec is None
+                    or srec.status != "ACTIVE"
+                    or (cver is not None and m.source_record_version_id != cver.id)
+                ):
+                    has_stale_member = True
+                else:
+                    fresh_usable.append(m)
+
+            if fresh_usable:
+                return UsableIdentityLookupResult(
+                    lookup_mode=lookup_mode,
+                    as_of=None,
+                    resolution_state="USABLE_ACTIVE",
+                    is_usable=True,
+                    is_held=False,
+                    is_stale=has_stale_member,
+                    entity_type=ent.entity_type,
+                    canonical_entity_id=str(ent.id),
+                    canonical_code=ent.canonical_code,
+                    canonical_status=ent.status,
+                    active_usable_member_count=len(fresh_usable),
+                )
+            if has_stale_member:
+                return UsableIdentityLookupResult(
+                    lookup_mode=lookup_mode,
+                    as_of=None,
+                    resolution_state="STALE_EXCLUDED",
+                    is_usable=False,
+                    is_held=bool(held_members),
+                    is_stale=True,
+                    entity_type=ent.entity_type,
+                    canonical_entity_id=str(ent.id),
+                    canonical_code=ent.canonical_code,
+                    canonical_status=ent.status,
+                    active_usable_member_count=0,
+                )
+            if held_members:
+                return UsableIdentityLookupResult(
+                    lookup_mode=lookup_mode,
+                    as_of=None,
+                    resolution_state="HELD_EXCLUDED",
+                    is_usable=False,
+                    is_held=True,
+                    is_stale=False,
+                    entity_type=ent.entity_type,
+                    canonical_entity_id=str(ent.id),
+                    canonical_code=ent.canonical_code,
+                    canonical_status=ent.status,
+                    active_usable_member_count=0,
+                )
+            return UsableIdentityLookupResult(
+                lookup_mode=lookup_mode,
+                as_of=None,
+                resolution_state="HISTORICAL_ONLY" if mems else "UNMAPPED",
+                is_usable=False,
+                is_held=False,
+                is_stale=False,
+                entity_type=ent.entity_type,
+                canonical_entity_id=str(ent.id),
+                canonical_code=ent.canonical_code,
+                canonical_status=ent.status,
+                active_usable_member_count=0,
+            )
+
+        # --- Branch 2: Source Record Lookup (by ID or (source_system_code, entity_type, source_key)) ---
+        if has_src_id:
+            lookup_mode = "BY_SOURCE_RECORD_ID"
+            src_row = session.execute(
+                select(SourceRecord, SourceSystem)
+                .join(SourceSystem, SourceSystem.id == SourceRecord.source_system_id)
+                .where(SourceRecord.id == self._to_uuid(source_record_id))
+            ).first()
+        else:
+            clean_sys = (source_system_code or "").strip()
+            clean_pool = (entity_type or "").strip().upper()
+            clean_key = (source_key or "").strip()
+            if not (clean_sys and clean_pool and clean_key):
+                raise ReversalValidationError(
+                    "INCOMPLETE_SOURCE_TUPLE",
+                    "Source tuple lookup requires non-empty source_system_code, entity_type, and source_key.",
+                )
+            if clean_pool not in {"ACCOUNT", "CONTACT"}:
+                raise ReversalValidationError("INVALID_ENTITY_TYPE", "entity_type must be ACCOUNT or CONTACT.")
+            lookup_mode = "BY_SOURCE_TUPLE"
+            src_row = session.execute(
+                select(SourceRecord, SourceSystem)
+                .join(SourceSystem, SourceSystem.id == SourceRecord.source_system_id)
+                .where(
+                    and_(
+                        SourceSystem.source_code == clean_sys,
+                        SourceRecord.entity_type == clean_pool,
+                        SourceRecord.source_key == clean_key,
+                    )
+                )
+            ).first()
+
+        if src_row is None:
+            raise ReversalNotFoundError("SOURCE_RECORD_NOT_FOUND", "SourceRecord not found for lookup selector.")
+        src_rec, src_sys = src_row
+
+        all_mems = session.execute(
+            select(CanonicalMembership, CanonicalEntity)
+            .join(CanonicalEntity, CanonicalEntity.id == CanonicalMembership.canonical_entity_id)
+            .where(CanonicalMembership.source_record_id == src_rec.id)
+            .order_by(CanonicalMembership.valid_from.desc(), CanonicalMembership.created_at.desc())
+        ).all()
+
+        linked_entity_ids = [ce.id for _, ce in all_mems]
+        peer_map = self._load_all_linked_records_for_entities(session, linked_entity_ids)
+        involved_records: Dict[UUID, SourceRecord] = {src_rec.id: src_rec}
+        for peer_list in peer_map.values():
+            for pr in peer_list:
+                involved_records[pr.id] = pr
+
+        if actor_uuid is not None:
+            self._verify_actor_and_scopes(
+                session,
+                actor_id=actor_uuid,
+                required_permissions=READ_LOOKUP_PERMISSIONS,
+                involved_records=involved_records.values(),
+                allow_unscoped_default=allow_unscoped_default,
+            )
+        else:
+            for rec in involved_records.values():
+                if not self._record_permitted_for_scopes(rec, (), allow_unscoped_default):
+                    raise ReversalAuthorizationError(
+                        "RESTRICTED_ACCESS_LABEL",
+                        f"Lookup touches restricted record '{rec.id}' (access_label='{rec.access_label}') (SEC 03).",
+                    )
+
+        cur_ver = self._resolve_current_versions_map(session, [src_rec.id]).get(src_rec.id)
+        cur_ver_id_str = str(cur_ver.id) if cur_ver is not None else None
+
+        # Point-in-time historical mode (`as_of` provided)
+        if as_of_utc is not None:
+            matching_at_ts = [
+                (m, ce)
+                for m, ce in all_mems
+                if self._ensure_utc(m.valid_from) <= as_of_utc
+                and (m.valid_to is None or self._ensure_utc(m.valid_to) > as_of_utc)
+            ]
+            open_held_at_ts = [
+                (m, ce)
+                for m, ce in matching_at_ts
+                if m.status == MembershipStatus.HELD.value and m.valid_to is None
+            ]
+            usable_at_ts = [
+                (m, ce)
+                for m, ce in matching_at_ts
+                if m.status != MembershipStatus.RETRACTED.value
+                and not (m.status == MembershipStatus.HELD.value and m.valid_to is None)
+            ]
+            if usable_at_ts:
+                mem, ce = usable_at_ts[0]
+                redir_code: Optional[str] = None
+                if ce.redirect_to_canonical_id is not None:
+                    tgt_ce = session.get(CanonicalEntity, ce.redirect_to_canonical_id)
+                    redir_code = tgt_ce.canonical_code if tgt_ce is not None else None
+                return UsableIdentityLookupResult(
+                    lookup_mode=lookup_mode,
+                    as_of=as_of_utc,
+                    resolution_state="HISTORICAL_USABLE",
+                    is_usable=True,
+                    is_held=False,
+                    is_stale=False,
+                    source_record_id=str(src_rec.id),
+                    source_system_code=src_sys.source_code,
+                    entity_type=src_rec.entity_type,
+                    source_key=src_rec.source_key,
+                    current_source_record_version_id=cur_ver_id_str,
+                    membership_id=str(mem.id),
+                    canonical_entity_id=str(ce.id),
+                    canonical_code=ce.canonical_code,
+                    canonical_status=ce.status,
+                    pinned_source_record_version_id=str(mem.source_record_version_id) if mem.source_record_version_id else None,
+                    review_decision_id=str(mem.review_decision_id) if mem.review_decision_id else None,
+                    valid_from=mem.valid_from,
+                    valid_to=mem.valid_to,
+                    redirect_to_canonical_id=str(ce.redirect_to_canonical_id) if ce.redirect_to_canonical_id else None,
+                    redirect_to_canonical_code=redir_code,
+                    retired_at=ce.retired_at,
+                    retirement_reason=ce.retirement_reason,
+                )
+            if open_held_at_ts:
+                mem, _ = open_held_at_ts[0]
+                return UsableIdentityLookupResult(
+                    lookup_mode=lookup_mode,
+                    as_of=as_of_utc,
+                    resolution_state="HELD_EXCLUDED",
+                    is_usable=False,
+                    is_held=True,
+                    is_stale=False,
+                    source_record_id=str(src_rec.id),
+                    source_system_code=src_sys.source_code,
+                    entity_type=src_rec.entity_type,
+                    source_key=src_rec.source_key,
+                    current_source_record_version_id=cur_ver_id_str,
+                    membership_id=str(mem.id),
+                    pinned_source_record_version_id=str(mem.source_record_version_id) if mem.source_record_version_id else None,
+                    valid_from=mem.valid_from,
+                    valid_to=mem.valid_to,
+                )
+            return UsableIdentityLookupResult(
+                lookup_mode=lookup_mode,
+                as_of=as_of_utc,
+                resolution_state="UNMAPPED",
+                is_usable=False,
+                is_held=False,
+                is_stale=False,
+                source_record_id=str(src_rec.id),
+                source_system_code=src_sys.source_code,
+                entity_type=src_rec.entity_type,
+                source_key=src_rec.source_key,
+                current_source_record_version_id=cur_ver_id_str,
+            )
+
+        # Current operational mode (`as_of is None`)
+        open_usable_rows = [
+            (m, ce) for m, ce in all_mems if m.status == MembershipStatus.USABLE.value and m.valid_to is None
+        ]
+        open_held_rows = [
+            (m, ce) for m, ce in all_mems if m.status == MembershipStatus.HELD.value and m.valid_to is None
+        ]
+        latest_held_rows = (
+            [all_mems[0]]
+            if all_mems and all_mems[0][0].status == MembershipStatus.HELD.value
+            else []
+        )
+        effective_held_rows = open_held_rows or latest_held_rows
+        if len(open_usable_rows) > 1:
+            raise ReversalConflictError(
+                "MULTIPLE_ACTIVE_CANONICAL_MEMBERSHIPS",
+                f"Integrity anomaly: SourceRecord '{src_rec.id}' has {len(open_usable_rows)} active USABLE memberships.",
+            )
+
+        if open_usable_rows:
+            mem, ce = open_usable_rows[0]
+            version_mismatch = cur_ver is not None and mem.source_record_version_id != cur_ver.id
+            inactive_endpoint = src_rec.status != "ACTIVE" or ce.status != CanonicalStatus.ACTIVE.value
+            if version_mismatch or inactive_endpoint:
+                return UsableIdentityLookupResult(
+                    lookup_mode=lookup_mode,
+                    as_of=None,
+                    resolution_state="STALE_EXCLUDED",
+                    is_usable=False,
+                    is_held=False,
+                    is_stale=True,
+                    source_record_id=str(src_rec.id),
+                    source_system_code=src_sys.source_code,
+                    entity_type=src_rec.entity_type,
+                    source_key=src_rec.source_key,
+                    current_source_record_version_id=cur_ver_id_str,
+                    membership_id=str(mem.id),
+                    canonical_entity_id=None,
+                    canonical_code=None,
+                    canonical_status=ce.status,
+                    pinned_source_record_version_id=str(mem.source_record_version_id) if mem.source_record_version_id else None,
+                    review_decision_id=str(mem.review_decision_id) if mem.review_decision_id else None,
+                    valid_from=mem.valid_from,
+                    valid_to=mem.valid_to,
+                )
+            return UsableIdentityLookupResult(
+                lookup_mode=lookup_mode,
+                as_of=None,
+                resolution_state="USABLE_ACTIVE",
+                is_usable=True,
+                is_held=False,
+                is_stale=False,
+                source_record_id=str(src_rec.id),
+                source_system_code=src_sys.source_code,
+                entity_type=src_rec.entity_type,
+                source_key=src_rec.source_key,
+                current_source_record_version_id=cur_ver_id_str,
+                membership_id=str(mem.id),
+                canonical_entity_id=str(ce.id),
+                canonical_code=ce.canonical_code,
+                canonical_status=ce.status,
+                pinned_source_record_version_id=str(mem.source_record_version_id) if mem.source_record_version_id else None,
+                review_decision_id=str(mem.review_decision_id) if mem.review_decision_id else None,
+                valid_from=mem.valid_from,
+                valid_to=mem.valid_to,
+                active_usable_member_count=1,
+            )
+
+        if effective_held_rows:
+            mem, _ = effective_held_rows[0]
+            return UsableIdentityLookupResult(
+                lookup_mode=lookup_mode,
+                as_of=None,
+                resolution_state="HELD_EXCLUDED",
+                is_usable=False,
+                is_held=True,
+                is_stale=False,
+                source_record_id=str(src_rec.id),
+                source_system_code=src_sys.source_code,
+                entity_type=src_rec.entity_type,
+                source_key=src_rec.source_key,
+                current_source_record_version_id=cur_ver_id_str,
+                membership_id=str(mem.id),
+                canonical_entity_id=None,
+                canonical_code=None,
+                pinned_source_record_version_id=str(mem.source_record_version_id) if mem.source_record_version_id else None,
+                review_decision_id=str(mem.review_decision_id) if mem.review_decision_id else None,
+                valid_from=mem.valid_from,
+                valid_to=mem.valid_to,
+            )
+
+        return UsableIdentityLookupResult(
+            lookup_mode=lookup_mode,
+            as_of=None,
+            resolution_state="HISTORICAL_ONLY" if all_mems else "UNMAPPED",
+            is_usable=False,
+            is_held=False,
+            is_stale=False,
+            source_record_id=str(src_rec.id),
+            source_system_code=src_sys.source_code,
+            entity_type=src_rec.entity_type,
+            source_key=src_rec.source_key,
+            current_source_record_version_id=cur_ver_id_str,
+        )
+
+    def query_temporal_crosswalk(
+        self,
+        session: Session,
+        *,
+        entity_type: Optional[str] = None,
+        source_system_code: Optional[str] = None,
+        as_of: Optional[datetime] = None,
+        actor_user_id: Optional[Union[UUID, str]] = None,
+        allow_unscoped_default: bool = True,
+        limit: int = 500,
+        offset: int = 0,
+    ) -> TemporalCrosswalkPage:
+        """Batch Temporal Crosswalk query for current or point-in-time (`as_of`) resolution.
+
+        Enforces:
+        - Pool isolation (`ACCOUNT` vs `CONTACT`) and optional `source_system_code` filter.
+        - SEC 01–03 authorized scope filtering (including combined-cluster `access_label` check
+          so restricted records never appear in rows OR leak into `authorized_unresolved_count`).
+        - Exclusion of `HELD` and `STALE` memberships from current crosswalks, and exclusion of
+          `RETRACTED` / open `HELD` intervals from historical `as_of` crosswalks.
+        """
+        clean_pool = entity_type.strip().upper() if entity_type is not None and entity_type.strip() else None
+        if clean_pool is not None and clean_pool not in {"ACCOUNT", "CONTACT"}:
+            raise ReversalValidationError("INVALID_ENTITY_TYPE", "entity_type must be ACCOUNT or CONTACT.")
+        clean_sys = source_system_code.strip() if source_system_code is not None and source_system_code.strip() else None
+        if limit < 1 or offset < 0:
+            raise ReversalValidationError("INVALID_PAGINATION", "limit must be >= 1 and offset >= 0.")
+
+        as_of_utc = self._ensure_utc(as_of) if as_of is not None else None
+        active_scopes: List[UserAccessScope] = []
+        if actor_user_id is not None:
+            actor_uuid = self._to_uuid(actor_user_id)
+            self._verify_actor_and_scopes(
+                session,
+                actor_id=actor_uuid,
+                required_permissions=READ_LOOKUP_PERMISSIONS,
+                involved_records=(),
+                allow_unscoped_default=allow_unscoped_default,
+            )
+            active_scopes = list(
+                session.execute(
+                    select(UserAccessScope).where(
+                        and_(
+                            UserAccessScope.user_id == actor_uuid,
+                            UserAccessScope.is_active.is_(True),
+                            UserAccessScope.revoked_at.is_(None),
+                        )
+                    )
+                ).scalars().all()
+            )
+
+        rec_filters = []
+        if clean_pool is not None:
+            rec_filters.append(SourceRecord.entity_type == clean_pool)
+        if clean_sys is not None:
+            rec_filters.append(SourceSystem.source_code == clean_sys)
+
+        src_query = (
+            select(SourceRecord, SourceSystem.source_code)
+            .join(SourceSystem, SourceSystem.id == SourceRecord.source_system_id)
+            .order_by(SourceSystem.source_code.asc(), SourceRecord.source_key.asc(), SourceRecord.id.asc())
+        )
+        if rec_filters:
+            src_query = src_query.where(and_(*rec_filters))
+
+        candidate_rows = session.execute(src_query).all()
+        authorized_records: List[tuple[SourceRecord, str]] = [
+            (rec, scode)
+            for rec, scode in candidate_rows
+            if self._record_permitted_for_scopes(rec, active_scopes, allow_unscoped_default)
+        ]
+
+        if not authorized_records:
+            return TemporalCrosswalkPage(
+                as_of=as_of_utc,
+                entity_type=clean_pool,
+                source_system_code=clean_sys,
+                total_usable_rows=0,
+                authorized_unresolved_count=0,
+                held_excluded_count=0,
+                stale_excluded_count=0,
+                limit=limit,
+                offset=offset,
+                rows=[],
+            )
+
+        auth_rec_ids = [rec.id for rec, _ in authorized_records]
+        cur_ver_map = self._resolve_current_versions_map(session, auth_rec_ids)
+
+        mem_predicates = [CanonicalMembership.source_record_id.in_(auth_rec_ids)]
+        if as_of_utc is not None:
+            mem_predicates.extend(
+                [
+                    CanonicalMembership.valid_from <= as_of_utc,
+                    or_(
+                        CanonicalMembership.valid_to.is_(None),
+                        CanonicalMembership.valid_to > as_of_utc,
+                    ),
+                ]
+            )
+        else:
+            mem_predicates.append(
+                or_(
+                    CanonicalMembership.valid_to.is_(None),
+                    CanonicalMembership.status == MembershipStatus.HELD.value,
+                )
+            )
+
+        mem_rows = session.execute(
+            select(CanonicalMembership, CanonicalEntity)
+            .join(CanonicalEntity, CanonicalEntity.id == CanonicalMembership.canonical_entity_id)
+            .where(and_(*mem_predicates))
+            .order_by(CanonicalMembership.valid_from.desc(), CanonicalMembership.created_at.desc())
+        ).all()
+
+        # Combined-cluster SEC 03 check: ensure every linked canonical entity has NO restricted peers
+        candidate_entity_ids = list({ce.id for _, ce in mem_rows})
+        entity_peers = self._load_all_linked_records_for_entities(session, candidate_entity_ids)
+        permitted_entity_ids: Set[UUID] = {
+            cid
+            for cid, peers in entity_peers.items()
+            if all(self._record_permitted_for_scopes(pr, active_scopes, allow_unscoped_default) for pr in peers)
+        }
+
+        mems_by_rec: Dict[UUID, List[tuple[CanonicalMembership, CanonicalEntity]]] = {}
+        for mem, ce in mem_rows:
+            mems_by_rec.setdefault(mem.source_record_id, []).append((mem, ce))
+
+        usable_rows: List[TemporalCrosswalkRow] = []
+        authorized_unresolved_count = 0
+        held_excluded_count = 0
+        stale_excluded_count = 0
+
+        for rec, scode in authorized_records:
+            cver = cur_ver_map.get(rec.id)
+            cver_str = str(cver.id) if cver is not None else None
+            rec_mems = mems_by_rec.get(rec.id, [])
+
+            if as_of_utc is not None:
+                at_ts = [
+                    (m, ce)
+                    for m, ce in rec_mems
+                    if self._ensure_utc(m.valid_from) <= as_of_utc
+                    and (m.valid_to is None or self._ensure_utc(m.valid_to) > as_of_utc)
+                ]
+                usable_at_ts = [
+                    (m, ce)
+                    for m, ce in at_ts
+                    if m.status != MembershipStatus.RETRACTED.value
+                    and not (m.status == MembershipStatus.HELD.value and m.valid_to is None)
+                ]
+                open_held_at_ts = [
+                    (m, ce)
+                    for m, ce in at_ts
+                    if m.status == MembershipStatus.HELD.value and m.valid_to is None
+                ]
+                if usable_at_ts:
+                    mem, ce = usable_at_ts[0]
+                    if ce.id not in permitted_entity_ids:
+                        # Out-of-scope combined cluster: exclude completely without leaking count
+                        continue
+                    usable_rows.append(
+                        TemporalCrosswalkRow(
+                            source_record_id=str(rec.id),
+                            source_system_code=scode,
+                            entity_type=rec.entity_type,
+                            source_key=rec.source_key,
+                            membership_id=str(mem.id),
+                            canonical_entity_id=str(ce.id),
+                            canonical_code=ce.canonical_code,
+                            canonical_status=ce.status,
+                            membership_status=mem.status,
+                            pinned_source_record_version_id=str(mem.source_record_version_id) if mem.source_record_version_id else None,
+                            current_source_record_version_id=cver_str,
+                            review_decision_id=str(mem.review_decision_id) if mem.review_decision_id else None,
+                            valid_from=mem.valid_from,
+                            valid_to=mem.valid_to,
+                        )
+                    )
+                else:
+                    if open_held_at_ts:
+                        held_excluded_count += 1
+                    authorized_unresolved_count += 1
+                continue
+
+            # Current crosswalk mode (`as_of is None`)
+            if rec.status != "ACTIVE":
+                continue
+
+            open_usable = [
+                (m, ce) for m, ce in rec_mems if m.status == MembershipStatus.USABLE.value and m.valid_to is None
+            ]
+            open_or_latest_held = [
+                (m, ce) for m, ce in rec_mems if m.status == MembershipStatus.HELD.value
+            ]
+            if open_usable:
+                mem, ce = open_usable[0]
+                if ce.id not in permitted_entity_ids:
+                    continue
+                is_stale = (cver is not None and mem.source_record_version_id != cver.id) or (
+                    ce.status != CanonicalStatus.ACTIVE.value
+                )
+                if is_stale:
+                    stale_excluded_count += 1
+                    authorized_unresolved_count += 1
+                else:
+                    usable_rows.append(
+                        TemporalCrosswalkRow(
+                            source_record_id=str(rec.id),
+                            source_system_code=scode,
+                            entity_type=rec.entity_type,
+                            source_key=rec.source_key,
+                            membership_id=str(mem.id),
+                            canonical_entity_id=str(ce.id),
+                            canonical_code=ce.canonical_code,
+                            canonical_status=ce.status,
+                            membership_status=mem.status,
+                            pinned_source_record_version_id=str(mem.source_record_version_id) if mem.source_record_version_id else None,
+                            current_source_record_version_id=cver_str,
+                            review_decision_id=str(mem.review_decision_id) if mem.review_decision_id else None,
+                            valid_from=mem.valid_from,
+                            valid_to=mem.valid_to,
+                        )
+                    )
+            else:
+                if open_or_latest_held:
+                    held_excluded_count += 1
+                authorized_unresolved_count += 1
+
+        paged = usable_rows[offset : offset + limit]
+        return TemporalCrosswalkPage(
+            as_of=as_of_utc,
+            entity_type=clean_pool,
+            source_system_code=clean_sys,
+            total_usable_rows=len(usable_rows),
+            authorized_unresolved_count=authorized_unresolved_count,
+            held_excluded_count=held_excluded_count,
+            stale_excluded_count=stale_excluded_count,
+            limit=limit,
+            offset=offset,
+            rows=paged,
+        )

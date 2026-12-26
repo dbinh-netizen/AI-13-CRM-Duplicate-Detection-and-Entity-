@@ -17,17 +17,18 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import json
 import logging
 import os
 import shutil
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 from uuid import UUID
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select, and_, or_, func
+from sqlalchemy import select, and_, or_, func, desc, text
 from sqlalchemy.orm import Session
 
 from backend.canonical.constants import (
@@ -35,11 +36,29 @@ from backend.canonical.constants import (
     ACCOUNT_CROSSWALK_HEADERS,
     CONTACT_ACCOUNT_MAPPING_HEADERS,
     CONTACT_CROSSWALK_HEADERS,
+    CanonicalStatus,
     ContactAccountResolutionStatus,
     MembershipStatus,
 )
 from backend.canonical.contact_account_resolver import ContactResolutionResult
 from backend.canonical.pdf_report_service import PdfReportService
+from backend.canonical.reversal_persistence import (
+    ReversalAuthorizationError,
+    ReversalConflictError,
+    ReversalNotFoundError,
+    ReversalValidationError,
+    TemporalReversalPersistence,
+)
+from backend.canonical.snapshot_transactions import reserve_sqlite_writer
+from backend.models.access_control import (
+    Permission,
+    Role,
+    RolePermission,
+    User,
+    UserAccessScope,
+    UserRole,
+    UserSecurityState,
+)
 from backend.models.canonical import (
     CanonicalEntity,
     CanonicalField,
@@ -47,7 +66,12 @@ from backend.models.canonical import (
     CanonicalMembership,
     EntityRelationship,
 )
-from backend.models.governance import ExportManifestItem
+from backend.models.governance import (
+    AuditEvent,
+    ChangedMappingManifest,
+    ExportJob,
+    ExportManifestItem,
+)
 from backend.models.intake import BatchRowResult, ImportBatch, SourceRecord, SourceRecordVersion, SourceSystem
 from backend.models.review import ReviewDecision
 
@@ -103,6 +127,80 @@ class ThreeFileOutputReport(BaseModel):
     reconciliation: CompleteReconciliationReport = Field(default_factory=CompleteReconciliationReport)
 
 
+EXPORT_ALLOWED_PERMISSIONS = {
+    "EXPORT_DATA",
+    "CANONICAL_MERGE",
+    "CANONICAL_SPLIT",
+    "DECISION_APPROVE",
+    "AUDIT_VIEW",
+}
+FORBIDDEN_AUDIENCE_TOKENS = {"", "*", "ALL", "PUBLIC", "UNVERIFIED", "ANY"}
+
+
+class SourceCoverageEntry(BaseModel):
+    source_system_code: str
+    entity_type: str
+    batch_ids: List[str] = Field(default_factory=list)
+    batch_codes: List[str] = Field(default_factory=list)
+    authorized_active_records: int = 0
+    exported_usable_records: int = 0
+    latest_extraction_at: Optional[datetime] = None
+
+
+class MappingVersionEntry(BaseModel):
+    canonical_membership_id: str
+    source_record_id: str
+    source_system_code: str
+    source_key: str
+    source_record_version_id: Optional[str] = None
+    version_number: Optional[int] = None
+    canonical_entity_id: str
+    canonical_code: str
+    review_decision_id: Optional[str] = None
+    valid_from: datetime
+    is_superseded: bool = False
+
+
+class ExportSupersessionDelta(BaseModel):
+    changed_manifest_id: str
+    change_type: str
+    source_record_id: str
+    old_canonical_entity_id: str
+    new_canonical_entity_id: Optional[str] = None
+    old_membership_id: str
+    new_membership_id: Optional[str] = None
+    review_decision_id: Optional[str] = None
+    reason: str
+    created_at: datetime
+
+
+class VersionedExportManifestView(BaseModel):
+    """RFP Annex C Export Manifest representation backed by export_jobs, export_manifest_items, and changed_mapping_manifests."""
+
+    export_job_id: str
+    job_code: str
+    export_type: str
+    entity_pool: str
+    status: str
+    created_at: datetime
+    completed_at: Optional[datetime] = None
+    extraction_at: Optional[datetime] = None
+    permitted_audience: str
+    requested_by: str
+    total_items_exported: int
+    unresolved_count: int
+    held_excluded_count: int = 0
+    stale_excluded_count: int = 0
+    is_superseded: bool = False
+    superseded_by_job_id: Optional[str] = None
+    superseded_items_count: int = 0
+    source_coverage: List[SourceCoverageEntry] = Field(default_factory=list)
+    mapping_versions: List[MappingVersionEntry] = Field(default_factory=list)
+    supersession_deltas: List[ExportSupersessionDelta] = Field(default_factory=list)
+    file_path: Optional[str] = None
+    file_checksum: Optional[str] = None
+
+
 class CanonicalExportService:
     """Manages the generation, verification, and audit trail of 2 CSVs + 1 PDF."""
 
@@ -118,41 +216,143 @@ class CanonicalExportService:
             return {}
         versions = session.execute(
             select(SourceRecordVersion)
-            .where(SourceRecordVersion.source_record_id.in_(record_ids))
-            .order_by(SourceRecordVersion.version_number.desc())
+            .where(SourceRecordVersion.source_record_id.in_(list(set(record_ids))))
+            .order_by(
+                SourceRecordVersion.is_current.desc(),
+                SourceRecordVersion.version_number.desc(),
+            )
+            .execution_options(populate_existing=True)
         ).scalars().all()
-        res = {}
+        res: Dict[UUID, SourceRecordVersion] = {}
         for v in versions:
             if v.source_record_id not in res:
                 res[v.source_record_id] = v
         return res
 
+    def _get_versions_by_ids(self, session: Session, version_ids: Sequence[UUID]) -> Dict[UUID, SourceRecordVersion]:
+        if not version_ids:
+            return {}
+        rows = session.execute(
+            select(SourceRecordVersion)
+            .where(SourceRecordVersion.id.in_(list(set(version_ids))))
+            .execution_options(populate_existing=True)
+        ).scalars().all()
+        return {v.id: v for v in rows}
+
+    def _select_usable_export_memberships(
+        self,
+        session: Session,
+        *,
+        entity_type: str,
+        exclude_stale: bool = True,
+        authorized_record_ids: Optional[Set[UUID]] = None,
+    ) -> Tuple[
+        List[CanonicalMembership],
+        Dict[UUID, SourceRecord],
+        Dict[UUID, CanonicalEntity],
+        Dict[UUID, SourceRecordVersion],
+        Dict[UUID, SourceRecordVersion],
+    ]:
+        """Select strictly USABLE, open, non-HELD, non-stale memberships on ACTIVE records/entities."""
+        preds = [
+            CanonicalMembership.entity_type == entity_type,
+            CanonicalMembership.status == MembershipStatus.USABLE.value,
+            CanonicalMembership.valid_to.is_(None),
+        ]
+        if authorized_record_ids is not None:
+            if not authorized_record_ids:
+                return [], {}, {}, {}, {}
+            preds.append(CanonicalMembership.source_record_id.in_(list(authorized_record_ids)))
+
+        open_memberships = session.execute(
+            select(CanonicalMembership)
+            .where(and_(*preds))
+            .order_by(CanonicalMembership.created_at, CanonicalMembership.id)
+            .execution_options(populate_existing=True)
+        ).scalars().all()
+
+        if not open_memberships:
+            return [], {}, {}, {}, {}
+
+        record_ids = [m.source_record_id for m in open_memberships]
+        records = session.execute(
+            select(SourceRecord)
+            .where(SourceRecord.id.in_(record_ids))
+            .execution_options(populate_existing=True)
+        ).scalars().all()
+        rec_map = {r.id: r for r in records if r.status == "ACTIVE"}
+
+        canon_ids = [m.canonical_entity_id for m in open_memberships]
+        canon_entities = session.execute(
+            select(CanonicalEntity)
+            .where(CanonicalEntity.id.in_(canon_ids))
+            .execution_options(populate_existing=True)
+        ).scalars().all()
+        canon_map = {c.id: c for c in canon_entities if c.status == CanonicalStatus.ACTIVE.value}
+
+        cur_ver_map = self._get_latest_version_map(session, record_ids)
+        pinned_ids = [m.source_record_version_id for m in open_memberships if m.source_record_version_id is not None]
+        pinned_ver_map = self._get_versions_by_ids(session, pinned_ids)
+
+        usable_memberships: List[CanonicalMembership] = []
+        for m in open_memberships:
+            if m.source_record_id not in rec_map or m.canonical_entity_id not in canon_map:
+                continue
+            cver = cur_ver_map.get(m.source_record_id)
+            if exclude_stale and cver is not None and m.source_record_version_id != cver.id:
+                continue
+            usable_memberships.append(m)
+
+        return usable_memberships, rec_map, canon_map, cur_ver_map, pinned_ver_map
+
+    def _ensure_manifest_item(
+        self,
+        session: Session,
+        *,
+        export_job_id: UUID,
+        membership: CanonicalMembership,
+    ) -> None:
+        existing = session.execute(
+            select(ExportManifestItem.id).where(
+                and_(
+                    ExportManifestItem.export_job_id == export_job_id,
+                    ExportManifestItem.canonical_membership_id == membership.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing is None:
+            session.add(
+                ExportManifestItem(
+                    id=uuid.uuid4(),
+                    export_job_id=export_job_id,
+                    canonical_membership_id=membership.id,
+                    source_record_id=membership.source_record_id,
+                    canonical_entity_id=membership.canonical_entity_id,
+                    is_superseded=False,
+                )
+            )
+
     def export_account_crosswalk_ab(
         self,
         session: Session,
         export_job_id: UUID,
+        *,
+        exclude_stale: bool = True,
+        authorized_record_ids: Optional[Set[UUID]] = None,
     ) -> ExportFileResult:
-        """Export File 1: `account_crosswalk_A_B.csv` (18 columns)."""
+        """Export File 1: `account_crosswalk_A_B.csv` (18 columns) excluding HELD, closed, and stale links."""
         self.export_dir.mkdir(parents=True, exist_ok=True)
         file_path = self.export_dir / "account_crosswalk_A_B.csv"
 
-        memberships = session.execute(
-            select(CanonicalMembership)
-            .where(CanonicalMembership.entity_type == "ACCOUNT")
-            .order_by(CanonicalMembership.created_at)
-        ).scalars().all()
-
-        record_ids = [m.source_record_id for m in memberships]
-        records = session.execute(
-            select(SourceRecord).where(SourceRecord.id.in_(record_ids))
-        ).scalars().all() if record_ids else []
-        rec_map = {r.id: r for r in records}
-
-        canon_ids = [m.canonical_entity_id for m in memberships]
-        canon_entities = session.execute(
-            select(CanonicalEntity).where(CanonicalEntity.id.in_(canon_ids))
-        ).scalars().all() if canon_ids else []
-        canon_map = {c.id: c.canonical_code for c in canon_entities}
+        memberships, rec_map, canon_entity_map, cur_ver_map, pinned_ver_map = (
+            self._select_usable_export_memberships(
+                session,
+                entity_type="ACCOUNT",
+                exclude_stale=exclude_stale,
+                authorized_record_ids=authorized_record_ids,
+            )
+        )
+        canon_map = {cid: c.canonical_code for cid, c in canon_entity_map.items()}
 
         dec_ids = [m.review_decision_id for m in memberships if m.review_decision_id]
         decisions = session.execute(
@@ -161,9 +361,8 @@ class CanonicalExportService:
         dec_map = {d.id: d for d in decisions}
 
         sys_map = self._get_system_code_map(session)
-        ver_map = self._get_latest_version_map(session, record_ids)
 
-        # Count active members per canonical to determine matching scope
+        # Count active usable members per canonical to determine matching scope
         canon_member_count: Dict[UUID, int] = {}
         canon_member_systems: Dict[UUID, Set[str]] = {}
         for m in memberships:
@@ -182,7 +381,16 @@ class CanonicalExportService:
 
             payload = rec.record_payload or {}
             dec = dec_map.get(m.review_decision_id)
-            ver = ver_map.get(rec.id)
+            ver = (
+                pinned_ver_map.get(m.source_record_version_id)
+                if m.source_record_version_id is not None
+                else cur_ver_map.get(rec.id)
+            )
+            pinned_ver_id = (
+                str(m.source_record_version_id)
+                if m.source_record_version_id is not None
+                else (str(ver.id) if ver else str(rec.id))
+            )
             sys_code = sys_map.get(rec.source_system_id, "CRM_A")
 
             # Determine matching scope (A_A, B_B, A_B, SINGLETON)
@@ -201,7 +409,7 @@ class CanonicalExportService:
                 "canonical_account_id": canon_map.get(m.canonical_entity_id, str(m.canonical_entity_id)),
                 "source_system": sys_code,
                 "source_record_key": rec.source_key,
-                "source_record_version": str(ver.id) if ver else str(rec.id),
+                "source_record_version": pinned_ver_id,
                 "entity_type": rec.entity_subtype or payload.get("entity_subtype") or "COMPANY",
                 "raw_account_name": payload.get("legal_name") or payload.get("company_name") or payload.get("name") or "",
                 "tax_code_raw": payload.get("tax_code") or payload.get("tax_id") or "",
@@ -218,17 +426,7 @@ class CanonicalExportService:
                 "provenance": f"SourceRecord({rec.source_key}):Version({ver.version_number if ver else 1})",
             }
             rows.append(row)
-
-            # Insert ExportManifestItem
-            manifest_item = ExportManifestItem(
-                id=uuid.uuid4(),
-                export_job_id=export_job_id,
-                canonical_membership_id=m.id,
-                source_record_id=rec.id,
-                canonical_entity_id=m.canonical_entity_id,
-                is_superseded=(m.status == MembershipStatus.SUPERSEDED.value),
-            )
-            session.add(manifest_item)
+            self._ensure_manifest_item(session, export_job_id=export_job_id, membership=m)
 
         # Write primary CSV: account_crosswalk_A_B.csv
         with open(file_path, "w", newline="", encoding="utf-8") as f:
@@ -312,22 +510,16 @@ class CanonicalExportService:
             }
             rows.append(row)
 
-        # Insert ExportManifestItem for contact memberships if job provided
+        # Insert ExportManifestItem for active usable non-stale contact memberships if job provided
         if export_job_id and contact_rec_ids:
-            contact_memberships = session.execute(
-                select(CanonicalMembership)
-                .where(CanonicalMembership.source_record_id.in_(contact_rec_ids))
-            ).scalars().all()
+            contact_memberships, _, _, _, _ = self._select_usable_export_memberships(
+                session,
+                entity_type="CONTACT",
+                exclude_stale=True,
+                authorized_record_ids=set(contact_rec_ids),
+            )
             for cm in contact_memberships:
-                manifest_item = ExportManifestItem(
-                    id=uuid.uuid4(),
-                    export_job_id=export_job_id,
-                    canonical_membership_id=cm.id,
-                    source_record_id=cm.source_record_id,
-                    canonical_entity_id=cm.canonical_entity_id,
-                    is_superseded=(cm.status == MembershipStatus.SUPERSEDED.value),
-                )
-                session.add(manifest_item)
+                self._ensure_manifest_item(session, export_job_id=export_job_id, membership=cm)
 
         # Write CSV
         with open(file_path, "w", newline="", encoding="utf-8") as f:
@@ -352,31 +544,24 @@ class CanonicalExportService:
         self,
         session: Session,
         export_job_id: UUID,
+        *,
+        exclude_stale: bool = True,
+        authorized_record_ids: Optional[Set[UUID]] = None,
     ) -> ExportFileResult:
-        """Export legacy contact crosswalk alias for backward compatibility."""
+        """Export legacy contact crosswalk alias excluding HELD, closed, and stale memberships."""
         self.export_dir.mkdir(parents=True, exist_ok=True)
         file_path = self.export_dir / "contact_crosswalk.csv"
 
-        memberships = session.execute(
-            select(CanonicalMembership)
-            .where(CanonicalMembership.entity_type == "CONTACT")
-            .order_by(CanonicalMembership.created_at)
-        ).scalars().all()
-
-        record_ids = [m.source_record_id for m in memberships]
-        records = session.execute(
-            select(SourceRecord).where(SourceRecord.id.in_(record_ids))
-        ).scalars().all() if record_ids else []
-        rec_map = {r.id: r for r in records}
-
-        canon_ids = [m.canonical_entity_id for m in memberships]
-        canon_entities = session.execute(
-            select(CanonicalEntity).where(CanonicalEntity.id.in_(canon_ids))
-        ).scalars().all() if canon_ids else []
-        canon_map = {c.id: c.canonical_code for c in canon_entities}
-
+        memberships, rec_map, canon_entity_map, cur_ver_map, pinned_ver_map = (
+            self._select_usable_export_memberships(
+                session,
+                entity_type="CONTACT",
+                exclude_stale=exclude_stale,
+                authorized_record_ids=authorized_record_ids,
+            )
+        )
+        canon_map = {cid: c.canonical_code for cid, c in canon_entity_map.items()}
         sys_map = self._get_system_code_map(session)
-        ver_map = self._get_latest_version_map(session, record_ids)
 
         rows = []
         for m in memberships:
@@ -384,13 +569,22 @@ class CanonicalExportService:
             if not rec:
                 continue
             payload = rec.record_payload or {}
-            ver = ver_map.get(rec.id)
+            ver = (
+                pinned_ver_map.get(m.source_record_version_id)
+                if m.source_record_version_id is not None
+                else cur_ver_map.get(rec.id)
+            )
+            pinned_ver_id = (
+                str(m.source_record_version_id)
+                if m.source_record_version_id is not None
+                else (str(ver.id) if ver else "")
+            )
             row = {
                 "canonical_contact_id": canon_map.get(m.canonical_entity_id, str(m.canonical_entity_id)),
                 "source_system": sys_map.get(rec.source_system_id, "CRM_C"),
                 "source_key": rec.source_key,
                 "source_record_id": str(rec.id),
-                "source_record_version_id": str(ver.id) if ver else "",
+                "source_record_version_id": pinned_ver_id,
                 "contact_name_raw": payload.get("full_name") or payload.get("contact_name") or "",
                 "phone_raw": payload.get("phone") or "",
                 "email_raw": payload.get("email") or "",
@@ -402,17 +596,7 @@ class CanonicalExportService:
                 "provenance_reference": f"SourceRecord({rec.source_key}):Version({ver.version_number if ver else 1})",
             }
             rows.append(row)
-
-            # Insert ExportManifestItem
-            manifest_item = ExportManifestItem(
-                id=uuid.uuid4(),
-                export_job_id=export_job_id,
-                canonical_membership_id=m.id,
-                source_record_id=rec.id,
-                canonical_entity_id=m.canonical_entity_id,
-                is_superseded=(m.status == MembershipStatus.SUPERSEDED.value),
-            )
-            session.add(manifest_item)
+            self._ensure_manifest_item(session, export_job_id=export_job_id, membership=m)
 
         with open(file_path, "w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=CONTACT_CROSSWALK_HEADERS)
@@ -482,20 +666,27 @@ class CanonicalExportService:
         total_rej = sum(b.total_rows_rejected for b in batches)
 
         canon_acc_count = session.execute(
-            select(func.count(CanonicalEntity.id)).where(CanonicalEntity.entity_type == "ACCOUNT")
+            select(func.count(CanonicalEntity.id)).where(
+                and_(
+                    CanonicalEntity.entity_type == "ACCOUNT",
+                    CanonicalEntity.status == CanonicalStatus.ACTIVE.value,
+                )
+            )
         ).scalar() or 0
 
         canon_con_count = session.execute(
-            select(func.count(CanonicalEntity.id)).where(CanonicalEntity.entity_type == "CONTACT")
+            select(func.count(CanonicalEntity.id)).where(
+                and_(
+                    CanonicalEntity.entity_type == "CONTACT",
+                    CanonicalEntity.status == CanonicalStatus.ACTIVE.value,
+                )
+            )
         ).scalar() or 0
 
-        acc_mem_count = session.execute(
-            select(func.count(CanonicalMembership.id)).where(CanonicalMembership.entity_type == "ACCOUNT")
-        ).scalar() or 0
-
-        con_mem_count = session.execute(
-            select(func.count(CanonicalMembership.id)).where(CanonicalMembership.entity_type == "CONTACT")
-        ).scalar() or 0
+        acc_usable, _, _, _, _ = self._select_usable_export_memberships(session, entity_type="ACCOUNT")
+        con_usable, _, _, _, _ = self._select_usable_export_memberships(session, entity_type="CONTACT")
+        acc_mem_count = len(acc_usable)
+        con_mem_count = len(con_usable)
 
         golden_count = session.execute(
             select(func.count(CanonicalField.id)).where(CanonicalField.is_current == True)
@@ -547,3 +738,732 @@ class CanonicalExportService:
             reconciliation_balanced=(len(discrepancies) == 0),
             discrepancies=discrepancies,
         )
+
+    # -----------------------------------------------------------------------
+    # W09 Versioned Export Manifest Persistence & Concurrency Safety (Annex C)
+    # -----------------------------------------------------------------------
+
+    @staticmethod
+    def _to_uuid(val: Union[UUID, str]) -> UUID:
+        return val if isinstance(val, UUID) else UUID(str(val))
+
+    def _verify_export_actor_and_scopes(
+        self,
+        session: Session,
+        *,
+        actor_id: UUID,
+        entity_pool: str,
+    ) -> Tuple[User, List[UserAccessScope]]:
+        """Enforce SEC 01 (no ADMIN export), SEC 02 (revocation), and SEC 03 (can_export=True scope)."""
+        user = session.get(User, actor_id, populate_existing=True)
+        if user is None or not user.is_active or user.status != "ACTIVE":
+            raise ReversalAuthorizationError(
+                "ACTOR_INACTIVE",
+                f"Export actor '{actor_id}' does not exist or is not ACTIVE.",
+            )
+
+        sec_state = session.get(UserSecurityState, actor_id, populate_existing=True)
+        if sec_state is not None and sec_state.revoked_at is not None:
+            raise ReversalAuthorizationError(
+                "ACTOR_REVOKED",
+                f"Export actor '{actor_id}' has been revoked via user_security_states (SEC 02).",
+            )
+
+        roles = {
+            row[0].upper()
+            for row in session.execute(
+                select(Role.role_code)
+                .join(UserRole, UserRole.role_id == Role.id)
+                .where(UserRole.user_id == actor_id)
+            ).all()
+            if row[0]
+        }
+        if "ADMINISTRATOR" in roles:
+            raise ReversalAuthorizationError(
+                "ADMINISTRATOR_EXPORT_FORBIDDEN",
+                "SEC 01: ADMINISTRATOR role is prohibited from generating CRM identity/crosswalk exports.",
+            )
+
+        perms = {
+            row[0].upper()
+            for row in session.execute(
+                select(Permission.permission_code)
+                .join(RolePermission, RolePermission.permission_id == Permission.id)
+                .join(UserRole, UserRole.role_id == RolePermission.role_id)
+                .where(UserRole.user_id == actor_id)
+            ).all()
+            if row[0]
+        }
+        if not (perms & EXPORT_ALLOWED_PERMISSIONS):
+            raise ReversalAuthorizationError(
+                "INSUFFICIENT_PERMISSION",
+                f"Actor '{user.username}' lacks required export/governance DB permission.",
+            )
+
+        export_scopes = list(
+            session.execute(
+                select(UserAccessScope).where(
+                    and_(
+                        UserAccessScope.user_id == actor_id,
+                        UserAccessScope.is_active.is_(True),
+                        UserAccessScope.revoked_at.is_(None),
+                        UserAccessScope.can_export.is_(True),
+                    )
+                )
+            ).scalars().all()
+        )
+        if entity_pool in {"ACCOUNT", "CONTACT"}:
+            matching_pool_scopes = [
+                sc for sc in export_scopes if sc.entity_type is None or sc.entity_type == entity_pool
+            ]
+        else:
+            matching_pool_scopes = export_scopes
+
+        if not matching_pool_scopes:
+            raise ReversalAuthorizationError(
+                "EXPORT_SCOPE_REQUIRED",
+                f"Actor '{user.username}' holds no active UserAccessScope(can_export=True) for pool '{entity_pool}' (SEC 01/SEC 03).",
+            )
+        return user, matching_pool_scopes
+
+    @staticmethod
+    def _record_matches_export_scopes(rec: SourceRecord, export_scopes: Sequence[UserAccessScope]) -> bool:
+        label = (rec.access_label or "").strip()
+        return any(
+            (sc.source_system_id is None or sc.source_system_id == rec.source_system_id)
+            and (sc.entity_type is None or sc.entity_type == rec.entity_type)
+            and (sc.access_label is None or sc.access_label == label)
+            for sc in export_scopes
+        )
+
+    def _acquire_export_snapshot_locks(
+        self,
+        session: Session,
+        record_ids: Sequence[UUID],
+    ) -> None:
+        """Serialize Export against concurrent W08/W09 Corrections without deadlocks.
+
+        Uses the exact same deterministic sorted UUID advisory-lock domain
+        (`TemporalReversalPersistence._lock_key`) on PostgreSQL 15 and
+        `reserve_sqlite_writer` (`BEGIN IMMEDIATE`) on SQLite.
+        """
+        dialect = session.get_bind().dialect.name
+        if dialect == "sqlite":
+            reserve_sqlite_writer(session)
+            return
+        if dialect == "postgresql" and record_ids:
+            for rid in sorted(set(record_ids), key=str):
+                session.execute(
+                    text("SELECT pg_advisory_xact_lock(:key)"),
+                    {"key": TemporalReversalPersistence._lock_key(rid)},
+                )
+
+    def _append_export_audit_event(
+        self,
+        session: Session,
+        *,
+        event_type: str,
+        actor_id: UUID,
+        actor_username: str,
+        export_job_id: UUID,
+        details_payload: Dict[str, Any],
+    ) -> AuditEvent:
+        latest = session.execute(
+            select(AuditEvent.event_hash)
+            .order_by(desc(AuditEvent.created_at), desc(AuditEvent.id))
+            .limit(1)
+        ).scalar_one_or_none()
+        created_at = datetime.now(timezone.utc)
+        canonical_json = json.dumps(
+            {
+                "event_type": event_type,
+                "actor_id": str(actor_id),
+                "target_entity_type": "ExportJob",
+                "target_entity_id": str(export_job_id),
+                "action": "EXPORT",
+                "details_payload": details_payload,
+                "previous_event_hash": latest,
+                "created_at": created_at.isoformat(),
+            },
+            sort_keys=True,
+            default=str,
+        )
+        audit = AuditEvent(
+            id=uuid.uuid4(),
+            event_type=event_type,
+            actor_id=actor_id,
+            actor_username=actor_username,
+            target_entity_type="ExportJob",
+            target_entity_id=str(export_job_id),
+            action="EXPORT",
+            details_payload=details_payload,
+            previous_event_hash=latest,
+            event_hash=hashlib.sha256(canonical_json.encode("utf-8")).hexdigest(),
+            created_at=created_at,
+        )
+        session.add(audit)
+        session.flush()
+        return audit
+
+    def create_versioned_export_snapshot(
+        self,
+        session: Session,
+        *,
+        actor_user_id: Union[UUID, str],
+        actor_username: str,
+        permitted_audience: str,
+        entity_pool: str = "ALL",
+        job_code: Optional[str] = None,
+        export_type: str = "VERSIONED_CROSSWALK_SNAPSHOT",
+        supersede_previous_job_id: Optional[Union[UUID, str]] = None,
+        write_csv_artifacts: bool = False,
+    ) -> VersionedExportManifestView:
+        """Create an atomic, versioned ExportJob + ExportManifestItem snapshot satisfying RFP Annex C.
+
+        Note: `execute_complete_export` remains closed by design per W06 governance gate until
+        full HTTP export routes are opened. Backend W09 versioned export persistence uses this
+        explicit scope-verified method directly.
+        """
+        clean_audience = (permitted_audience or "").strip()
+        if clean_audience.upper() in FORBIDDEN_AUDIENCE_TOKENS:
+            raise ReversalValidationError(
+                "INVALID_PERMITTED_AUDIENCE",
+                f"permitted_audience '{permitted_audience}' is invalid; explicit verified audience required (Annex C).",
+            )
+
+        clean_pool = (entity_pool or "").strip().upper()
+        if clean_pool not in {"ACCOUNT", "CONTACT", "ALL"}:
+            raise ReversalValidationError(
+                "INVALID_ENTITY_POOL",
+                "entity_pool must be 'ACCOUNT', 'CONTACT', or 'ALL'.",
+            )
+
+        actor_uuid = self._to_uuid(actor_user_id)
+        prev_job_uuid = self._to_uuid(supersede_previous_job_id) if supersede_previous_job_id is not None else None
+
+        with session.begin_nested():
+            if session.get_bind().dialect.name == "sqlite":
+                reserve_sqlite_writer(session)
+
+            user, export_scopes = self._verify_export_actor_and_scopes(
+                session,
+                actor_id=actor_uuid,
+                entity_pool=clean_pool,
+            )
+
+            rec_preds = [SourceRecord.status == "ACTIVE"]
+            if clean_pool in {"ACCOUNT", "CONTACT"}:
+                rec_preds.append(SourceRecord.entity_type == clean_pool)
+
+            candidate_records = session.execute(
+                select(SourceRecord)
+                .where(and_(*rec_preds))
+                .order_by(SourceRecord.id)
+                .execution_options(populate_existing=True)
+            ).scalars().all()
+
+            authorized_records = [
+                r for r in candidate_records if self._record_matches_export_scopes(r, export_scopes)
+            ]
+            authorized_ids = [r.id for r in authorized_records]
+
+            # Lock all authorized records in sorted order BEFORE reading post-lock membership state!
+            self._acquire_export_snapshot_locks(session, authorized_ids)
+
+            # Re-read post-lock state (`populate_existing=True` ensures fresh READ COMMITTED visibility)
+            fresh_records = (
+                session.execute(
+                    select(SourceRecord)
+                    .where(SourceRecord.id.in_(authorized_ids))
+                    .order_by(SourceRecord.id)
+                    .execution_options(populate_existing=True)
+                ).scalars().all()
+                if authorized_ids
+                else []
+            )
+            active_auth_map: Dict[UUID, SourceRecord] = {
+                r.id: r
+                for r in fresh_records
+                if r.status == "ACTIVE" and self._record_matches_export_scopes(r, export_scopes)
+            }
+            active_auth_ids = list(active_auth_map.keys())
+
+            sys_map = self._get_system_code_map(session)
+            cur_ver_map = self._get_latest_version_map(session, active_auth_ids)
+
+            open_mems_Stmt = (
+                select(CanonicalMembership, CanonicalEntity)
+                .join(CanonicalEntity, CanonicalEntity.id == CanonicalMembership.canonical_entity_id)
+                .where(
+                    and_(
+                        CanonicalMembership.source_record_id.in_(active_auth_ids),
+                        or_(
+                            CanonicalMembership.valid_to.is_(None),
+                            CanonicalMembership.status == MembershipStatus.HELD.value,
+                        ),
+                    )
+                )
+                .order_by(CanonicalMembership.created_at, CanonicalMembership.id)
+                .execution_options(populate_existing=True)
+            )
+            if session.get_bind().dialect.name == "postgresql" and active_auth_ids:
+                open_mems_Stmt = open_mems_Stmt.with_for_update(read=True, of=CanonicalMembership)
+
+            open_mem_rows = session.execute(open_mems_Stmt).all() if active_auth_ids else []
+
+            # SEC 03 combined-representation check: verify every peer member of candidate CanonicalEntities
+            candidate_cids = list({ce.id for _, ce in open_mem_rows})
+            peer_rows = (
+                session.execute(
+                    select(CanonicalMembership.canonical_entity_id, SourceRecord)
+                    .join(SourceRecord, SourceRecord.id == CanonicalMembership.source_record_id)
+                    .where(CanonicalMembership.canonical_entity_id.in_(candidate_cids))
+                    .execution_options(populate_existing=True)
+                ).all()
+                if candidate_cids
+                else []
+            )
+            peers_by_cid: Dict[UUID, List[SourceRecord]] = {}
+            for cid, srec in peer_rows:
+                peers_by_cid.setdefault(cid, []).append(srec)
+
+            exportable_cids: Set[UUID] = {
+                cid
+                for cid, peers in peers_by_cid.items()
+                if all(self._record_matches_export_scopes(pr, export_scopes) for pr in peers)
+            }
+
+            mems_by_rec: Dict[UUID, List[Tuple[CanonicalMembership, CanonicalEntity]]] = {}
+            for mem, ce in open_mem_rows:
+                mems_by_rec.setdefault(mem.source_record_id, []).append((mem, ce))
+
+            pinned_ids = [
+                mem.source_record_version_id
+                for mem, _ in open_mem_rows
+                if mem.source_record_version_id is not None
+            ]
+            pinned_ver_map = self._get_versions_by_ids(session, pinned_ids)
+
+            usable_export_pairs: List[Tuple[CanonicalMembership, CanonicalEntity, SourceRecord]] = []
+            unresolved_count = 0
+            held_excluded_count = 0
+            stale_excluded_count = 0
+
+            for rid in sorted(active_auth_ids, key=str):
+                rec = active_auth_map[rid]
+                rec_mems = mems_by_rec.get(rid, [])
+                usable_open = [
+                    (m, ce)
+                    for m, ce in rec_mems
+                    if m.status == MembershipStatus.USABLE.value and m.valid_to is None
+                ]
+                held_open = [
+                    (m, ce) for m, ce in rec_mems if m.status == MembershipStatus.HELD.value
+                ]
+                if usable_open:
+                    mem, ce = usable_open[0]
+                    if ce.id not in exportable_cids:
+                        # Combined cluster carries a restricted peer label outside caller's export scope
+                        continue
+                    cver = cur_ver_map.get(rid)
+                    is_stale = (
+                        (cver is not None and mem.source_record_version_id != cver.id)
+                        or ce.status != CanonicalStatus.ACTIVE.value
+                    )
+                    if is_stale:
+                        stale_excluded_count += 1
+                        unresolved_count += 1
+                    else:
+                        usable_export_pairs.append((mem, ce, rec))
+                else:
+                    if held_open:
+                        held_excluded_count += 1
+                    unresolved_count += 1
+
+            # Compute source coverage & extraction_at from involved ImportBatches
+            batch_ids = list({r.import_batch_id for r in active_auth_map.values() if r.import_batch_id is not None})
+            batches = (
+                session.execute(
+                    select(ImportBatch)
+                    .where(ImportBatch.id.in_(batch_ids))
+                    .execution_options(populate_existing=True)
+                ).scalars().all()
+                if batch_ids
+                else []
+            )
+            batch_map = {b.id: b for b in batches}
+
+            def _utc(dt: Optional[datetime]) -> Optional[datetime]:
+                if dt is None:
+                    return None
+                return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+            extraction_candidates = [
+                _utc(b.extraction_at or b.imported_at)
+                for b in batches
+                if (b.extraction_at or b.imported_at) is not None
+            ]
+            overall_extraction_at = max(extraction_candidates) if extraction_candidates else datetime.now(timezone.utc)
+
+            exported_rec_ids = {rec.id for _, _, rec in usable_export_pairs}
+            cov_grouped: Dict[Tuple[str, str], Dict[str, Any]] = {}
+            for rec in active_auth_map.values():
+                scode = sys_map.get(rec.source_system_id, "UNKNOWN")
+                key = (scode, rec.entity_type)
+                entry = cov_grouped.setdefault(
+                    key,
+                    {
+                        "source_system_code": scode,
+                        "entity_type": rec.entity_type,
+                        "batch_ids": set(),
+                        "batch_codes": set(),
+                        "authorized_active_records": 0,
+                        "exported_usable_records": 0,
+                        "latest_extraction_at": None,
+                    },
+                )
+                entry["authorized_active_records"] += 1
+                if rec.id in exported_rec_ids:
+                    entry["exported_usable_records"] += 1
+                b = batch_map.get(rec.import_batch_id)
+                if b is not None:
+                    entry["batch_ids"].add(str(b.id))
+                    entry["batch_codes"].add(b.batch_code)
+                    b_ext = _utc(b.extraction_at or b.imported_at)
+                    if b_ext is not None and (
+                        entry["latest_extraction_at"] is None or b_ext > entry["latest_extraction_at"]
+                    ):
+                        entry["latest_extraction_at"] = b_ext
+
+            source_coverage_payload = [
+                {
+                    "source_system_code": v["source_system_code"],
+                    "entity_type": v["entity_type"],
+                    "batch_ids": sorted(v["batch_ids"]),
+                    "batch_codes": sorted(v["batch_codes"]),
+                    "authorized_active_records": v["authorized_active_records"],
+                    "exported_usable_records": v["exported_usable_records"],
+                    "latest_extraction_at": (
+                        v["latest_extraction_at"].isoformat() if v["latest_extraction_at"] is not None else None
+                    ),
+                }
+                for _, v in sorted(cov_grouped.items())
+            ]
+
+            mapping_versions_payload = []
+            for mem, ce, rec in usable_export_pairs:
+                pver = (
+                    pinned_ver_map.get(mem.source_record_version_id)
+                    if mem.source_record_version_id is not None
+                    else cur_ver_map.get(rec.id)
+                )
+                mapping_versions_payload.append(
+                    {
+                        "canonical_membership_id": str(mem.id),
+                        "source_record_id": str(rec.id),
+                        "source_system_code": sys_map.get(rec.source_system_id, "UNKNOWN"),
+                        "source_key": rec.source_key,
+                        "source_record_version_id": (
+                            str(mem.source_record_version_id)
+                            if mem.source_record_version_id is not None
+                            else (str(pver.id) if pver is not None else None)
+                        ),
+                        "version_number": pver.version_number if pver is not None else None,
+                        "canonical_entity_id": str(ce.id),
+                        "canonical_code": ce.canonical_code,
+                        "review_decision_id": str(mem.review_decision_id) if mem.review_decision_id else None,
+                        "valid_from": _utc(mem.valid_from).isoformat(),  # type: ignore[union-attr]
+                    }
+                )
+
+            now_utc = datetime.now(timezone.utc)
+            resolved_job_code = (
+                job_code.strip()
+                if job_code and job_code.strip()
+                else f"EXP-W09-{clean_pool}-{now_utc.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:8].upper()}"
+            )
+
+            job = ExportJob(
+                id=uuid.uuid4(),
+                job_code=resolved_job_code,
+                export_type=export_type,
+                status="COMPLETED",
+                permitted_audience=clean_audience,
+                extraction_at=overall_extraction_at,
+                unresolved_count=unresolved_count,
+                filter_criteria={
+                    "entity_pool": clean_pool,
+                    "held_excluded_count": held_excluded_count,
+                    "stale_excluded_count": stale_excluded_count,
+                    "source_coverage": source_coverage_payload,
+                    "mapping_versions": mapping_versions_payload,
+                },
+                total_items_exported=len(usable_export_pairs),
+                requested_by=user.id,
+                started_at=now_utc,
+                completed_at=now_utc,
+                created_at=now_utc,
+            )
+            session.add(job)
+            session.flush()
+
+            for mem, ce, rec in usable_export_pairs:
+                session.add(
+                    ExportManifestItem(
+                        id=uuid.uuid4(),
+                        export_job_id=job.id,
+                        canonical_membership_id=mem.id,
+                        source_record_id=rec.id,
+                        canonical_entity_id=ce.id,
+                        is_superseded=False,
+                        created_at=now_utc,
+                    )
+                )
+            session.flush()
+
+            if prev_job_uuid is not None:
+                prev_job = session.get(ExportJob, prev_job_uuid, populate_existing=True)
+                if prev_job is None:
+                    raise ReversalNotFoundError(
+                        "PREVIOUS_EXPORT_NOT_FOUND",
+                        f"supersede_previous_job_id '{prev_job_uuid}' not found.",
+                    )
+                prev_job.status = "SUPERSEDED"
+                prev_job.superseded_by_job_id = job.id
+                session.flush()
+
+            if write_csv_artifacts:
+                exported_files: List[ExportFileResult] = []
+                if clean_pool in {"ACCOUNT", "ALL"}:
+                    exported_files.append(
+                        self.export_account_crosswalk_ab(
+                            session,
+                            job.id,
+                            exclude_stale=True,
+                            authorized_record_ids=exported_rec_ids,
+                        )
+                    )
+                if clean_pool in {"CONTACT", "ALL"}:
+                    exported_files.append(
+                        self.export_contact_crosswalk_legacy(
+                            session,
+                            job.id,
+                            exclude_stale=True,
+                            authorized_record_ids=exported_rec_ids,
+                        )
+                    )
+                if exported_files:
+                    job.file_path = exported_files[0].file_path
+                    combined_hash = hashlib.sha256(
+                        "|".join(f.file_checksum for f in exported_files).encode("utf-8")
+                    ).hexdigest()
+                    job.file_checksum = exported_files[0].file_checksum if len(exported_files) == 1 else combined_hash
+                    session.flush()
+
+            self._append_export_audit_event(
+                session,
+                event_type="VERSIONED_EXPORT_SNAPSHOT_CREATED",
+                actor_id=user.id,
+                actor_username=actor_username or user.username,
+                export_job_id=job.id,
+                details_payload={
+                    "job_code": job.job_code,
+                    "entity_pool": clean_pool,
+                    "permitted_audience": clean_audience,
+                    "total_items_exported": job.total_items_exported,
+                    "unresolved_count": unresolved_count,
+                    "held_excluded_count": held_excluded_count,
+                    "stale_excluded_count": stale_excluded_count,
+                    "superseded_previous_job_id": str(prev_job_uuid) if prev_job_uuid else None,
+                },
+            )
+
+        return self.get_export_manifest_view(session, job.id)
+
+    def get_export_manifest_view(
+        self,
+        session: Session,
+        export_job_id: Union[UUID, str],
+    ) -> VersionedExportManifestView:
+        """Reconstruct complete RFP Annex C Export Manifest view including live supersession deltas."""
+        jid = self._to_uuid(export_job_id)
+        job = session.get(ExportJob, jid, populate_existing=True)
+        if job is None:
+            raise ReversalNotFoundError("EXPORT_JOB_NOT_FOUND", f"ExportJob '{jid}' not found.")
+
+        items = session.execute(
+            select(ExportManifestItem)
+            .where(ExportManifestItem.export_job_id == jid)
+            .order_by(ExportManifestItem.created_at, ExportManifestItem.id)
+            .execution_options(populate_existing=True)
+        ).scalars().all()
+        item_superseded_map = {str(it.canonical_membership_id): bool(it.is_superseded) for it in items}
+        superseded_items_count = sum(1 for it in items if it.is_superseded)
+
+        deltas_rows = session.execute(
+            select(ChangedMappingManifest)
+            .where(ChangedMappingManifest.affected_export_job_id == jid)
+            .order_by(ChangedMappingManifest.created_at, ChangedMappingManifest.id)
+            .execution_options(populate_existing=True)
+        ).scalars().all()
+
+        fc = job.filter_criteria if isinstance(job.filter_criteria, dict) else {}
+        entity_pool = str(fc.get("entity_pool", "ALL"))
+        held_excluded = int(fc.get("held_excluded_count", 0))
+        stale_excluded = int(fc.get("stale_excluded_count", 0))
+
+        source_coverage = [
+            SourceCoverageEntry(**entry)
+            for entry in fc.get("source_coverage", [])
+            if isinstance(entry, dict)
+        ]
+
+        raw_mv = fc.get("mapping_versions", [])
+        mapping_versions: List[MappingVersionEntry] = []
+        if raw_mv and isinstance(raw_mv, list):
+            for entry in raw_mv:
+                if isinstance(entry, dict):
+                    mem_id_str = str(entry.get("canonical_membership_id", ""))
+                    mapping_versions.append(
+                        MappingVersionEntry(
+                            **entry,
+                            is_superseded=item_superseded_map.get(mem_id_str, False),
+                        )
+                    )
+        elif items:
+            # Reconstruct mapping versions directly from ExportManifestItem joins for older ExportJobs
+            sys_map = self._get_system_code_map(session)
+            mem_ids = [it.canonical_membership_id for it in items]
+            joined = session.execute(
+                select(CanonicalMembership, CanonicalEntity, SourceRecord)
+                .join(CanonicalEntity, CanonicalEntity.id == CanonicalMembership.canonical_entity_id)
+                .join(SourceRecord, SourceRecord.id == CanonicalMembership.source_record_id)
+                .where(CanonicalMembership.id.in_(mem_ids))
+            ).all()
+            ver_ids = [m.source_record_version_id for m, _, _ in joined if m.source_record_version_id is not None]
+            ver_map = self._get_versions_by_ids(session, ver_ids)
+            by_mem = {m.id: (m, ce, sr) for m, ce, sr in joined}
+            for it in items:
+                triple = by_mem.get(it.canonical_membership_id)
+                if triple is None:
+                    continue
+                m, ce, sr = triple
+                pver = ver_map.get(m.source_record_version_id) if m.source_record_version_id else None
+                mapping_versions.append(
+                    MappingVersionEntry(
+                        canonical_membership_id=str(m.id),
+                        source_record_id=str(sr.id),
+                        source_system_code=sys_map.get(sr.source_system_id, "UNKNOWN"),
+                        source_key=sr.source_key,
+                        source_record_version_id=str(m.source_record_version_id) if m.source_record_version_id else None,
+                        version_number=pver.version_number if pver is not None else None,
+                        canonical_entity_id=str(ce.id),
+                        canonical_code=ce.canonical_code,
+                        review_decision_id=str(m.review_decision_id) if m.review_decision_id else None,
+                        valid_from=m.valid_from,
+                        is_superseded=bool(it.is_superseded),
+                    )
+                )
+
+        deltas = [
+            ExportSupersessionDelta(
+                changed_manifest_id=str(d.id),
+                change_type=d.change_type,
+                source_record_id=str(d.source_record_id),
+                old_canonical_entity_id=str(d.old_canonical_entity_id),
+                new_canonical_entity_id=str(d.new_canonical_entity_id) if d.new_canonical_entity_id else None,
+                old_membership_id=str(d.old_membership_id),
+                new_membership_id=str(d.new_membership_id) if d.new_membership_id else None,
+                review_decision_id=str(d.review_decision_id) if d.review_decision_id else None,
+                reason=d.reason,
+                created_at=d.created_at,
+            )
+            for d in deltas_rows
+        ]
+
+        is_superseded = (
+            job.status == "SUPERSEDED"
+            or job.superseded_by_job_id is not None
+            or superseded_items_count > 0
+            or len(deltas) > 0
+        )
+
+        return VersionedExportManifestView(
+            export_job_id=str(job.id),
+            job_code=job.job_code,
+            export_type=job.export_type,
+            entity_pool=entity_pool,
+            status=job.status,
+            created_at=job.created_at,
+            completed_at=job.completed_at,
+            extraction_at=job.extraction_at,
+            permitted_audience=job.permitted_audience or "",
+            requested_by=str(job.requested_by),
+            total_items_exported=job.total_items_exported,
+            unresolved_count=job.unresolved_count,
+            held_excluded_count=held_excluded,
+            stale_excluded_count=stale_excluded,
+            is_superseded=is_superseded,
+            superseded_by_job_id=str(job.superseded_by_job_id) if job.superseded_by_job_id else None,
+            superseded_items_count=superseded_items_count,
+            source_coverage=source_coverage,
+            mapping_versions=mapping_versions,
+            supersession_deltas=deltas,
+            file_path=job.file_path,
+            file_checksum=job.file_checksum,
+        )
+
+    def find_affected_exports(
+        self,
+        session: Session,
+        *,
+        canonical_entity_id: Optional[Union[UUID, str]] = None,
+        source_record_id: Optional[Union[UUID, str]] = None,
+        canonical_membership_id: Optional[Union[UUID, str]] = None,
+        only_superseded: bool = False,
+    ) -> List[VersionedExportManifestView]:
+        """Discover ExportJobs affected by a CanonicalEntity, SourceRecord, or Membership change."""
+        item_preds = []
+        delta_preds = []
+
+        if canonical_entity_id is not None:
+            cid = self._to_uuid(canonical_entity_id)
+            item_preds.append(ExportManifestItem.canonical_entity_id == cid)
+            delta_preds.append(ChangedMappingManifest.old_canonical_entity_id == cid)
+        if source_record_id is not None:
+            rid = self._to_uuid(source_record_id)
+            item_preds.append(ExportManifestItem.source_record_id == rid)
+            delta_preds.append(ChangedMappingManifest.source_record_id == rid)
+        if canonical_membership_id is not None:
+            mid = self._to_uuid(canonical_membership_id)
+            item_preds.append(ExportManifestItem.canonical_membership_id == mid)
+            delta_preds.append(ChangedMappingManifest.old_membership_id == mid)
+
+        job_ids: Set[UUID] = set()
+        if item_preds or not (canonical_entity_id or source_record_id or canonical_membership_id):
+            q_items = select(ExportManifestItem.export_job_id).distinct()
+            if item_preds:
+                q_items = q_items.where(and_(*item_preds))
+            if only_superseded:
+                q_items = q_items.where(ExportManifestItem.is_superseded.is_(True))
+            job_ids.update(session.execute(q_items).scalars().all())
+
+        if delta_preds or only_superseded:
+            q_deltas = select(ChangedMappingManifest.affected_export_job_id).where(
+                ChangedMappingManifest.affected_export_job_id.is_not(None)
+            ).distinct()
+            if delta_preds:
+                q_deltas = q_deltas.where(and_(*delta_preds))
+            job_ids.update(jid for jid in session.execute(q_deltas).scalars().all() if jid is not None)
+
+        if not job_ids:
+            return []
+
+        q_jobs = select(ExportJob.id).where(ExportJob.id.in_(list(job_ids))).order_by(
+            ExportJob.created_at.desc(), ExportJob.id.asc()
+        )
+        if only_superseded:
+            q_jobs = q_jobs.where(ExportJob.status == "SUPERSEDED")
+
+        ordered_ids = session.execute(q_jobs).scalars().all()
+        return [self.get_export_manifest_view(session, jid) for jid in ordered_ids]

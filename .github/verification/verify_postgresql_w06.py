@@ -201,6 +201,11 @@ PLAN.update({
         for action in ("SPLIT", "UNLINK")
     },
 })
+PLAN.update({
+    f"{NATIVE}::test_pg_w09_temporal_lookup_crosswalk_and_explain_plans": ("PG-W09-01",),
+    f"{NATIVE}::test_pg_w09_concurrent_export_and_correction_consistency[export_first]": ("PG-W09-02",),
+    f"{NATIVE}::test_pg_w09_concurrent_export_and_correction_consistency[correction_first]": ("PG-W09-03",),
+})
 CASE_IDS = sorted({case for cases in PLAN.values() for case in cases})
 IDENTITY_SQL = (
     "SELECT current_database(), current_user, inet_server_port(), "
