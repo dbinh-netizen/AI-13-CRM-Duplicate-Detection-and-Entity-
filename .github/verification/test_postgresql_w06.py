@@ -2682,6 +2682,8 @@ def test_pg33_legacy_split_contends_with_w07_activation(w07_pg_api, lead_operati
 
 def test_pg_w09_temporal_lookup_crosswalk_and_explain_plans(postgres, tmp_path):
     """PG-W09-01: Verify Identity Lookup, Temporal Crosswalk (HELD/stale exclusion, as_of), Annex C Export, and PG EXPLAIN plans."""
+    import json
+
     from backend.canonical.export_service import CanonicalExportService
     from backend.canonical.reversal_persistence import TemporalCorrectionCommand, TemporalReversalPersistence
     from test_w09_lookup_crosswalk_export_persistence import _make_correction_decision, _seed_w09_fixture
@@ -2758,8 +2760,8 @@ def test_pg_w09_temporal_lookup_crosswalk_and_explain_plans(postgres, tmp_path):
             for sql, params in (
                 (
                     "EXPLAIN (FORMAT JSON) SELECT id FROM source_records "
-                    "WHERE source_system_id = :sid AND entity_type = 'ACCOUNT' AND source_key = :sk",
-                    {"sid": fx["sys_a"].id, "sk": fx["rec_a1"].source_key},
+                    "WHERE source_system_id = CAST(:sid AS uuid) AND entity_type = 'ACCOUNT' AND source_key = :sk",
+                    {"sid": str(fx["sys_a"].id), "sk": fx["rec_a1"].source_key},
                 ),
                 (
                     "EXPLAIN (FORMAT JSON) SELECT id FROM canonical_entities WHERE canonical_code = :code",
@@ -2767,13 +2769,13 @@ def test_pg_w09_temporal_lookup_crosswalk_and_explain_plans(postgres, tmp_path):
                 ),
                 (
                     "EXPLAIN (FORMAT JSON) SELECT id FROM canonical_memberships "
-                    "WHERE source_record_id = :rid AND status = 'USABLE' AND valid_to IS NULL",
-                    {"rid": fx["rec_b1"].id},
+                    "WHERE source_record_id = CAST(:rid AS uuid) AND status = 'USABLE' AND valid_to IS NULL",
+                    {"rid": str(fx["rec_b1"].id)},
                 ),
                 (
                     "EXPLAIN (FORMAT JSON) SELECT export_job_id FROM export_manifest_items "
-                    "WHERE canonical_membership_id = :mid",
-                    {"mid": fx["mem_a1"].id},
+                    "WHERE canonical_membership_id = CAST(:mid AS uuid)",
+                    {"mid": str(fx["mem_a1"].id)},
                 ),
             ):
                 plan_json = json.dumps(session.execute(text(sql), params).scalar_one())

@@ -753,10 +753,23 @@ class TemporalReversalPersistence:
 
         try:
             with session.begin_nested():
+                if session.get_bind().dialect.name == "sqlite":
+                    reserve_sqlite_writer(session)
+                pre_entity_ids: Set[UUID] = set()
+                if target_uuid_opt is not None:
+                    pre_entity_ids.add(target_uuid_opt)
+                expected_mem_hint = session.get(CanonicalMembership, expected_mem_id)
+                if expected_mem_hint is not None:
+                    pre_entity_ids.add(expected_mem_hint.canonical_entity_id)
+                pre_record_ids: Set[UUID] = {rec_id}
+                if pre_entity_ids:
+                    for crec in self._load_cluster_member_records(session, list(pre_entity_ids)):
+                        pre_record_ids.add(crec.id)
+
                 self._acquire_locks(
                     session,
-                    [rec_id],
-                    [target_uuid_opt] if target_uuid_opt is not None else (),
+                    list(pre_record_ids),
+                    list(pre_entity_ids),
                 )
 
                 decision = self._validate_approved_decision(session, dec_id) if dec_id is not None else None
@@ -833,7 +846,7 @@ class TemporalReversalPersistence:
                     )
                 old_mem = active_memberships[0]
 
-                # Lock full affected cluster(s) and verify actor + combined-representation scopes (SEC 01/02/03)
+                # Lock any newly discovered cluster members and verify actor + combined-representation scopes (SEC 01/02/03)
                 involved_entity_ids = [old_mem.canonical_entity_id]
                 if target_uuid_opt is not None:
                     involved_entity_ids.append(target_uuid_opt)
@@ -842,7 +855,8 @@ class TemporalReversalPersistence:
                 for crec in cluster_records:
                     all_record_map[crec.id] = crec
 
-                self._acquire_locks(session, list(all_record_map.keys()), involved_entity_ids)
+                if (set(all_record_map.keys()) - pre_record_ids) or (set(involved_entity_ids) - pre_entity_ids):
+                    self._acquire_locks(session, list(all_record_map.keys()), involved_entity_ids)
 
                 req_perms = EMERGENCY_HOLD_PERMISSIONS if change_type == "HOLD" else CANONICAL_WRITE_PERMISSIONS
                 self._verify_actor_and_scopes(
