@@ -1,0 +1,105 @@
+{
+  "schema_version": "w09-lookup-crosswalk-export-1.0",
+  "task_id": "KAN-96",
+  "generated_at_utc": "2026-12-27T00:00:00Z",
+  "generator_script": "scripts/generate_w09_lookup_crosswalk_export_dataset.py",
+  "shared_fixture_owners": [
+    "Yen Linh",
+    "Duy",
+    "Viet",
+    "Van Tai",
+    "Tuyen"
+  ],
+  "artifacts": {
+    "source_csv_files": {
+      "accounts_w09_shared_fixture.csv": {
+        "relative_path": "data/fixtures/w09_lookup_crosswalk_export/accounts_w09_shared_fixture.csv",
+        "source_system": "CRM_A/CRM_B",
+        "entity_type": "ACCOUNT",
+        "row_count": 12,
+        "sha256": "491d3df2ae290f919560a5d98a49caab7f85f8787b9f5dc66735ae1728578019"
+      },
+      "contacts_w09_shared_fixture.csv": {
+        "relative_path": "data/fixtures/w09_lookup_crosswalk_export/contacts_w09_shared_fixture.csv",
+        "source_system": "WEB_LEAD",
+        "entity_type": "CONTACT",
+        "row_count": 4,
+        "sha256": "cf465780a0af19cabc88277e0187376812e5423b06ed4bcb2255db40b12126e3"
+      }
+    },
+    "approved_crosswalk_csv_files": {
+      "account_crosswalk_csv": {
+        "relative_path": "data/fixtures/w09_lookup_crosswalk_export/account_crosswalk_A_B_w09_expected.csv",
+        "headers": [
+          "canonical_account_id",
+          "source_system",
+          "source_record_key",
+          "source_record_version",
+          "entity_type",
+          "raw_account_name",
+          "tax_code_raw",
+          "phone_raw",
+          "address_raw",
+          "matching_scope",
+          "matching_decision",
+          "review_status",
+          "approval_status",
+          "evidence_reference",
+          "canonical_membership_id",
+          "valid_from",
+          "valid_to",
+          "provenance"
+        ],
+        "row_count": 5,
+        "sha256": "010ac536b5cb527e224e400f8a3b238efa370695a67b8403834ae135df5d99f8"
+      },
+      "contact_account_mapping_csv": {
+        "relative_path": "data/fixtures/w09_lookup_crosswalk_export/contact_account_mapping_w09_expected.csv",
+        "headers": [
+          "canonical_contact_id",
+          "source_contact_system",
+          "source_contact_key",
+          "source_contact_version",
+          "raw_contact_name",
+          "contact_matching_scope",
+          "contact_matching_decision",
+          "contact_review_status",
+          "canonical_account_id",
+          "account_source_system",
+          "account_source_key",
+          "relationship_type",
+          "raw_company_affiliation",
+          "relationship_evidence",
+          "relationship_resolution_status",
+          "approval_status",
+          "approver",
+          "decision_time",
+          "valid_from",
+          "valid_to",
+          "provenance"
+        ],
+        "row_count": 2,
+        "sha256": "f1f2b8a5559d75cfe69d5e42aecf03609ffedbc88a87851511dbdecbed4c4669"
+      }
+    },
+    "lookup_dataset_json": {
+      "relative_path": "data/fixtures/w09_lookup_crosswalk_export/W09_Canonical_Lookup_Test_Dataset.json",
+      "scenario_count": 10,
+      "sha256": "0985c68b5a5d07bc4a43e22abd5f258795e48bfcbcd5ff1dd77cc67100c1d53f"
+    },
+    "temporal_crosswalk_json": {
+      "relative_path": "data/fixtures/w09_lookup_crosswalk_export/W09_Temporal_Crosswalk_Dataset.json",
+      "transition_count": 3,
+      "sha256": "40ff1ff19f78ca3dbe4d5a967de29e90e7494eda224380d23884cb6bcadf5214"
+    },
+    "versioned_export_json": {
+      "relative_path": "data/fixtures/w09_lookup_crosswalk_export/W09_Versioned_Export_Test_Dataset.json",
+      "scenario_count": 6,
+      "sha256": "c8ead3b1138e1d2a31d90066c3b546d37dfae9d06b2696baaeaf683c8dd4629e"
+    },
+    "expected_results_json": {
+      "relative_path": "data/fixtures/w09_lookup_crosswalk_export/W09_Expected_Results.json",
+      "sha256": "61e9ebbf2b2e9b1aa94eeb91297eaec8a0c537d17d525254d2acdb42783a0026"
+    }
+  }
+}

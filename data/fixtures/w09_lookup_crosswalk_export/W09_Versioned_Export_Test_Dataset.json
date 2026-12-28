@@ -1,0 +1,139 @@
+{
+  "schema_version": "w09-lookup-crosswalk-export-1.0",
+  "task_id": "KAN-96",
+  "dataset_name": "W09_Versioned_Export_Test_Dataset",
+  "generated_at_utc": "2026-12-27T00:00:00Z",
+  "scenario_count": 6,
+  "export_scenarios": [
+    {
+      "scenario_id": "EXP-W09-01",
+      "title": "Approved Crosswalk CSV Export chuan theo Contract (18 cot Account + 21 cot Contact)",
+      "export_job": {
+        "job_code": "JOB-W09-20261223-002",
+        "export_type": "FULL_CROSSWALK_BUNDLE",
+        "status": "COMPLETED",
+        "permitted_audience": "internal_sales",
+        "extraction_at": "2026-12-23T11:00:00Z",
+        "superseded_by_job_id": null,
+        "total_items_exported": 7,
+        "file_checksum": "010ac536b5cb527e224e400f8a3b238efa370695a67b8403834ae135df5d99f8"
+      },
+      "manifest_items": [
+        {
+          "canonical_membership_id": "mem-w09-01a",
+          "source_key": "ACC-W09-101",
+          "canonical_code": "CAN-ACC-00000901",
+          "is_superseded": false
+        },
+        {
+          "canonical_membership_id": "mem-w09-02a",
+          "source_key": "ACC-W09-102",
+          "canonical_code": "CAN-ACC-00000902",
+          "is_superseded": false
+        },
+        {
+          "canonical_membership_id": "mem-w09-02b",
+          "source_key": "ACC-W09-202",
+          "canonical_code": "CAN-ACC-00000902",
+          "is_superseded": false
+        },
+        {
+          "canonical_membership_id": "mem-w09-03b-new",
+          "source_key": "ACC-W09-203",
+          "canonical_code": "CAN-ACC-00000913",
+          "is_superseded": false
+        },
+        {
+          "canonical_membership_id": "mem-w09-07-v2",
+          "source_key": "ACC-W09-107",
+          "canonical_code": "CAN-ACC-00000908",
+          "is_superseded": false
+        }
+      ]
+    },
+    {
+      "scenario_id": "EXP-W09-02",
+      "title": "Kiem tra export loai tru HELD, stale, RETRACTED, UNMAPPED va restricted_vip",
+      "excluded_candidates": [
+        {
+          "source_key": "ACC-W09-105",
+          "membership_id": "mem-w09-05-held",
+          "reason": "MEMBERSHIP_STATUS_HELD"
+        },
+        {
+          "source_key": "ACC-W09-104",
+          "membership_id": "mem-w09-04-stale",
+          "reason": "STALE_SOURCE_VERSION_SINCE_ACTIVATION"
+        },
+        {
+          "source_key": "ACC-W09-106",
+          "membership_id": "mem-w09-06-ret",
+          "reason": "MEMBERSHIP_STATUS_RETRACTED"
+        },
+        {
+          "source_key": "ACC-W09-108",
+          "membership_id": null,
+          "reason": "UNMAPPED_NO_ACTIVE_MEMBERSHIP"
+        },
+        {
+          "source_key": "ACC-W09-109",
+          "membership_id": "mem-w09-09-vip",
+          "reason": "ACCESS_LABEL_RESTRICTED_VIP"
+        }
+      ]
+    },
+    {
+      "scenario_id": "EXP-W09-03",
+      "title": "Export truoc Correction (JOB-W09-20261221-001) chua mapping cu mem-w09-07-v1",
+      "export_job_before": {
+        "job_code": "JOB-W09-20261221-001",
+        "status": "COMPLETED",
+        "permitted_audience": "internal_sales",
+        "extraction_at": "2026-12-21T08:00:00Z",
+        "included_membership_id": "mem-w09-07-v1",
+        "included_canonical_code": "CAN-ACC-00000907",
+        "historical_file_checksum": "a1b2c3d4e5f60718293a4b5c6d7e8f9011223344556677889900aabbccddeeff"
+      }
+    },
+    {
+      "scenario_id": "EXP-W09-04",
+      "title": "Export bi SUPERSEDED khi Correction thay doi mapping (ChangedMappingManifest)",
+      "changed_mapping_manifest_event": {
+        "change_type": "SUPERSEDE",
+        "source_key": "ACC-W09-107",
+        "old_canonical_code": "CAN-ACC-00000907",
+        "new_canonical_code": "CAN-ACC-00000908",
+        "old_membership_id": "mem-w09-07-v1",
+        "new_membership_id": "mem-w09-07-v2",
+        "review_decision_id": "CORR-W09-REASSIGN-01",
+        "affected_export_job_code": "JOB-W09-20261221-001"
+      },
+      "export_job_after": {
+        "job_code": "JOB-W09-20261221-001",
+        "status": "SUPERSEDED",
+        "superseded_by_job_code": "JOB-W09-20261223-002",
+        "manifest_item_is_superseded": true
+      }
+    },
+    {
+      "scenario_id": "EXP-W09-05",
+      "title": "Kiem tra nhat quan khi tao Export dong thoi voi Correction (Snapshot Isolation)",
+      "concurrency_case": {
+        "export_extraction_at": "2026-12-23T00:00:00Z",
+        "correction_committed_at": "2026-12-23T00:00:01Z",
+        "isolation_rule": "Export reads committed USABLE memberships where valid_from <= extraction_at AND (valid_to IS NULL OR valid_to > extraction_at); no torn read."
+      }
+    },
+    {
+      "scenario_id": "EXP-W09-06",
+      "title": "Bao toan noi dung va checksum cua Export lich su (Immutable Historical Artifact)",
+      "historical_preservation": {
+        "job_code": "JOB-W09-20261221-001",
+        "status": "SUPERSEDED",
+        "artifact_deleted": false,
+        "artifact_mutated": false,
+        "historical_file_checksum": "a1b2c3d4e5f60718293a4b5c6d7e8f9011223344556677889900aabbccddeeff"
+      }
+    }
+  ]
+}
