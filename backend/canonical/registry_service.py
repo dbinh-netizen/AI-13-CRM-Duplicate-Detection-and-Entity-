@@ -15,6 +15,7 @@ Responsibilities:
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import datetime, timezone
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from uuid import UUID
 
@@ -315,6 +316,8 @@ class CanonicalRegistryService:
         entity_type: Optional[str] = None,
         source_key: Optional[str] = None,
         include_historical: bool = False,
+        as_of: Optional[datetime] = None,
+        exclude_held_and_stale: bool = False,
         limit: int = 50,
         offset: int = 0,
     ) -> SourceToCanonicalMappingResponse:
@@ -390,13 +393,52 @@ class CanonicalRegistryService:
                 active_membership_ids=[str(m.id) for m in active_memberships],
             )
 
-        filtered_memberships = all_memberships if include_historical else active_memberships
-        total_links = len(filtered_memberships)
-        paged_memberships = filtered_memberships[offset : offset + limit]
+        def _norm_utc(dt: datetime) -> datetime:
+            return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+        as_of_utc = _norm_utc(as_of) if as_of is not None else None
+        if as_of_utc is not None:
+            effective_memberships = [
+                m
+                for m in all_memberships
+                if _norm_utc(m.valid_from) <= as_of_utc
+                and (m.valid_to is None or _norm_utc(m.valid_to) > as_of_utc)
+                and m.status != "RETRACTED"
+                and not (m.status == "HELD" and m.valid_to is None)
+            ]
+        else:
+            effective_memberships = active_memberships
 
         warnings: List[RegistryWarning] = []
         latest_ver, ver_warnings = self._resolve_latest_version(session, src_rec.id)
         warnings.extend(ver_warnings)
+
+        if as_of_utc is None and exclude_held_and_stale and effective_memberships:
+            am_candidate = effective_memberships[0]
+            ce_candidate = session.get(CanonicalEntity, am_candidate.canonical_entity_id)
+            is_stale_or_inactive = (
+                (latest_ver is not None and am_candidate.source_record_version_id != latest_ver.id)
+                or src_rec.status != "ACTIVE"
+                or (ce_candidate is not None and ce_candidate.status != "ACTIVE")
+            )
+            if is_stale_or_inactive:
+                warnings.append(
+                    RegistryWarning(
+                        code="STALE_ACTIVE_MEMBERSHIP_EXCLUDED",
+                        message=(
+                            "Active membership is stale relative to current SourceRecordVersion or "
+                            "endpoint status and was excluded from usable current identity resolution."
+                        ),
+                        entity_id=str(am_candidate.canonical_entity_id),
+                        source_record_id=str(src_rec.id),
+                        membership_ids=[str(am_candidate.id)],
+                    )
+                )
+                effective_memberships = []
+
+        filtered_memberships = all_memberships if include_historical else effective_memberships
+        total_links = len(filtered_memberships)
+        paged_memberships = filtered_memberships[offset : offset + limit]
 
         # Build hydrated link views
         links, link_warnings = self._hydrate_membership_links(
@@ -407,8 +449,8 @@ class CanonicalRegistryService:
         warnings.extend(link_warnings)
 
         active_summary: Optional[ActiveCanonicalTargetSummary] = None
-        if active_memberships:
-            am = active_memberships[0]
+        if effective_memberships:
+            am = effective_memberships[0]
             ce = session.get(CanonicalEntity, am.canonical_entity_id)
             if ce is not None:
                 active_summary = ActiveCanonicalTargetSummary(

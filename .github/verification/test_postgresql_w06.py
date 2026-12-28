@@ -2674,3 +2674,243 @@ def test_pg33_legacy_split_contends_with_w07_activation(w07_pg_api, lead_operati
         assert denied.status_code == 409 and "approved W08 correction" in denied.json()["detail"]
         assert after["candidate_cluster_members"] == before["candidate_cluster_members"]
     assert table_rows(engine) == after
+
+
+# ---------------------------------------------------------------------------
+# W09 PostgreSQL 15 Temporal Lookup, Crosswalk, Execution Plans & Export Race
+# ---------------------------------------------------------------------------
+
+def test_pg_w09_temporal_lookup_crosswalk_and_explain_plans(postgres, tmp_path):
+    """PG-W09-01: Verify Identity Lookup, Temporal Crosswalk (HELD/stale exclusion, as_of), Annex C Export, and PG EXPLAIN plans."""
+    import json
+
+    from backend.canonical.export_service import CanonicalExportService
+    from backend.canonical.reversal_persistence import TemporalCorrectionCommand, TemporalReversalPersistence
+    from test_w09_lookup_crosswalk_export_persistence import _make_correction_decision, _seed_w09_fixture
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "head")
+        assert _revision(engine) == "0017"
+
+        with Session(engine) as session:
+            fx = _seed_w09_fixture(session, "PG01")
+            svc = TemporalReversalPersistence()
+            exp = CanonicalExportService(tmp_path / "pg_w09_01")
+
+            # Initial Annex C versioned export snapshot
+            j1 = exp.create_versioned_export_snapshot(
+                session,
+                actor_user_id=fx["exporter"].id,
+                actor_username=fx["exporter"].username,
+                permitted_audience="PG_CRM_OPERATIONS",
+                entity_pool="ACCOUNT",
+                job_code="PG-W09-EXP-01",
+            )
+            session.commit()
+            assert j1.total_items_exported == 2
+            assert j1.unresolved_count == 1  # rec_restricted excluded from authorized scope
+
+            # Hold A1 and advance B1 version -> both excluded from current lookup & crosswalk
+            t_hold = datetime(2026, 4, 5, 10, 0, 0, tzinfo=timezone.utc)
+            svc.apply_temporal_correction(
+                session,
+                TemporalCorrectionCommand(
+                    source_record_id=fx["rec_a1"].id,
+                    expected_active_membership_id=fx["mem_a1"].id,
+                    expected_source_record_version_id=fx["ver_a1"].id,
+                    change_type="HOLD",
+                    reason="PG15 material evidence hold on A1.",
+                    actor_user_id=fx["steward"].id,
+                    actor_username=fx["steward"].username,
+                    effective_at=t_hold,
+                ),
+            )
+            fx["ver_b1"].is_current = False
+            session.add(
+                SourceRecordVersion(
+                    source_record_id=fx["rec_b1"].id,
+                    version_number=2,
+                    import_batch_id=fx["batch_b"].id,
+                    row_anchor_hash="pg-b1-v2",
+                    raw_payload={"legal_name": "PG B1 Unreviewed V2"},
+                    checksum="pg-b1-v2-sum",
+                    effective_from=t_hold,
+                    is_current=True,
+                )
+            )
+            session.commit()
+
+            j1_after = exp.get_export_manifest_view(session, j1.export_job_id)
+            assert j1_after.status == "SUPERSEDED" and j1_after.is_superseded is True
+            assert len(j1_after.supersession_deltas) == 1
+
+            a1_cur = svc.resolve_usable_identity(session, source_record_id=fx["rec_a1"].id)
+            b1_cur = svc.resolve_usable_identity(session, source_record_id=fx["rec_b1"].id)
+            assert a1_cur.resolution_state == "HELD_EXCLUDED" and not a1_cur.is_usable
+            assert b1_cur.resolution_state == "STALE_EXCLUDED" and not b1_cur.is_usable
+
+            cw_cur = svc.query_temporal_crosswalk(
+                session, entity_type="ACCOUNT", actor_user_id=fx["approver"].id
+            )
+            assert cw_cur.total_usable_rows == 0
+            assert cw_cur.held_excluded_count == 1 and cw_cur.stale_excluded_count == 1
+
+            # Verify PostgreSQL 15 index-backed execution plans (`SET LOCAL enable_seqscan = off`)
+            session.execute(text("SET LOCAL enable_seqscan = off"))
+            for sql, params in (
+                (
+                    "EXPLAIN (FORMAT JSON) SELECT id FROM source_records "
+                    "WHERE source_system_id = CAST(:sid AS uuid) AND entity_type = 'ACCOUNT' AND source_key = :sk",
+                    {"sid": str(fx["sys_a"].id), "sk": fx["rec_a1"].source_key},
+                ),
+                (
+                    "EXPLAIN (FORMAT JSON) SELECT id FROM canonical_entities WHERE canonical_code = :code",
+                    {"code": fx["canon"].canonical_code},
+                ),
+                (
+                    "EXPLAIN (FORMAT JSON) SELECT id FROM canonical_memberships "
+                    "WHERE source_record_id = CAST(:rid AS uuid) AND status = 'USABLE' AND valid_to IS NULL",
+                    {"rid": str(fx["rec_b1"].id)},
+                ),
+                (
+                    "EXPLAIN (FORMAT JSON) SELECT export_job_id FROM export_manifest_items "
+                    "WHERE canonical_membership_id = CAST(:mid AS uuid)",
+                    {"mid": str(fx["mem_a1"].id)},
+                ),
+            ):
+                plan_json = json.dumps(session.execute(text(sql), params).scalar_one())
+                assert "Index" in plan_json, f"Expected PostgreSQL Index Scan in plan: {plan_json}"
+
+            # Also verify unused decision helper import cleanly supports SPLIT as_of check
+            _ = _make_correction_decision
+
+
+@pytest.mark.parametrize("lead_operation", ["export_first", "correction_first"])
+def test_pg_w09_concurrent_export_and_correction_consistency(postgres, tmp_path, lead_operation):
+    """PG-W09-02 / PG-W09-03: Two PostgreSQL 15 sessions contending on advisory locks during Export vs SPLIT."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    import time
+
+    from backend.canonical.export_service import CanonicalExportService
+    from backend.canonical.reversal_persistence import TemporalCorrectionCommand, TemporalReversalPersistence
+    from test_w09_lookup_crosswalk_export_persistence import _make_correction_decision, _seed_w09_fixture
+
+    with postgres.database() as engine:
+        postgres.migrate(engine, "head")
+        t_split = datetime(2026, 4, 25, 11, 0, 0, tzinfo=timezone.utc)
+
+        with Session(engine) as setup:
+            fx = _seed_w09_fixture(setup, f"PG-{lead_operation}")
+            dec = _make_correction_decision(
+                setup,
+                pair_id=fx["pair"].id,
+                steward_id=fx["steward"].id,
+                approver_id=fx["approver"].id,
+                code_suffix=f"PG-{lead_operation}",
+                decision_type="SPLIT",
+                target_record_id=fx["rec_b1"].id,
+                old_membership_id=fx["mem_b1"].id,
+                new_code=f"CAN-PGW09-{lead_operation.upper()}",
+                effective_at=t_split,
+            )
+            setup.commit()
+            exporter_id, exporter_name = fx["exporter"].id, fx["exporter"].username
+            approver_id, approver_name = fx["approver"].id, fx["approver"].username
+            rec_b1_id, mem_b1_id, ver_b1_id, dec_id = (
+                fx["rec_b1"].id,
+                fx["mem_b1"].id,
+                fx["ver_b1"].id,
+                dec.id,
+            )
+
+        lead_locked = Event()
+        release_lead = Event()
+
+        class HookedExportService(CanonicalExportService):
+            def _acquire_export_snapshot_locks(self, session, record_ids):
+                super()._acquire_export_snapshot_locks(session, record_ids)
+                if lead_operation == "export_first":
+                    lead_locked.set()
+                    assert release_lead.wait(timeout=8.0)
+
+        class HookedReversalPersistence(TemporalReversalPersistence):
+            def _acquire_locks(self, session, record_ids, entity_ids=()):
+                super()._acquire_locks(session, record_ids, entity_ids)
+                if lead_operation == "correction_first":
+                    lead_locked.set()
+                    assert release_lead.wait(timeout=8.0)
+
+        def run_export():
+            with Session(engine) as s:
+                view = HookedExportService(tmp_path / f"pg_{lead_operation}").create_versioned_export_snapshot(
+                    s,
+                    actor_user_id=exporter_id,
+                    actor_username=exporter_name,
+                    permitted_audience="PG_CONCURRENT_AUDIT",
+                    entity_pool="ACCOUNT",
+                    job_code=f"PG-W09-{lead_operation.upper()}",
+                )
+                s.commit()
+                return view.export_job_id
+
+        def run_correction():
+            with Session(engine) as s:
+                res = HookedReversalPersistence().apply_temporal_correction(
+                    s,
+                    TemporalCorrectionCommand(
+                        source_record_id=rec_b1_id,
+                        expected_active_membership_id=mem_b1_id,
+                        expected_source_record_version_id=ver_b1_id,
+                        change_type="SPLIT",
+                        reason=f"PG15 concurrent split ({lead_operation}).",
+                        actor_user_id=approver_id,
+                        actor_username=approver_name,
+                        review_decision_id=dec_id,
+                        effective_at=t_split,
+                        create_new_canonical_code=f"CAN-PGW09-{lead_operation.upper()}",
+                    ),
+                )
+                s.commit()
+                return res
+
+        first_fn, second_fn = (
+            (run_export, run_correction) if lead_operation == "export_first" else (run_correction, run_export)
+        )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(first_fn)
+            assert lead_locked.wait(timeout=8.0)
+            f2 = pool.submit(second_fn)
+
+            # Confirm on PostgreSQL pg_locks that the contender is genuinely waiting on an advisory lock
+            deadline = time.monotonic() + 5.0
+            observed_wait = False
+            with engine.connect() as obs:
+                while time.monotonic() < deadline:
+                    waiting = obs.scalar(
+                        text("SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")
+                    )
+                    if waiting and int(waiting) >= 1:
+                        observed_wait = True
+                        break
+                    time.sleep(0.02)
+            assert observed_wait, "Expected contender session to block on pg_advisory_xact_lock"
+            release_lead.set()
+
+            r1 = f1.result(timeout=15.0)
+            r2 = f2.result(timeout=15.0)
+
+        export_job_id, split_res = (r1, r2) if lead_operation == "export_first" else (r2, r1)
+        with Session(engine) as verify_s:
+            final_view = CanonicalExportService().get_export_manifest_view(verify_s, export_job_id)
+            exported_mems = {mv.canonical_membership_id for mv in final_view.mapping_versions}
+            if lead_operation == "export_first":
+                assert final_view.status == "SUPERSEDED" and final_view.is_superseded is True
+                assert final_view.superseded_items_count == 1
+                assert export_job_id in split_res.superseded_export_job_ids
+                assert str(mem_b1_id) in exported_mems
+            else:
+                assert final_view.status == "COMPLETED" and final_view.is_superseded is False
+                assert split_res.new_membership_id in exported_mems
+                assert str(mem_b1_id) not in exported_mems

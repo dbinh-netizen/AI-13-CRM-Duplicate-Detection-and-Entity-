@@ -46,7 +46,11 @@ from backend.canonical.export_service import (
     CanonicalExportService,
     CompleteReconciliationReport,
     ExportFileResult,
+    ExportSupersessionDelta,
+    MappingVersionEntry,
+    SourceCoverageEntry,
     ThreeFileOutputReport,
+    VersionedExportManifestView,
 )
 
 __all__ = [
@@ -82,4 +86,8 @@ __all__ = [
     "ExportFileResult",
     "CompleteReconciliationReport",
     "ThreeFileOutputReport",
+    "SourceCoverageEntry",
+    "MappingVersionEntry",
+    "ExportSupersessionDelta",
+    "VersionedExportManifestView",
 ]
