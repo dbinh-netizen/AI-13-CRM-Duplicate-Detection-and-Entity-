@@ -5,6 +5,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SongNhat CRM — Đối chiếu Thực thể & Approver Queue (W06)</title>
+  <script>
+    if (!localStorage.getItem("ai13-w06-bearer-token")) {
+      window.location.replace("/login");
+    }
+  </script>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -712,7 +717,7 @@
           class="sb-hide px-1.5 py-0.5 text-[10px] font-mono tnum rounded bg-cyan-500/20 text-cyan-300 border border-cyan-400/30">0</span>
       </button>
 
-      <a id="nav-steward-workspace" href="#" data-tip="Trang Đối chiếu Chi tiết (S7)"
+      <a id="nav-steward-workspace" href="#" data-tip="Trang Đối chiếu Chi tiết (S7)" style="display:none"
         class="nav-item w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-[13px] font-medium text-brand-200 bg-brand-500/15 border border-brand-400/30 hover:bg-brand-500/25 hover:text-white mt-2">
         <span class="flex items-center gap-3">
           <i class="fa-solid fa-up-right-from-square w-4 text-center text-brand-400"></i>
@@ -720,6 +725,20 @@
         </span>
       </a>
     </nav>
+
+    <!-- Authenticated Role Card & Logout -->
+    <div id="sidebar-auth-card" class="sb-hide mx-3 mb-2 p-3 rounded-xl bg-slate-900/90 border border-slate-700/70 text-[11px]">
+      <div class="flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <div id="sb-user-name" class="font-bold text-white truncate">Đang tải...</div>
+          <div id="sb-user-role" class="font-mono text-[10px] text-emerald-300 truncate"></div>
+        </div>
+        <button onclick="roleLogout()" title="Đăng xuất"
+          class="shrink-0 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-[11px] font-semibold transition">
+          <i class="fa-solid fa-right-from-bracket"></i>
+        </button>
+      </div>
+    </div>
 
     <!-- Footer Engine & W05 Governance Status -->
     <div class="sb-hide m-3 p-3.5 rounded-xl bg-white/[0.04] border border-white/10 text-[11px] space-y-2">
@@ -5269,11 +5288,11 @@
           : null);
       const url = new URL("duplicate_review.html", window.location.href);
       url.searchParams.set("mode", isLiveApiMode ? "live" : "mock");
-      url.searchParams.set("return_to", "approver");
+      const returnScreen = (currentScreen && currentScreen !== "approver") ? currentScreen : "pairs";
+      url.searchParams.set("return_to", returnScreen);
       try {
-        sessionStorage.setItem("ai13-return-screen", "approver");
+        sessionStorage.setItem("ai13-return-screen", returnScreen);
       } catch (_) {}
-      if (currentScreen !== "approver") switchScreen("approver");
       if (targetPair) {
         url.searchParams.set("id", targetPair.pairId);
         const sourceA = getRecordSourceKey(targetPair.recA);
@@ -7402,6 +7421,117 @@
         refreshAllViews();
       }
     });
+
+    // ==================== STRICT ROLE-ISOLATED UI GUARD ====================
+    (function () {
+      const TOKEN_KEY = "ai13-w06-bearer-token";
+      const origFetch = window.fetch.bind(window);
+      window.fetch = function (input, init) {
+        const url = typeof input === "string" ? input : (input && input.url) || "";
+        if (url.startsWith("/api/") || url.includes("/api/")) {
+          const tok = localStorage.getItem(TOKEN_KEY) || "";
+          if (tok) {
+            const opts = Object.assign({}, init || {});
+            const hdrs = new Headers(opts.headers || {});
+            if (!hdrs.has("Authorization")) hdrs.set("Authorization", `Bearer ${tok}`);
+            opts.headers = hdrs;
+            return origFetch(input, opts);
+          }
+        }
+        return origFetch(input, init);
+      };
+
+      function hideHard(id) {
+        const el = document.getElementById(id);
+        if (el) el.style.setProperty("display", "none", "important");
+      }
+
+      window.roleLogout = async function () {
+        const tok = localStorage.getItem(TOKEN_KEY) || "";
+        if (tok) {
+          try {
+            await origFetch("/api/auth/logout", {
+              method: "POST",
+              headers: { Authorization: `Bearer ${tok}` },
+            });
+          } catch (_) {}
+        }
+        localStorage.removeItem(TOKEN_KEY);
+        window.location.replace("/login");
+      };
+
+      async function applyRoleWorkspace() {
+        const tok = localStorage.getItem(TOKEN_KEY) || "";
+        if (!tok) {
+          window.location.replace("/login");
+          return;
+        }
+        try {
+          const res = await origFetch("/api/auth/me", { headers: { Authorization: `Bearer ${tok}` } });
+          if (!res.ok) {
+            localStorage.removeItem(TOKEN_KEY);
+            window.location.replace("/login");
+            return;
+          }
+          const me = await res.json();
+          if (me.must_change_password) {
+            window.location.replace("/login");
+            return;
+          }
+          const roles = me.roles || [];
+
+          if (roles.includes("ADMINISTRATOR")) {
+            window.location.replace("/admin");
+            return;
+          }
+
+          const nameEl = document.getElementById("sb-user-name");
+          const roleEl = document.getElementById("sb-user-role");
+          if (nameEl) nameEl.textContent = me.full_name || me.username;
+          if (roleEl) roleEl.textContent = `${me.tenant_code} · ${roles.join(", ")}`;
+
+          // Hide legacy manual-JWT & Mock/QA clutter
+          hideHard("btn-auth-status");
+          hideHard("qa-state-select");
+          hideHard("mock-disclosure-banner");
+          const jwtInp = document.getElementById("approver-token-input");
+          if (jwtInp) {
+            const box = jwtInp.closest("div.rounded-xl");
+            if (box) box.style.setProperty("display", "none", "important");
+          }
+
+          const urlScreen = new URLSearchParams(window.location.search).get("screen");
+
+          if (roles.includes("DATA_STEWARD") && !roles.includes("APPROVER")) {
+            // Steward workspace: NEVER show Approver Queue; keep Steward Review side-by-side link visible
+            hideHard("nav-approver");
+            const stwBtn = document.getElementById("nav-steward-workspace");
+            if (stwBtn) stwBtn.style.removeProperty("display");
+            const target = (urlScreen && urlScreen !== "approver") ? urlScreen : "records";
+            if (typeof switchScreen === "function") switchScreen(target);
+          } else if (roles.includes("APPROVER")) {
+            // Approver workspace: NEVER show Steward Intake / Candidate Pair Review / Steward Review!
+            hideHard("nav-intake");
+            hideHard("nav-pairs");
+            hideHard("nav-steward-workspace");
+            const target = (urlScreen && urlScreen !== "intake" && urlScreen !== "pairs") ? urlScreen : "approver";
+            if (typeof switchScreen === "function") switchScreen(target);
+          } else {
+            // Auditor (read-only)
+            hideHard("nav-intake");
+            hideHard("nav-pairs");
+            hideHard("nav-approver");
+            hideHard("nav-steward-workspace");
+            if (typeof switchScreen === "function") switchScreen(urlScreen || "overview");
+          }
+        } catch (_) {
+          localStorage.removeItem(TOKEN_KEY);
+          window.location.replace("/login");
+        }
+      }
+
+      window.addEventListener("DOMContentLoaded", applyRoleWorkspace);
+    })();
   </script>
 </body>
 

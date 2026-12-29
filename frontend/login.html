@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="vi" class="h-full">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Đăng nhập — SongNhat CRM</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Roboto+Mono:wght@500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+  <style>
+    body {
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: #050b16;
+      background-image:
+        radial-gradient(650px 420px at 50% -10%, rgba(37, 99, 235, 0.22), transparent 70%),
+        radial-gradient(450px 320px at 85% 95%, rgba(16, 185, 129, 0.10), transparent 70%);
+    }
+    .mono { font-family: "Roboto Mono", ui-monospace, monospace; }
+  </style>
+</head>
+
+<body class="min-h-full text-slate-100 flex items-center justify-center p-4">
+  <div class="w-full max-w-md space-y-5">
+    <!-- Brand -->
+    <div class="text-center space-y-2">
+      <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-500 to-blue-700 mx-auto flex items-center justify-center shadow-lg shadow-blue-600/35 ring-1 ring-white/15">
+        <i class="fa-solid fa-shield-halved text-white text-xl"></i>
+      </div>
+      <h1 class="text-2xl font-extrabold text-white tracking-tight">SongNhat CRM</h1>
+      <p class="text-xs text-slate-400">Đăng nhập tập trung · Phân tách vai trò &amp; dữ liệu theo Công ty (RFP SEC 01–05)</p>
+    </div>
+
+    <!-- ==================== CARD 1: LOGIN ==================== -->
+    <div id="card-login" class="bg-slate-900/90 backdrop-blur border border-slate-800 rounded-2xl p-6 shadow-2xl space-y-5">
+      <div id="err-box" class="hidden p-3 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-300 text-xs flex items-center gap-2">
+        <i class="fa-solid fa-circle-exclamation shrink-0"></i>
+        <span id="err-msg"></span>
+      </div>
+
+      <form onsubmit="handleLogin(event)" class="space-y-4">
+        <div>
+          <label class="block text-xs font-semibold text-slate-300 mb-1.5">Tên đăng nhập hoặc Email</label>
+          <input id="inp-user" type="text" required autocomplete="username" placeholder="vd: platform_admin, admin_a, steward_a..."
+            class="w-full px-3.5 py-2.5 rounded-xl bg-slate-950/90 border border-slate-700/90 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-300 mb-1.5">Mật khẩu</label>
+          <div class="relative">
+            <input id="inp-pass" type="password" required autocomplete="current-password" placeholder="••••••••"
+              class="w-full px-3.5 py-2.5 pr-10 rounded-xl bg-slate-950/90 border border-slate-700/90 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition" />
+            <button type="button" onclick="togglePw('inp-pass', this)" class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 text-xs">
+              <i class="fa-regular fa-eye"></i>
+            </button>
+          </div>
+        </div>
+        <button id="btn-submit" type="submit"
+          class="w-full py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-500 hover:to-blue-400 text-white font-semibold text-sm shadow-lg shadow-blue-600/25 transition">
+          <i class="fa-solid fa-right-to-bracket mr-1.5"></i>Đăng nhập
+        </button>
+      </form>
+
+      <!-- Quick Demo Fill -->
+      <div class="pt-4 border-t border-slate-800/90 space-y-2.5">
+        <div class="text-[11px] font-medium text-slate-400">Chọn nhanh tài khoản test:</div>
+        <button type="button" onclick="fillAndLogin('platform_admin', 'PlatformAdmin#2026')"
+          class="w-full py-2 px-3 rounded-xl bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/40 text-purple-200 font-semibold text-xs flex items-center justify-between transition">
+          <span><i class="fa-solid fa-crown mr-1.5 text-purple-300"></i>Admin Chính (Tạo Công ty &amp; Admin phụ)</span>
+          <span class="mono text-[10px] opacity-80">platform_admin</span>
+        </button>
+        <div class="grid grid-cols-2 gap-2 text-xs">
+          <div class="p-2.5 rounded-xl bg-blue-500/5 border border-blue-500/25 space-y-1.5">
+            <div class="text-[11px] font-bold text-blue-300">Công ty A (COMP_A)</div>
+            <button type="button" onclick="fillAndLogin('admin_a', 'AdminCompA#2026')" class="w-full py-1.5 px-2 rounded-lg bg-slate-950/80 hover:bg-slate-800 text-amber-300 font-medium text-left">Admin phụ A</button>
+            <button type="button" onclick="fillAndLogin('steward_a', 'StewardCompA#2026')" class="w-full py-1.5 px-2 rounded-lg bg-slate-950/80 hover:bg-slate-800 text-blue-300 font-medium text-left flex items-center justify-between">
+              <span>Steward A</span>
+              <span class="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">Đổi MK</span>
+            </button>
+            <button type="button" onclick="fillAndLogin('approver_a', 'ApproverCompA#2026')" class="w-full py-1.5 px-2 rounded-lg bg-slate-950/80 hover:bg-slate-800 text-emerald-300 font-medium text-left">Approver A</button>
+          </div>
+          <div class="p-2.5 rounded-xl bg-emerald-500/5 border border-emerald-500/25 space-y-1.5">
+            <div class="text-[11px] font-bold text-emerald-300">Công ty B (COMP_B)</div>
+            <button type="button" onclick="fillAndLogin('admin_b', 'AdminCompB#2026')" class="w-full py-1.5 px-2 rounded-lg bg-slate-950/80 hover:bg-slate-800 text-amber-300 font-medium text-left">Admin phụ B</button>
+            <button type="button" onclick="fillAndLogin('steward_b', 'StewardCompB#2026')" class="w-full py-1.5 px-2 rounded-lg bg-slate-950/80 hover:bg-slate-800 text-blue-300 font-medium text-left">Steward B</button>
+            <button type="button" onclick="fillAndLogin('approver_b', 'ApproverCompB#2026')" class="w-full py-1.5 px-2 rounded-lg bg-slate-950/80 hover:bg-slate-800 text-emerald-300 font-medium text-left">Approver B</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== CARD 2: FORCED FIRST-LOGIN PASSWORD CHANGE ==================== -->
+    <div id="card-change-pw" class="hidden bg-slate-900/95 backdrop-blur border border-amber-500/40 rounded-2xl p-6 shadow-2xl space-y-4">
+      <div class="flex items-start gap-3">
+        <div class="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-300 flex items-center justify-center shrink-0">
+          <i class="fa-solid fa-key text-base"></i>
+        </div>
+        <div>
+          <h2 class="text-base font-bold text-white">Bắt buộc đổi mật khẩu lần đầu</h2>
+          <p class="text-xs text-slate-400 mt-0.5">
+            Tài khoản <strong id="cpw-user" class="text-amber-300"></strong> đang dùng mật khẩu tạm do Admin cấp. Hãy đặt mật khẩu riêng để kích hoạt tài khoản.
+          </p>
+        </div>
+      </div>
+
+      <div id="cpw-err-box" class="hidden p-3 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-300 text-xs"></div>
+
+      <form onsubmit="handleChangePassword(event)" class="space-y-3.5">
+        <div>
+          <label class="block text-xs font-semibold text-slate-300 mb-1">Mật khẩu tạm hiện tại</label>
+          <input id="cpw-cur" type="password" required
+            class="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-amber-500" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-300 mb-1">Mật khẩu mới</label>
+          <div class="relative">
+            <input id="cpw-new" type="password" required oninput="checkStrength(this.value)" placeholder="vd: SongNhatNew#2026"
+              class="w-full px-3.5 py-2.5 pr-10 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-amber-500" />
+            <button type="button" onclick="togglePw('cpw-new', this)" class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 text-xs">
+              <i class="fa-regular fa-eye"></i>
+            </button>
+          </div>
+          <div class="grid grid-cols-2 gap-1.5 mt-2 text-[11px] text-slate-400">
+            <span id="rule-len"><i class="fa-regular fa-circle mr-1"></i>Tối thiểu 10 ký tự</span>
+            <span id="rule-up"><i class="fa-regular fa-circle mr-1"></i>Có chữ HOA (A-Z)</span>
+            <span id="rule-lo"><i class="fa-regular fa-circle mr-1"></i>Có chữ thường (a-z)</span>
+            <span id="rule-num"><i class="fa-regular fa-circle mr-1"></i>Có chữ số (0-9)</span>
+          </div>
+        </div>
+        <div class="flex gap-2 pt-1">
+          <button type="submit" class="flex-1 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm transition">
+            Đổi mật khẩu &amp; Vào hệ thống
+          </button>
+          <button type="button" onclick="cancelChangePw()" class="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold">
+            Hủy
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script>
+    const TOKEN_KEY = "ai13-w06-bearer-token";
+
+    function togglePw(id, btn) {
+      const inp = document.getElementById(id);
+      const isPw = inp.type === "password";
+      inp.type = isPw ? "text" : "password";
+      btn.innerHTML = isPw ? '<i class="fa-regular fa-eye-slash"></i>' : '<i class="fa-regular fa-eye"></i>';
+    }
+
+    function extractErr(data, fallback) {
+      if (!data) return fallback;
+      if (typeof data.detail === "string") return data.detail;
+      if (data.detail && data.detail.message) return data.detail.message;
+      return fallback;
+    }
+
+    function showErr(msg) {
+      document.getElementById("err-msg").textContent = msg;
+      document.getElementById("err-box").classList.remove("hidden");
+    }
+
+    function checkStrength(pw) {
+      const rules = [
+        ["rule-len", pw.length >= 10],
+        ["rule-up", /[A-Z]/.test(pw)],
+        ["rule-lo", /[a-z]/.test(pw)],
+        ["rule-num", /[0-9]/.test(pw)],
+      ];
+      rules.forEach(([id, ok]) => {
+        const el = document.getElementById(id);
+        el.className = ok ? "text-emerald-400 font-medium" : "text-slate-400";
+        el.querySelector("i").className = ok ? "fa-solid fa-circle-check mr-1" : "fa-regular fa-circle mr-1";
+      });
+    }
+
+    function openChangePwCard(username, tempPw) {
+      document.getElementById("card-login").classList.add("hidden");
+      document.getElementById("card-change-pw").classList.remove("hidden");
+      document.getElementById("cpw-user").textContent = username;
+      document.getElementById("cpw-cur").value = tempPw || "";
+      document.getElementById("cpw-new").value = "";
+      document.getElementById("cpw-err-box").classList.add("hidden");
+      checkStrength("");
+    }
+
+    function cancelChangePw() {
+      localStorage.removeItem(TOKEN_KEY);
+      document.getElementById("card-change-pw").classList.add("hidden");
+      document.getElementById("card-login").classList.remove("hidden");
+    }
+
+    async function doLogin(username_or_email, password) {
+      document.getElementById("err-box").classList.add("hidden");
+      const btn = document.getElementById("btn-submit");
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username_or_email, password }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showErr(extractErr(data, "Đăng nhập thất bại."));
+          return;
+        }
+        localStorage.setItem(TOKEN_KEY, data.access_token);
+        if (data.must_change_password) {
+          openChangePwCard(data.user.username, password);
+          return;
+        }
+        window.location.replace(data.user.home_url || "/");
+      } catch (_) {
+        showErr("Không thể kết nối máy chủ.");
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function handleChangePassword(e) {
+      e.preventDefault();
+      const errBox = document.getElementById("cpw-err-box");
+      errBox.classList.add("hidden");
+      const tok = localStorage.getItem(TOKEN_KEY) || "";
+      try {
+        const res = await fetch("/api/auth/change-password", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${tok}` },
+          body: JSON.stringify({
+            current_password: document.getElementById("cpw-cur").value,
+            new_password: document.getElementById("cpw-new").value,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          errBox.textContent = extractErr(data, "Không thể đổi mật khẩu.");
+          errBox.classList.remove("hidden");
+          return;
+        }
+        localStorage.setItem(TOKEN_KEY, data.access_token);
+        window.location.replace(data.user.home_url || "/");
+      } catch (_) {
+        errBox.textContent = "Lỗi kết nối máy chủ.";
+        errBox.classList.remove("hidden");
+      }
+    }
+
+    function handleLogin(e) {
+      e.preventDefault();
+      doLogin(
+        document.getElementById("inp-user").value.trim(),
+        document.getElementById("inp-pass").value
+      );
+    }
+
+    function fillAndLogin(u, p) {
+      document.getElementById("inp-user").value = u;
+      document.getElementById("inp-pass").value = p;
+      doLogin(u, p);
+    }
+
+    (async function checkExisting() {
+      const tok = localStorage.getItem(TOKEN_KEY);
+      if (!tok) return;
+      try {
+        const res = await fetch("/api/auth/me", { headers: { Authorization: `Bearer ${tok}` } });
+        if (res.ok) {
+          const me = await res.json();
+          if (me.must_change_password) {
+            openChangePwCard(me.username, "");
+          } else {
+            window.location.replace(me.home_url || "/");
+          }
+        } else {
+          localStorage.removeItem(TOKEN_KEY);
+        }
+      } catch (_) {}
+    })();
+  </script>
+</body>
+
+</html>

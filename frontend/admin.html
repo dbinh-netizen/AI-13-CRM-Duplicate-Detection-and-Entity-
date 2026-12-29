@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="vi" class="h-full">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quản trị — SongNhat CRM</title>
+  <script>
+    if (!localStorage.getItem("ai13-w06-bearer-token")) {
+      window.location.replace("/login");
+    }
+  </script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Roboto+Mono:wght@500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+  <style>
+    body {
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: #050b16;
+      background-image: radial-gradient(700px 350px at 20% -5%, rgba(99, 102, 241, 0.14), transparent 70%);
+    }
+    .mono { font-family: "Roboto Mono", ui-monospace, monospace; }
+  </style>
+</head>
+
+<body class="min-h-full text-slate-100">
+  <header class="border-b border-slate-800/80 bg-slate-900/90 backdrop-blur sticky top-0 z-20">
+    <div class="max-w-5xl mx-auto px-5 h-16 flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <div id="hdr-icon-wrap" class="w-9 h-9 rounded-xl bg-purple-600 flex items-center justify-center shadow-lg shadow-purple-600/25">
+          <i class="fa-solid fa-user-shield text-white"></i>
+        </div>
+        <div>
+          <h1 id="hdr-title" class="text-sm font-bold text-white">Quản trị Hệ thống</h1>
+          <p id="admin-sub" class="text-[11px] text-slate-400">Đang tải thông tin phiên...</p>
+        </div>
+      </div>
+      <button onclick="handleLogout()" class="px-3.5 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-xs font-semibold transition">
+        <i class="fa-solid fa-right-from-bracket mr-1.5"></i>Đăng xuất
+      </button>
+    </div>
+  </header>
+
+  <main class="max-w-5xl mx-auto px-5 py-7 space-y-5">
+    <div id="msg-box" class="hidden p-3.5 rounded-xl border text-xs font-medium"></div>
+
+    <!-- One-Time Temp Password Box -->
+    <div id="temp-pw-box" class="hidden p-4 rounded-2xl bg-amber-500/10 border border-amber-500/40 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <div class="text-xs font-bold text-amber-300"><i class="fa-solid fa-key mr-1.5"></i>Mật khẩu tạm 1 lần (chỉ hiện duy nhất lúc này · bắt buộc đổi khi đăng nhập)</div>
+        <div id="temp-pw-val" class="mono text-sm text-white mt-1"></div>
+      </div>
+      <button onclick="copyTempPw()" class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs">
+        <i class="fa-regular fa-copy mr-1"></i>Copy
+      </button>
+    </div>
+
+    <!-- ==================== VIEW A: MAIN ADMIN ==================== -->
+    <div id="view-main-admin" class="hidden space-y-5">
+      <div class="grid grid-cols-3 gap-4">
+        <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-4">
+          <div class="text-[11px] text-slate-400">Công ty (Tenant)</div>
+          <div id="kpi-tenants" class="text-2xl font-extrabold text-white mt-1">0</div>
+        </div>
+        <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-4">
+          <div class="text-[11px] text-slate-400">Admin phụ đang hoạt động</div>
+          <div id="kpi-subadmins" class="text-2xl font-extrabold text-purple-400 mt-1">0</div>
+        </div>
+        <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-4">
+          <div class="text-[11px] text-slate-400">Tổng nhân sự toàn hệ thống</div>
+          <div id="kpi-allusers" class="text-2xl font-extrabold text-blue-400 mt-1">0</div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div class="lg:col-span-5 bg-slate-900/90 border border-purple-500/30 rounded-2xl p-6">
+          <h2 class="text-sm font-bold text-purple-300 mb-1"><i class="fa-solid fa-crown mr-2"></i>Tạo Công ty &amp; Admin phụ</h2>
+          <p class="text-[11px] text-slate-400 mb-4">Tự gắn 3 nguồn CRM độc lập cho công ty và sinh mật khẩu tạm mạnh (bắt đổi lần đầu).</p>
+          <form onsubmit="handleCreateTenant(event)" class="space-y-3">
+            <input id="nt-code" required placeholder="Mã công ty (vd: COMP_C)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white uppercase" />
+            <input id="nt-name" required placeholder="Tên công ty (vd: Công ty C)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white" />
+            <div class="pt-2 border-t border-slate-800 text-[11px] font-semibold text-slate-300">Tài khoản Admin phụ</div>
+            <input id="nt-user" required placeholder="Username Admin phụ (vd: admin_c)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white" />
+            <input id="nt-email" type="email" required placeholder="Email Admin phụ" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white" />
+            <input id="nt-fullname" required placeholder="Họ tên Admin phụ" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white" />
+            <input id="nt-pass" type="password" placeholder="Mật khẩu tạm (để trống = tự sinh ngẫu nhiên)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white" />
+            <button type="submit" class="w-full py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs transition">
+              Tạo Công ty &amp; Cấp Admin phụ
+            </button>
+          </form>
+        </div>
+
+        <div class="lg:col-span-7 bg-slate-900/90 border border-slate-800 rounded-2xl p-6">
+          <div class="flex items-center justify-between mb-4">
+            <h2 class="text-sm font-bold text-white"><i class="fa-solid fa-building mr-2 text-blue-400"></i>Danh sách Công ty &amp; Admin phụ</h2>
+            <button onclick="loadTenants()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300"><i class="fa-solid fa-rotate"></i></button>
+          </div>
+          <div id="tenants-list" class="space-y-3 text-xs"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== VIEW B: SUB-ADMIN ==================== -->
+    <div id="view-sub-admin" class="hidden space-y-5">
+      <div class="grid grid-cols-3 gap-4">
+        <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-4">
+          <div class="text-[11px] text-slate-400">Data Steward</div>
+          <div id="kpi-stw" class="text-2xl font-extrabold text-blue-400 mt-1">0</div>
+        </div>
+        <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-4">
+          <div class="text-[11px] text-slate-400">Approver</div>
+          <div id="kpi-app" class="text-2xl font-extrabold text-emerald-400 mt-1">0</div>
+        </div>
+        <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-4">
+          <div class="text-[11px] text-slate-400">Tổng nhân sự công ty</div>
+          <div id="kpi-comp-total" class="text-2xl font-extrabold text-white mt-1">0</div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div class="lg:col-span-5 bg-slate-900/90 border border-slate-800 rounded-2xl p-6">
+          <h2 class="text-sm font-bold text-white mb-1"><i class="fa-solid fa-user-plus mr-2 text-blue-400"></i>Cấp Steward / Approver</h2>
+          <p id="sub-admin-note" class="text-[11px] text-slate-400 mb-4">Tự gắn phạm vi dữ liệu riêng công ty và bắt buộc đổi mật khẩu lần đầu.</p>
+          <form onsubmit="handleCreateUser(event)" class="space-y-3">
+            <input id="cu-user" required placeholder="Username (vd: steward_a2)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white" />
+            <input id="cu-email" type="email" required placeholder="Email (vd: stw2@compa.vn)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white" />
+            <input id="cu-name" required placeholder="Họ và tên" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white" />
+            <input id="cu-pass" type="password" placeholder="Mật khẩu tạm (để trống = tự sinh ngẫu nhiên)" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white" />
+            <div class="grid grid-cols-2 gap-2">
+              <select id="cu-role" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white">
+                <option value="DATA_STEWARD">DATA_STEWARD</option>
+                <option value="APPROVER">APPROVER</option>
+                <option value="AUDITOR">AUDITOR</option>
+              </select>
+              <input id="cu-labels" value="internal_sales" placeholder="access_label" class="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white" />
+            </div>
+            <button type="submit" class="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs transition">
+              Cấp tài khoản &amp; Sinh mật khẩu tạm
+            </button>
+          </form>
+        </div>
+
+        <div class="lg:col-span-7 bg-slate-900/90 border border-slate-800 rounded-2xl p-6">
+          <div class="flex items-center justify-between mb-4">
+            <h2 class="text-sm font-bold text-white"><i class="fa-solid fa-users mr-2 text-emerald-400"></i>Nhân sự Công ty bạn</h2>
+            <button onclick="loadCompanyUsers()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300"><i class="fa-solid fa-rotate"></i></button>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs">
+              <thead>
+                <tr class="border-b border-slate-800 text-slate-400">
+                  <th class="py-2 pr-2">Tài khoản</th>
+                  <th class="py-2 px-2">Vai trò</th>
+                  <th class="py-2 px-2">Trạng thái</th>
+                  <th class="py-2 pl-2 text-right">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody id="users-tbody" class="divide-y divide-slate-800/70"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    const TOKEN_KEY = "ai13-w06-bearer-token";
+    let myProfile = null;
+    let lastTempPw = "";
+
+    function extractErr(data, fallback) {
+      if (!data) return fallback;
+      if (typeof data.detail === "string") return data.detail;
+      if (data.detail && data.detail.message) return data.detail.message;
+      return fallback;
+    }
+
+    function showMsg(ok, text) {
+      const el = document.getElementById("msg-box");
+      el.className = "p-3.5 rounded-xl border text-xs font-medium " + (ok
+        ? "bg-emerald-500/10 border-emerald-500/40 text-emerald-300"
+        : "bg-rose-500/10 border-rose-500/40 text-rose-300");
+      el.textContent = text;
+      el.classList.remove("hidden");
+    }
+
+    function showTempPw(label, pw) {
+      lastTempPw = pw;
+      document.getElementById("temp-pw-val").textContent = `${label} → ${pw}`;
+      document.getElementById("temp-pw-box").classList.remove("hidden");
+    }
+    function copyTempPw() {
+      if (!lastTempPw) return;
+      navigator.clipboard.writeText(lastTempPw);
+      showMsg(true, "Đã copy mật khẩu tạm vào clipboard.");
+    }
+
+    async function api(url, opts = {}) {
+      const tok = localStorage.getItem(TOKEN_KEY) || "";
+      const res = await fetch(url, Object.assign({}, opts, {
+        headers: Object.assign({ "Content-Type": "application/json", Authorization: `Bearer ${tok}` }, opts.headers || {}),
+      }));
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(extractErr(data, `HTTP ${res.status}`));
+      return data;
+    }
+
+    function statusBadge(u) {
+      if (u.is_revoked || u.status !== "ACTIVE") {
+        return '<span class="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 text-[10px] font-semibold">REVOKED</span>';
+      }
+      if (u.must_change_password) {
+        return '<span class="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-semibold">ĐỢI ĐỔI MK</span>';
+      }
+      return '<span class="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-semibold">ACTIVE</span>';
+    }
+
+    async function loadTenants() {
+      const list = await api("/api/admin/tenants");
+      document.getElementById("kpi-tenants").textContent = list.length;
+      document.getElementById("kpi-subadmins").textContent = list.reduce((s, t) => s + t.sub_admins.filter(a => !a.is_revoked && a.status === "ACTIVE").length, 0);
+      document.getElementById("kpi-allusers").textContent = list.reduce((s, t) => s + t.total_users, 0);
+
+      const wrap = document.getElementById("tenants-list");
+      if (!list.length) {
+        wrap.innerHTML = `<div class="text-slate-500 py-6 text-center">Chưa có công ty nào.</div>`;
+        return;
+      }
+      wrap.innerHTML = list.map((t) => `
+        <div class="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
+          <div class="flex items-center justify-between">
+            <div>
+              <span class="mono font-bold text-blue-300">${t.tenant_code}</span>
+              <span class="text-white font-semibold ml-2">${t.tenant_name}</span>
+            </div>
+            <span class="text-[11px] text-slate-400">${t.total_users} nhân sự</span>
+          </div>
+          <div class="mono text-[10px] text-slate-500">Nguồn CRM: ${(t.source_systems || []).join(" · ")}</div>
+          <div class="space-y-1.5 pt-2 border-t border-slate-800/70">
+            ${t.sub_admins.map((a) => `
+              <div class="flex items-center justify-between text-[11px]">
+                <div>
+                  <span class="text-amber-300 font-semibold">${a.username}</span>
+                  <span class="text-slate-400 ml-1.5">(${a.email})</span>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  ${statusBadge(a)}
+                  ${a.is_revoked || a.status !== "ACTIVE" ? "" : `
+                    <button onclick="resetPw('${a.user_id}', '${a.username}', true)" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300">Reset MK</button>
+                    <button onclick="revokeUser('${a.user_id}', '${a.username}', true)" class="px-2 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/30 text-rose-300">Thu hồi</button>`}
+                </div>
+              </div>`).join("")}
+          </div>
+        </div>`).join("");
+    }
+
+    async function handleCreateTenant(e) {
+      e.preventDefault();
+      const rawPw = document.getElementById("nt-pass").value;
+      const body = {
+        tenant_code: document.getElementById("nt-code").value.trim().toUpperCase(),
+        tenant_name: document.getElementById("nt-name").value.trim(),
+        admin_username: document.getElementById("nt-user").value.trim(),
+        admin_email: document.getElementById("nt-email").value.trim(),
+        admin_full_name: document.getElementById("nt-fullname").value.trim(),
+      };
+      if (rawPw) body.admin_password = rawPw;
+      try {
+        const res = await api("/api/admin/tenants", { method: "POST", body: JSON.stringify(body) });
+        showTempPw(`Admin phụ ${res.sub_admin.username} (${res.tenant_code})`, res.sub_admin.temporary_password);
+        showMsg(true, `Đã tạo Công ty ${res.tenant_code} và cấp Admin phụ '${res.sub_admin.username}'.`);
+        e.target.reset();
+        await loadTenants();
+      } catch (err) {
+        showMsg(false, err.message);
+      }
+    }
+
+    async function loadCompanyUsers() {
+      const list = await api("/api/admin/users");
+      document.getElementById("kpi-comp-total").textContent = list.length;
+      document.getElementById("kpi-stw").textContent = list.filter(u => u.roles.includes("DATA_STEWARD") && !u.is_revoked).length;
+      document.getElementById("kpi-app").textContent = list.filter(u => u.roles.includes("APPROVER") && !u.is_revoked).length;
+
+      document.getElementById("users-tbody").innerHTML = list.map((u) => `
+        <tr>
+          <td class="py-2.5 pr-2">
+            <div class="font-semibold text-white">${u.username}</div>
+            <div class="text-[11px] text-slate-400">${u.email}</div>
+          </td>
+          <td class="py-2.5 px-2 mono text-[11px] text-blue-300">${u.roles.join(", ")}</td>
+          <td class="py-2.5 px-2">${statusBadge(u)}</td>
+          <td class="py-2.5 pl-2 text-right space-x-1">
+            ${u.user_id === myProfile.user_id || u.is_revoked ? "" : `
+              <button onclick="resetPw('${u.user_id}', '${u.username}', false)" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-[11px]">Reset MK</button>
+              <button onclick="revokeUser('${u.user_id}', '${u.username}', false)" class="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 text-[11px]">Thu hồi</button>`}
+          </td>
+        </tr>`).join("");
+    }
+
+    async function handleCreateUser(e) {
+      e.preventDefault();
+      const rawPw = document.getElementById("cu-pass").value;
+      const labels = document.getElementById("cu-labels").value.split(",").map(s => s.trim()).filter(Boolean);
+      const body = {
+        username: document.getElementById("cu-user").value.trim(),
+        email: document.getElementById("cu-email").value.trim(),
+        full_name: document.getElementById("cu-name").value.trim(),
+        role_code: document.getElementById("cu-role").value,
+        access_labels: labels.length ? labels : ["internal_sales"],
+      };
+      if (rawPw) body.password = rawPw;
+      try {
+        const created = await api("/api/admin/users", { method: "POST", body: JSON.stringify(body) });
+        showTempPw(`${created.username} (${created.roles.join(", ")})`, created.temporary_password);
+        showMsg(true, `Đã cấp '${created.username}' cho ${created.tenant_code}.`);
+        e.target.reset();
+        await loadCompanyUsers();
+      } catch (err) {
+        showMsg(false, err.message);
+      }
+    }
+
+    async function resetPw(uid, uname, isMainView) {
+      try {
+        const res = await api(`/api/admin/users/${uid}/reset-password`, { method: "POST", body: JSON.stringify({}) });
+        showTempPw(`Reset MK cho ${uname}`, res.temporary_password);
+        showMsg(true, `Đã đặt lại mật khẩu tạm cho '${uname}' và hủy phiên đăng nhập cũ.`);
+        if (isMainView) await loadTenants();
+        else await loadCompanyUsers();
+      } catch (err) {
+        showMsg(false, err.message);
+      }
+    }
+
+    async function revokeUser(uid, uname, isMainView) {
+      const reason = prompt(`Nhập lý do thu hồi tài khoản '${uname}' (SEC 02/SEC 05):`, "Offboarding / Thu hồi quyền");
+      if (!reason) return;
+      try {
+        await api(`/api/admin/users/${uid}/revoke`, { method: "POST", body: JSON.stringify({ reason }) });
+        showMsg(true, `Đã thu hồi quyền tài khoản '${uname}' ngay lập tức.`);
+        if (isMainView) await loadTenants();
+        else await loadCompanyUsers();
+      } catch (err) {
+        showMsg(false, err.message);
+      }
+    }
+
+    async function handleLogout() {
+      try { await api("/api/auth/logout", { method: "POST" }); } catch (_) {}
+      localStorage.removeItem(TOKEN_KEY);
+      window.location.replace("/login");
+    }
+
+    (async function boot() {
+      try {
+        const me = await api("/api/auth/me");
+        if (me.must_change_password) {
+          window.location.replace("/login");
+          return;
+        }
+        if (!me.roles.includes("ADMINISTRATOR")) {
+          window.location.replace(me.home_url || "/");
+          return;
+        }
+        myProfile = me;
+        if (me.is_platform_admin) {
+          document.getElementById("hdr-title").textContent = "Admin Chính Hệ Thống (Platform Admin)";
+          document.getElementById("admin-sub").textContent = `${me.full_name} (${me.username}) · Quản lý Công ty & Admin phụ · SEC 01`;
+          document.getElementById("view-main-admin").classList.remove("hidden");
+          await loadTenants();
+        } else {
+          document.getElementById("hdr-icon-wrap").className = "w-9 h-9 rounded-xl bg-blue-600 flex items-center justify-center shadow-lg shadow-blue-600/25";
+          document.getElementById("hdr-title").textContent = `Admin Phụ — ${me.tenant_name} (${me.tenant_code})`;
+          document.getElementById("admin-sub").textContent = `${me.full_name} (${me.username}) · Quản lý Steward & Approver · SEC 01`;
+          document.getElementById("sub-admin-note").textContent = `Mọi tài khoản tạo ra chỉ thấy dữ liệu riêng của ${me.tenant_code} và phải đổi mật khẩu lần đầu.`;
+          document.getElementById("view-sub-admin").classList.remove("hidden");
+          await loadCompanyUsers();
+        }
+      } catch (_) {
+        localStorage.removeItem(TOKEN_KEY);
+        window.location.replace("/login");
+      }
+    })();
+  </script>
+</body>
+
+</html>

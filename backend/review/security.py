@@ -35,12 +35,17 @@ PBKDF2_ITERATIONS = 100_000
 
 
 class UserContext(BaseModel):
-    """Authenticated user context containing identity, assigned roles and permissions."""
+    """Authenticated user context containing identity, tenant, assigned roles and permissions."""
 
     user_id: str
     username: str
     full_name: Optional[str] = None
     email: Optional[str] = None
+    tenant_id: Optional[str] = None
+    tenant_code: Optional[str] = None
+    is_platform_admin: bool = False
+    must_change_password: bool = False
+    token_version: Optional[int] = None
     roles: List[str] = Field(default_factory=list)
     permissions: List[str] = Field(default_factory=list)
 
@@ -111,13 +116,19 @@ def create_access_token(
     roles: Optional[List[str]] = None,
     permissions: Optional[List[str]] = None,
     expires_in_hours: int = JWT_EXPIRATION_HOURS,
+    *,
+    tenant_id: Optional[Union[str, UUID]] = None,
+    tenant_code: Optional[str] = None,
+    is_platform_admin: bool = False,
+    must_change_password: bool = False,
+    token_version: Optional[int] = None,
 ) -> str:
-    """Generate cryptographically signed JWT token with identity, roles, and permissions."""
+    """Generate cryptographically signed JWT token with identity, tenant, roles, and permissions."""
     header = {"alg": JWT_ALGORITHM, "typ": "JWT"}
     now_ts = int(time.time())
     exp_ts = now_ts + (expires_in_hours * 3600)
 
-    payload = {
+    payload: Dict[str, Any] = {
         "sub": str(user_id),
         "username": username,
         "roles": roles or [],
@@ -125,6 +136,16 @@ def create_access_token(
         "iat": now_ts,
         "exp": exp_ts,
     }
+    if tenant_id is not None:
+        payload["tenant_id"] = str(tenant_id)
+    if tenant_code is not None:
+        payload["tenant_code"] = tenant_code
+    if is_platform_admin:
+        payload["is_platform_admin"] = True
+    if must_change_password:
+        payload["must_change_password"] = True
+    if token_version is not None:
+        payload["token_version"] = int(token_version)
 
     header_b64 = _b64url_encode(json.dumps(header, separators=(",", ":")).encode("utf-8"))
     payload_b64 = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
@@ -228,6 +249,11 @@ def get_current_user(
     return UserContext(
         user_id=payload["sub"],
         username=payload["username"],
+        tenant_id=payload.get("tenant_id"),
+        tenant_code=payload.get("tenant_code"),
+        is_platform_admin=bool(payload.get("is_platform_admin", False)),
+        must_change_password=bool(payload.get("must_change_password", False)),
+        token_version=payload.get("token_version"),
         roles=payload.get("roles", []),
         permissions=payload.get("permissions", []),
     )

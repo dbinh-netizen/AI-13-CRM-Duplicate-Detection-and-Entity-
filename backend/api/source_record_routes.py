@@ -4,10 +4,11 @@ from backend.api.source_record_schemas import (
 )
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import SQLAlchemyError
 
+from backend.api.auth_routes import resolve_optional_tenant_source_ids
 from backend.database import get_db
 from backend.models.intake import (
     SourceRecord,
@@ -55,9 +56,16 @@ def list_source_records(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     entity_type: str | None = Query(default=None),
+    authorization: str | None = Header(default=None, include_in_schema=False),
     db: Session = Depends(get_db),
 ):
     query = db.query(SourceRecord)
+
+    tenant_source_ids = resolve_optional_tenant_source_ids(db, authorization)
+    if tenant_source_ids is not None:
+        if not tenant_source_ids:
+            return {"total": 0, "limit": limit, "offset": offset, "records": []}
+        query = query.filter(SourceRecord.source_system_id.in_(tenant_source_ids))
 
     if entity_type:
         entity_type = entity_type.upper()
@@ -115,15 +123,17 @@ def list_source_records(
 )
 def get_source_record(
     record_id: UUID,
+    authorization: str | None = Header(default=None, include_in_schema=False),
     db: Session = Depends(get_db),
 ):
+    tenant_source_ids = resolve_optional_tenant_source_ids(db, authorization)
     record = (
         db.query(SourceRecord)
         .filter(SourceRecord.id == record_id)
         .first()
     )
 
-    if record is None:
+    if record is None or (tenant_source_ids is not None and record.source_system_id not in set(tenant_source_ids)):
         raise HTTPException(
             status_code=404,
             detail={
