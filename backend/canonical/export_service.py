@@ -30,6 +30,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 from sqlalchemy import select, and_, or_, func, desc, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.canonical.constants import (
@@ -128,6 +129,13 @@ class ThreeFileOutputReport(BaseModel):
     reconciliation: CompleteReconciliationReport = Field(default_factory=CompleteReconciliationReport)
 
 
+def _utc(dt: Optional[datetime]) -> Optional[datetime]:
+    """Normalize a naive or offset-aware datetime to UTC."""
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
 EXPORT_ALLOWED_PERMISSIONS = {
     "EXPORT_DATA",
     "CANONICAL_MERGE",
@@ -135,6 +143,13 @@ EXPORT_ALLOWED_PERMISSIONS = {
     "DECISION_APPROVE",
     "AUDIT_VIEW",
 }
+_OPERATIONAL_EXPORT_PERMISSIONS = {
+    "EXPORT_DATA",
+    "CANONICAL_MERGE",
+    "CANONICAL_SPLIT",
+    "DECISION_APPROVE",
+}
+VERIFIED_EXPORT_AUDIENCES = {"INTERNAL_SALES", "GOVERNANCE_AUDIT", "BI_ANALYTICS"}
 FORBIDDEN_AUDIENCE_TOKENS = {"", "*", "ALL", "PUBLIC", "UNVERIFIED", "ANY"}
 _SAFE_JOB_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,79}$")
 
@@ -477,7 +492,6 @@ class CanonicalExportService:
         ver_map = self._get_latest_version_map(session, contact_rec_ids) if contact_rec_ids else {}
         sys_map = self._get_system_code_map(session)
 
-        now_iso = datetime.now(timezone.utc).isoformat()
         rows: List[Dict[str, Any]] = []
 
         for res in resolution_results:
@@ -492,28 +506,47 @@ class CanonicalExportService:
                 res_status = ContactAccountResolutionStatus.RESOLVED.value
 
             is_resolved = (res_status == ContactAccountResolutionStatus.RESOLVED.value)
+            resolved_valid_from = _utc(res.valid_from).isoformat() if res.valid_from is not None else ""
+            resolved_valid_to = _utc(res.valid_to).isoformat() if res.valid_to is not None else ""
+            resolved_decision_time = (
+                _utc(res.decision_time).isoformat()
+                if res.decision_time is not None
+                else (resolved_valid_from if is_resolved else "")
+            )
+            source_contact_ver = (
+                res.pinned_source_record_version_id
+                or (str(ver.id) if ver else str(rec.id) if rec else "")
+            )
 
             row = {
                 "canonical_contact_id": res.canonical_contact_code or res.canonical_contact_id or "",
                 "source_contact_system": sys_code,
                 "source_contact_key": res.contact_source_key,
-                "source_contact_version": str(ver.id) if ver else str(rec.id) if rec else "",
+                "source_contact_version": source_contact_ver,
                 "raw_contact_name": payload.get("full_name") or payload.get("contact_name") or payload.get("name") or "",
                 "contact_matching_scope": "C_C",
                 "contact_matching_decision": "RESOLVED" if res.canonical_contact_id else "SINGLETON",
                 "contact_review_status": "APPROVED",
                 "canonical_account_id": res.canonical_account_code or res.canonical_account_id or "",
-                "account_source_system": "CRM_A/CRM_B" if is_resolved else "",
-                "account_source_key": "",
+                "account_source_system": (
+                    res.account_source_system
+                    if res.account_source_system is not None
+                    else ("CRM_A/CRM_B" if is_resolved else "")
+                ),
+                "account_source_key": res.account_source_key or "",
                 "relationship_type": res.relationship_type or "",
                 "raw_company_affiliation": res.affiliation_raw or "",
                 "relationship_evidence": res.evidence_reference,
                 "relationship_resolution_status": res_status,
                 "approval_status": "APPROVED" if is_resolved else "PENDING",
-                "approver": "system_relationship_engine" if is_resolved else "",
-                "decision_time": now_iso if is_resolved else "",
-                "valid_from": now_iso if is_resolved else "",
-                "valid_to": "",
+                "approver": (
+                    res.approver
+                    if res.approver is not None
+                    else ("system_relationship_engine" if is_resolved else "")
+                ),
+                "decision_time": resolved_decision_time if is_resolved else "",
+                "valid_from": resolved_valid_from if is_resolved else "",
+                "valid_to": resolved_valid_to,
                 "provenance": f"ContactSource({res.contact_source_key})->AccountCanonical({res.canonical_account_code or ''})",
             }
             rows.append(row)
@@ -763,7 +796,7 @@ class CanonicalExportService:
         *,
         actor_id: UUID,
         entity_pool: str,
-    ) -> Tuple[User, List[UserAccessScope]]:
+    ) -> Tuple[User, Set[str], List[UserAccessScope]]:
         """Enforce SEC 01 (no ADMIN export), SEC 02 (revocation), and SEC 03 (can_export=True scope)."""
         user = session.get(User, actor_id, populate_existing=True)
         if user is None or not user.is_active or user.status != "ACTIVE":
@@ -822,27 +855,119 @@ class CanonicalExportService:
                 )
             ).scalars().all()
         )
-        if entity_pool in {"ACCOUNT", "CONTACT"}:
-            matching_pool_scopes = [
-                sc for sc in export_scopes if sc.entity_type is None or sc.entity_type == entity_pool
-            ]
-        else:
-            matching_pool_scopes = export_scopes
-
+        matching_pool_scopes = self._scopes_cover_pool(export_scopes, entity_pool)
         if not matching_pool_scopes:
             raise ReversalAuthorizationError(
                 "EXPORT_SCOPE_REQUIRED",
-                f"Actor '{user.username}' holds no active UserAccessScope(can_export=True) for pool '{entity_pool}' (SEC 01/SEC 03).",
+                f"Actor '{user.username}' holds no active UserAccessScope(can_export=True) covering pool '{entity_pool}' (SEC 01/SEC 03).",
             )
-        return user, matching_pool_scopes
+        return user, perms, matching_pool_scopes
+
+    @staticmethod
+    def _scopes_cover_pool(
+        export_scopes: Sequence[UserAccessScope],
+        entity_pool: str,
+    ) -> List[UserAccessScope]:
+        """Return matching export scopes covering entity_pool; ALL requires both ACCOUNT and CONTACT coverage."""
+        clean_pool = (entity_pool or "ALL").strip().upper()
+        if clean_pool in {"ACCOUNT", "CONTACT"}:
+            return [
+                sc for sc in export_scopes if sc.entity_type is None or sc.entity_type == clean_pool
+            ]
+        if clean_pool == "ANY":
+            return list(export_scopes)
+        # clean_pool == "ALL" requires active export coverage for BOTH ACCOUNT and CONTACT.
+        covers_account = any(sc.entity_type in (None, "ACCOUNT") for sc in export_scopes)
+        covers_contact = any(sc.entity_type in (None, "CONTACT") for sc in export_scopes)
+        if not (covers_account and covers_contact):
+            return []
+        return [
+            sc for sc in export_scopes if sc.entity_type in (None, "ACCOUNT", "CONTACT")
+        ]
+
+    @staticmethod
+    def _verify_export_audience_for_actor(
+        *,
+        username: str,
+        perms: Set[str],
+        export_scopes: Sequence[UserAccessScope],
+        permitted_audience: str,
+        enforce_verified_audience: bool = False,
+    ) -> str:
+        """Verify permitted_audience against actor DB permissions and active UserAccessScope(can_export=True)."""
+        clean_aud = (permitted_audience or "").strip()
+        upper_aud = clean_aud.upper()
+        lower_aud = clean_aud.lower()
+        if upper_aud in FORBIDDEN_AUDIENCE_TOKENS:
+            raise ReversalValidationError(
+                "INVALID_PERMITTED_AUDIENCE",
+                f"permitted_audience '{permitted_audience}' is invalid; explicit verified audience required (Annex C).",
+            )
+
+        explicit_label_match = any(
+            sc.access_label is not None and sc.access_label.strip().lower() == lower_aud
+            for sc in export_scopes
+        )
+        has_default_or_wildcard_scope = any(
+            sc.access_label is None or sc.access_label.strip().lower() == "internal_sales"
+            for sc in export_scopes
+        )
+
+        if upper_aud == "GOVERNANCE_AUDIT":
+            if "AUDIT_VIEW" not in perms:
+                raise ReversalAuthorizationError(
+                    "AUDIENCE_NOT_AUTHORIZED",
+                    f"Actor '{username}' lacks AUDIT_VIEW permission required for audience 'GOVERNANCE_AUDIT'.",
+                )
+            return clean_aud
+
+        if upper_aud == "INTERNAL_SALES":
+            if not (perms & _OPERATIONAL_EXPORT_PERMISSIONS):
+                raise ReversalAuthorizationError(
+                    "AUDIENCE_NOT_AUTHORIZED",
+                    f"Actor '{username}' lacks operational export/approval permission for audience 'INTERNAL_SALES'.",
+                )
+            if not has_default_or_wildcard_scope:
+                raise ReversalAuthorizationError(
+                    "AUDIENCE_NOT_AUTHORIZED",
+                    f"Actor '{username}' lacks 'internal_sales' UserAccessScope(can_export=True) for audience 'INTERNAL_SALES'.",
+                )
+            return clean_aud
+
+        if upper_aud == "BI_ANALYTICS":
+            if not (perms & _OPERATIONAL_EXPORT_PERMISSIONS):
+                raise ReversalAuthorizationError(
+                    "AUDIENCE_NOT_AUTHORIZED",
+                    f"Actor '{username}' lacks operational export/approval permission for audience 'BI_ANALYTICS'.",
+                )
+            bi_scope_ok = has_default_or_wildcard_scope or any(
+                sc.access_label is not None and sc.access_label.strip().lower() == "bi_analytics"
+                for sc in export_scopes
+            )
+            if not bi_scope_ok:
+                raise ReversalAuthorizationError(
+                    "AUDIENCE_NOT_AUTHORIZED",
+                    f"Actor '{username}' lacks UserAccessScope(can_export=True) covering audience 'BI_ANALYTICS'.",
+                )
+            return clean_aud
+
+        if explicit_label_match:
+            return clean_aud
+
+        if enforce_verified_audience or not has_default_or_wildcard_scope:
+            raise ReversalAuthorizationError(
+                "AUDIENCE_NOT_AUTHORIZED",
+                f"Actor '{username}' is not authorized for permitted_audience '{clean_aud}'.",
+            )
+        return clean_aud
 
     @staticmethod
     def _record_matches_export_scopes(rec: SourceRecord, export_scopes: Sequence[UserAccessScope]) -> bool:
-        label = (rec.access_label or "").strip()
+        label = (rec.access_label or "").strip().lower()
         return any(
             (sc.source_system_id is None or sc.source_system_id == rec.source_system_id)
             and (sc.entity_type is None or sc.entity_type == rec.entity_type)
-            and (sc.access_label is None or sc.access_label == label)
+            and (sc.access_label is None or sc.access_label.strip().lower() == label)
             for sc in export_scopes
         )
 
@@ -950,7 +1075,24 @@ class CanonicalExportService:
             if rel.to_canonical_id is not None:
                 target_account_ids.add(rel.to_canonical_id)
 
+        sys_map = self._get_system_code_map(session)
+        dec_ids = list({r.review_decision_id for r in active_rels if r.review_decision_id is not None})
+        decision_map: Dict[UUID, ReviewDecision] = {}
+        approver_user_map: Dict[UUID, User] = {}
+        if dec_ids:
+            decs = session.execute(
+                select(ReviewDecision).where(ReviewDecision.id.in_(dec_ids))
+            ).scalars().all()
+            decision_map = {d.id: d for d in decs}
+            approver_ids = list({d.approved_by for d in decs if d.approved_by is not None})
+            if approver_ids:
+                users = session.execute(
+                    select(User).where(User.id.in_(approver_ids))
+                ).scalars().all()
+                approver_user_map = {u.id: u for u in users}
+
         account_map: Dict[UUID, CanonicalEntity] = {}
+        peers_by_acc: Dict[UUID, List[SourceRecord]] = {}
         accessible_account_ids: Set[UUID] = set()
         if target_account_ids:
             accounts = session.execute(
@@ -970,7 +1112,6 @@ class CanonicalExportService:
                 .where(CanonicalMembership.canonical_entity_id.in_(list(account_map.keys())))
                 .execution_options(populate_existing=True)
             ).all()
-            peers_by_acc: Dict[UUID, List[SourceRecord]] = {}
             for cid, srec in peer_rows:
                 peers_by_acc.setdefault(cid, []).append(srec)
             accessible_account_ids = {
@@ -990,6 +1131,28 @@ class CanonicalExportService:
                 else None
             )
             if rel is not None and target_acc is not None:
+                acc_peers = sorted(
+                    peers_by_acc.get(target_acc.id, []),
+                    key=lambda r: (sys_map.get(r.source_system_id, ""), r.source_key, str(r.id)),
+                )
+                selected_acc_rec = (
+                    next((r for r in acc_peers if rel.to_source_record_id == r.id), None)
+                    or (acc_peers[0] if acc_peers else None)
+                )
+                acc_systems = sorted(
+                    {sys_map[r.source_system_id] for r in acc_peers if r.source_system_id in sys_map}
+                )
+                dec = decision_map.get(rel.review_decision_id) if rel.review_decision_id else None
+                approver_name = (
+                    approver_user_map[dec.approved_by].username
+                    if dec is not None and dec.approved_by in approver_user_map
+                    else ("system_relationship_engine" if dec is None else f"decision:{dec.id}")
+                )
+                dec_time = (
+                    _utc(dec.approved_at or dec.created_at)
+                    if dec is not None
+                    else _utc(rel.created_at or rel.valid_from)
+                )
                 results.append(
                     ContactResolutionResult(
                         contact_source_record_id=str(rec.id),
@@ -1003,6 +1166,17 @@ class CanonicalExportService:
                         relationship_type=rel.relationship_type,
                         confidence_score=1.0,
                         evidence_reference=f"EntityRelationship({rel.id})",
+                        pinned_source_record_version_id=(
+                            str(mem.source_record_version_id) if mem.source_record_version_id else None
+                        ),
+                        account_source_system=(
+                            ",".join(acc_systems) if acc_systems else "CRM_A/CRM_B"
+                        ),
+                        account_source_key=selected_acc_rec.source_key if selected_acc_rec else "",
+                        approver=approver_name,
+                        decision_time=dec_time,
+                        valid_from=_utc(rel.valid_from),
+                        valid_to=_utc(rel.valid_to) if rel.valid_to else None,
                     )
                 )
             else:
@@ -1019,6 +1193,9 @@ class CanonicalExportService:
                             else ContactAccountResolutionStatus.NO_AFFILIATION.value
                         ),
                         evidence_reference="Approved contact canonical identity; no active resolved account relationship.",
+                        pinned_source_record_version_id=(
+                            str(mem.source_record_version_id) if mem.source_record_version_id else None
+                        ),
                     )
                 )
         return results
@@ -1028,30 +1205,61 @@ class CanonicalExportService:
         session: Session,
         *,
         actor_user_id: Union[UUID, str],
+        permitted_audience: Optional[str] = None,
+        enforce_verified_audience: bool = False,
         limit: int = 50,
         offset: int = 0,
     ) -> Tuple[int, List[VersionedExportManifestView]]:
-        """List ExportJob manifests strictly within caller's verified export permissions & UserAccessScope."""
+        """List ExportJob manifests strictly scoped to caller ownership, audience, permissions & UserAccessScope."""
         actor_uuid = self._to_uuid(actor_user_id)
-        _, export_scopes = self._verify_export_actor_and_scopes(
+        user, perms, export_scopes = self._verify_export_actor_and_scopes(
             session,
             actor_id=actor_uuid,
-            entity_pool="ALL",
+            entity_pool="ANY",
         )
+        clean_filter_audience: Optional[str] = None
+        if permitted_audience is not None:
+            clean_filter_audience = self._verify_export_audience_for_actor(
+                username=user.username,
+                perms=perms,
+                export_scopes=export_scopes,
+                permitted_audience=permitted_audience,
+                enforce_verified_audience=enforce_verified_audience,
+            )
+
         jobs = session.execute(
             select(ExportJob)
-            .where(ExportJob.status.in_(["COMPLETED", "SUPERSEDED"]))
+            .where(
+                and_(
+                    ExportJob.requested_by == actor_uuid,
+                    ExportJob.status.in_(["COMPLETED", "SUPERSEDED"]),
+                )
+            )
             .order_by(ExportJob.created_at.desc(), ExportJob.id.asc())
             .execution_options(populate_existing=True)
         ).scalars().all()
 
         authorized_jobs: List[ExportJob] = []
         for job in jobs:
+            job_aud = (job.permitted_audience or "").strip()
+            if clean_filter_audience is not None and job_aud.lower() != clean_filter_audience.lower():
+                continue
+            try:
+                self._verify_export_audience_for_actor(
+                    username=user.username,
+                    perms=perms,
+                    export_scopes=export_scopes,
+                    permitted_audience=job_aud,
+                    enforce_verified_audience=enforce_verified_audience,
+                )
+            except ReversalPersistenceError:
+                continue
+
             fc = job.filter_criteria if isinstance(job.filter_criteria, dict) else {}
             pool = str(fc.get("entity_pool", "ALL")).upper()
-            if pool in {"ACCOUNT", "CONTACT"}:
-                if not any(sc.entity_type is None or sc.entity_type == pool for sc in export_scopes):
-                    continue
+            if not self._scopes_cover_pool(export_scopes, pool if pool in {"ACCOUNT", "CONTACT", "ALL"} else "ALL"):
+                continue
+
             item_recs = session.execute(
                 select(SourceRecord)
                 .join(ExportManifestItem, ExportManifestItem.source_record_id == SourceRecord.id)
@@ -1073,31 +1281,48 @@ class CanonicalExportService:
         actor_user_id: Union[UUID, str],
         export_job_id: Union[UUID, str],
         artifact_kind: str = "primary",
+        enforce_verified_audience: bool = False,
     ) -> Tuple[Path, str, str, bool]:
-        """Verify caller export authority, job scope, file containment, and SHA-256 integrity before download."""
+        """Verify caller ownership, audience, export authority, job scope, file containment, and SHA-256 integrity."""
         actor_uuid = self._to_uuid(actor_user_id)
         jid = self._to_uuid(export_job_id)
+
+        # Verify caller export authority and active can_export=True scope BEFORE probing job existence
+        user, perms, export_scopes = self._verify_export_actor_and_scopes(
+            session,
+            actor_id=actor_uuid,
+            entity_pool="ANY",
+        )
+
         job = session.get(ExportJob, jid, populate_existing=True)
         if job is None:
             raise ReversalNotFoundError("EXPORT_JOB_NOT_FOUND", f"ExportJob '{jid}' not found.")
+
+        fc = job.filter_criteria if isinstance(job.filter_criteria, dict) else {}
+        pool = str(fc.get("entity_pool", "ALL")).upper()
+        target_pool = pool if pool in {"ACCOUNT", "CONTACT", "ALL"} else "ALL"
+        if not self._scopes_cover_pool(export_scopes, target_pool):
+            raise ReversalAuthorizationError(
+                "EXPORT_SCOPE_REQUIRED",
+                f"Actor '{user.username}' holds no active UserAccessScope(can_export=True) covering pool '{target_pool}' (SEC 01/SEC 03).",
+            )
+        if job.requested_by != user.id:
+            raise ReversalAuthorizationError(
+                "EXPORT_JOB_ACCESS_DENIED",
+                f"ExportJob '{jid}' belongs to another export actor/audience.",
+            )
+        self._verify_export_audience_for_actor(
+            username=user.username,
+            perms=perms,
+            export_scopes=export_scopes,
+            permitted_audience=job.permitted_audience or "",
+            enforce_verified_audience=enforce_verified_audience,
+        )
         if job.status not in {"COMPLETED", "SUPERSEDED"}:
             raise ReversalValidationError(
                 "EXPORT_JOB_NOT_READY",
                 f"ExportJob '{jid}' has status '{job.status}' and is not downloadable.",
             )
-        if (job.permitted_audience or "").strip().upper() in FORBIDDEN_AUDIENCE_TOKENS:
-            raise ReversalAuthorizationError(
-                "INVALID_PERMITTED_AUDIENCE",
-                "ExportJob does not carry a verified permitted_audience.",
-            )
-
-        fc = job.filter_criteria if isinstance(job.filter_criteria, dict) else {}
-        pool = str(fc.get("entity_pool", "ALL")).upper()
-        _, export_scopes = self._verify_export_actor_and_scopes(
-            session,
-            actor_id=actor_uuid,
-            entity_pool=pool if pool in {"ACCOUNT", "CONTACT", "ALL"} else "ALL",
-        )
 
         item_recs = session.execute(
             select(SourceRecord)
@@ -1164,6 +1389,7 @@ class CanonicalExportService:
         export_type: str = "VERSIONED_CROSSWALK_SNAPSHOT",
         supersede_previous_job_id: Optional[Union[UUID, str]] = None,
         write_csv_artifacts: bool = False,
+        enforce_verified_audience: bool = False,
     ) -> VersionedExportManifestView:
         """Create an atomic, versioned ExportJob + ExportManifestItem snapshot satisfying RFP Annex C.
 
@@ -1185,6 +1411,15 @@ class CanonicalExportService:
                 "entity_pool must be 'ACCOUNT', 'CONTACT', or 'ALL'.",
             )
 
+        explicit_job_code: Optional[str] = None
+        if job_code is not None and job_code.strip():
+            explicit_job_code = job_code.strip()
+            if ".." in explicit_job_code or not _SAFE_JOB_CODE_RE.match(explicit_job_code):
+                raise ReversalValidationError(
+                    "INVALID_JOB_CODE",
+                    "job_code must contain 3-80 safe characters [A-Za-z0-9_.-] without '..'.",
+                )
+
         actor_uuid = self._to_uuid(actor_user_id)
         prev_job_uuid = self._to_uuid(supersede_previous_job_id) if supersede_previous_job_id is not None else None
 
@@ -1192,11 +1427,87 @@ class CanonicalExportService:
             if session.get_bind().dialect.name == "sqlite":
                 reserve_sqlite_writer(session)
 
-            user, export_scopes = self._verify_export_actor_and_scopes(
+            user, perms, export_scopes = self._verify_export_actor_and_scopes(
                 session,
                 actor_id=actor_uuid,
                 entity_pool=clean_pool,
             )
+            self._verify_export_audience_for_actor(
+                username=user.username,
+                perms=perms,
+                export_scopes=export_scopes,
+                permitted_audience=clean_audience,
+                enforce_verified_audience=enforce_verified_audience,
+            )
+
+            if explicit_job_code is not None:
+                existing_job_id = session.execute(
+                    select(ExportJob.id).where(ExportJob.job_code == explicit_job_code)
+                ).first()
+                if existing_job_id is not None:
+                    raise ReversalConflictError(
+                        "EXPORT_JOB_CODE_ALREADY_EXISTS",
+                        f"ExportJob with job_code '{explicit_job_code}' already exists.",
+                    )
+
+            prev_job: Optional[ExportJob] = None
+            if prev_job_uuid is not None:
+                prev_stmt = (
+                    select(ExportJob)
+                    .where(ExportJob.id == prev_job_uuid)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+                prev_job = session.execute(prev_stmt).scalar_one_or_none()
+                if prev_job is None:
+                    raise ReversalNotFoundError(
+                        "PREVIOUS_EXPORT_NOT_FOUND",
+                        f"supersede_previous_job_id '{prev_job_uuid}' not found.",
+                    )
+                if prev_job.requested_by != user.id:
+                    raise ReversalAuthorizationError(
+                        "EXPORT_JOB_ACCESS_DENIED",
+                        f"supersede_previous_job_id '{prev_job_uuid}' belongs to another export actor.",
+                    )
+                prev_aud = (prev_job.permitted_audience or "").strip()
+                if prev_aud.lower() != clean_audience.lower():
+                    raise ReversalAuthorizationError(
+                        "EXPORT_JOB_AUDIENCE_MISMATCH",
+                        (
+                            f"supersede_previous_job_id '{prev_job_uuid}' has audience '{prev_aud}' "
+                            f"which does not match requested audience '{clean_audience}'."
+                        ),
+                    )
+                prev_fc = prev_job.filter_criteria if isinstance(prev_job.filter_criteria, dict) else {}
+                prev_pool = str(prev_fc.get("entity_pool", "ALL")).upper()
+                if not self._scopes_cover_pool(
+                    export_scopes, prev_pool if prev_pool in {"ACCOUNT", "CONTACT", "ALL"} else "ALL"
+                ):
+                    raise ReversalAuthorizationError(
+                        "EXPORT_SCOPE_REQUIRED",
+                        f"Caller lacks scope coverage for previous ExportJob '{prev_job_uuid}' pool '{prev_pool}'.",
+                    )
+                prev_recs = session.execute(
+                    select(SourceRecord)
+                    .join(ExportManifestItem, ExportManifestItem.source_record_id == SourceRecord.id)
+                    .where(ExportManifestItem.export_job_id == prev_job.id)
+                    .execution_options(populate_existing=True)
+                ).scalars().all()
+                if any(not self._record_matches_export_scopes(rec, export_scopes) for rec in prev_recs):
+                    raise ReversalAuthorizationError(
+                        "ACCESS_LABEL_RESTRICTED",
+                        f"Previous ExportJob '{prev_job_uuid}' contains records outside caller's UserAccessScope.",
+                    )
+                if prev_job.superseded_by_job_id is not None:
+                    raise ReversalConflictError(
+                        "EXPORT_JOB_ALREADY_SUPERSEDED",
+                        f"ExportJob '{prev_job_uuid}' has already been superseded by '{prev_job.superseded_by_job_id}'.",
+                    )
+                if prev_job.status not in {"COMPLETED", "SUPERSEDED"}:
+                    raise ReversalValidationError(
+                        "INVALID_EXPORT_JOB_STATE",
+                        f"ExportJob '{prev_job_uuid}' in status '{prev_job.status}' cannot be superseded; expected COMPLETED.",
+                    )
 
             rec_preds = [SourceRecord.status == "ACTIVE"]
             if clean_pool in {"ACCOUNT", "CONTACT"}:
@@ -1340,11 +1651,6 @@ class CanonicalExportService:
             )
             batch_map = {b.id: b for b in batches}
 
-            def _utc(dt: Optional[datetime]) -> Optional[datetime]:
-                if dt is None:
-                    return None
-                return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
-
             extraction_candidates = [
                 _utc(b.extraction_at or b.imported_at)
                 for b in batches
@@ -1424,13 +1730,8 @@ class CanonicalExportService:
                 )
 
             now_utc = datetime.now(timezone.utc)
-            if job_code and job_code.strip():
-                resolved_job_code = job_code.strip()
-                if ".." in resolved_job_code or not _SAFE_JOB_CODE_RE.match(resolved_job_code):
-                    raise ReversalValidationError(
-                        "INVALID_JOB_CODE",
-                        "job_code must contain 3-80 safe characters [A-Za-z0-9_.-] without '..'.",
-                    )
+            if explicit_job_code is not None:
+                resolved_job_code = explicit_job_code
             else:
                 resolved_job_code = (
                     f"EXP-W09-{clean_pool}-{now_utc.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:8].upper()}"
@@ -1458,7 +1759,13 @@ class CanonicalExportService:
                 created_at=now_utc,
             )
             session.add(job)
-            session.flush()
+            try:
+                session.flush()
+            except IntegrityError as exc:
+                raise ReversalConflictError(
+                    "EXPORT_JOB_CODE_ALREADY_EXISTS",
+                    f"ExportJob with job_code '{resolved_job_code}' conflicts with an existing export job.",
+                ) from exc
 
             for mem, ce, rec in usable_export_pairs:
                 session.add(
@@ -1474,13 +1781,7 @@ class CanonicalExportService:
                 )
             session.flush()
 
-            if prev_job_uuid is not None:
-                prev_job = session.get(ExportJob, prev_job_uuid, populate_existing=True)
-                if prev_job is None:
-                    raise ReversalNotFoundError(
-                        "PREVIOUS_EXPORT_NOT_FOUND",
-                        f"supersede_previous_job_id '{prev_job_uuid}' not found.",
-                    )
+            if prev_job is not None:
                 prev_job.status = "SUPERSEDED"
                 prev_job.superseded_by_job_id = job.id
                 session.flush()

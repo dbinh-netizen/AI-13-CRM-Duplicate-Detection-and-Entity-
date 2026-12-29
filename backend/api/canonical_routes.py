@@ -825,6 +825,7 @@ def export_three_files(
             job_code=req.job_code,
             supersede_previous_job_id=req.supersede_previous_job_id,
             write_csv_artifacts=True,
+            enforce_verified_audience=True,
         )
         db.commit()
         return _to_export_manifest_response(view)
@@ -860,6 +861,8 @@ def get_available_downloads(
         total, views = svc.list_export_manifests_for_actor(
             db,
             actor_user_id=db_user.id,
+            permitted_audience=permitted_audience,
+            enforce_verified_audience=True,
             limit=limit,
             offset=offset,
         )
@@ -895,6 +898,7 @@ def download_export_job_artifact(
             actor_user_id=db_user.id,
             export_job_id=export_job_id,
             artifact_kind=artifact,
+            enforce_verified_audience=True,
         )
         return FileResponse(
             path=str(file_path),
@@ -928,7 +932,14 @@ def _download_latest_governed_csv(
     safe_dir = _resolve_safe_export_dir(export_dir)
     svc = CanonicalExportService(export_dir=safe_dir)
     try:
-        _, views = svc.list_export_manifests_for_actor(db, actor_user_id=db_user.id, limit=50, offset=0)
+        _, views = svc.list_export_manifests_for_actor(
+            db,
+            actor_user_id=db_user.id,
+            permitted_audience=permitted_audience,
+            enforce_verified_audience=True,
+            limit=50,
+            offset=0,
+        )
         for v in views:
             if v.status != "COMPLETED" or v.is_superseded:
                 continue
@@ -938,6 +949,7 @@ def _download_latest_governed_csv(
                     actor_user_id=db_user.id,
                     export_job_id=v.export_job_id,
                     artifact_kind=artifact_kind,
+                    enforce_verified_audience=True,
                 )
                 return FileResponse(
                     path=str(file_path),

@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from uuid import UUID
 
-from sqlalchemy import and_, exists, func, inspect, or_, select
+from sqlalchemy import and_, exists, false, func, inspect, or_, select
 from sqlalchemy.orm import Session
 
 from backend.api.canonical_schemas import (
@@ -107,23 +107,28 @@ def _load_active_access_scopes(
     session: Session,
     actor_user_id: Optional[UUID],
 ) -> Optional[List[UserAccessScope]]:
-    """Return active non-revoked UserAccessScope rows when actor_user_id is provided and table exists."""
+    """Return access scope state for actor_user_id.
+
+    Returns:
+        - ``None`` when ``actor_user_id`` is omitted, the table is absent, or the user has
+          never been configured with any ``UserAccessScope`` rows (legacy W07 unscoped default).
+        - A non-empty ``List[UserAccessScope]`` of active, non-revoked scopes.
+        - ``[]`` (explicit empty list) when the user previously had ``UserAccessScope`` rows
+          and ALL of them have been revoked or deactivated (fail-closed; no default fallback).
+    """
     if actor_user_id is None:
         return None
     bind = session.get_bind()
     if bind is None or not inspect(bind).has_table(UserAccessScope.__tablename__):
         return None
-    return list(
+    all_rows = list(
         session.execute(
-            select(UserAccessScope).where(
-                and_(
-                    UserAccessScope.user_id == actor_user_id,
-                    UserAccessScope.is_active.is_(True),
-                    UserAccessScope.revoked_at.is_(None),
-                )
-            )
+            select(UserAccessScope).where(UserAccessScope.user_id == actor_user_id)
         ).scalars().all()
     )
+    if not all_rows:
+        return None
+    return [sc for sc in all_rows if sc.is_active and sc.revoked_at is None]
 
 
 def _record_matches_scopes(
@@ -134,7 +139,9 @@ def _record_matches_scopes(
     active_scopes: Optional[Sequence[UserAccessScope]],
 ) -> bool:
     clean_label = access_label.strip().lower() if isinstance(access_label, str) else ""
-    if active_scopes:
+    if active_scopes is not None:
+        if not active_scopes:
+            return False
         return any(
             (sc.source_system_id is None or sc.source_system_id == source_system_id)
             and (sc.entity_type is None or sc.entity_type == entity_type)
@@ -145,7 +152,9 @@ def _record_matches_scopes(
 
 
 def _sql_record_permitted_clause(active_scopes: Optional[Sequence[UserAccessScope]]):
-    if active_scopes:
+    if active_scopes is not None:
+        if not active_scopes:
+            return false()
         scope_clauses = []
         for sc in active_scopes:
             preds = []
@@ -199,6 +208,8 @@ def _entity_has_restricted_records(
     active_scopes: Optional[Sequence[UserAccessScope]] = None,
 ) -> bool:
     """Fail-closed check evaluated consistently for every role, including ADMINISTRATOR."""
+    if active_scopes is not None and not active_scopes:
+        return True
     mem_rows = session.execute(
         select(SourceRecord.access_label, SourceRecord.source_system_id, SourceRecord.entity_type)
         .join(CanonicalMembership, CanonicalMembership.source_record_id == SourceRecord.id)
@@ -273,6 +284,11 @@ class CanonicalRegistryService:
         offset: int = 0,
     ) -> CanonicalEntityListResponse:
         active_scopes = _load_active_access_scopes(session, actor_user_id)
+        if active_scopes is not None and not active_scopes:
+            raise RegistryAccessDeniedError(
+                "ACCESS_LABEL_RESTRICTED",
+                "Access denied: all UserAccessScope grants for this user have been revoked or deactivated.",
+            )
         restricted_clause = _restricted_entity_exists_clause(active_scopes)
         conditions = [~restricted_clause] if restricted_clause is not None else []
 

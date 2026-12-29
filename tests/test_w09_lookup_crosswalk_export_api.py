@@ -48,8 +48,10 @@ from backend.models import (
     CandidatePair,
     CanonicalEntity,
     CanonicalMembership,
+    ChangedMappingManifest,
     EntityRelationship,
     ExportJob,
+    ExportManifestItem,
     ImportBatch,
     MatchingRun,
     ReviewDecision,
@@ -489,6 +491,10 @@ def _seed_w09_http_dataset(session):
         "rec_retracted": rec_retracted,
         "rec_vip": rec_vip,
         "rec_c1": rec_c1,
+        "ver_c1": ver_c1,
+        "mem_c1": mem_c1,
+        "rel_c1": rel_c1,
+        "pair": pair_ab,
         "canon_alpha": canon_alpha,
         "canon_old": canon_old,
         "canon_vip": canon_vip,
@@ -827,3 +833,770 @@ def test_w09_http_versioned_export_authorization_fe_adapter_and_immutable_histor
     assert client.get("/api/canonical/downloads", params={"export_dir": exp_dir}, headers=fx["exporter_h"]).status_code == 403
     assert client.get(j2["download_url"], params={"export_dir": exp_dir}, headers=fx["exporter_h"]).status_code == 403
     assert client.get(f"/api/canonical/download/jobs/{uuid.uuid4()}", params={"export_dir": exp_dir}, headers=fx["exporter_h"]).status_code == 403
+
+
+def test_w09_gap01_cross_user_audience_and_dual_pool_export_isolation(w09_api_env):
+    """HIGH Export Auth: enforce audience role/scope gating, ALL dual-pool scope, and cross-user isolation."""
+    client, session, tmp_path = w09_api_env
+    fx = _seed_w09_http_dataset(session)
+    exp_dir = str(tmp_path / "w09_gap_auth")
+
+    approver_role = session.query(Role).filter_by(role_code="APPROVER").one()
+    auditor_role = session.query(Role).filter_by(role_code="AUDITOR").one()
+
+    # Auditor granted can_export=True -> allowed for GOVERNANCE_AUDIT ONLY, forbidden for INTERNAL_SALES / BI_ANALYTICS
+    audit_exporter = User(
+        username="w09_audit_exp",
+        email="w09_audit_exp@songnhat.vn",
+        full_name="Audit Exporter",
+        password_hash=get_password_hash("pw"),
+        status="ACTIVE",
+        is_active=True,
+    )
+    acc_only_exporter = User(
+        username="w09_acc_only_exp",
+        email="w09_acc_only_exp@songnhat.vn",
+        full_name="Account Only Exporter",
+        password_hash=get_password_hash("pw"),
+        status="ACTIVE",
+        is_active=True,
+    )
+    session.add_all([audit_exporter, acc_only_exporter])
+    session.flush()
+    session.add_all(
+        [
+            UserRole(user_id=audit_exporter.id, role_id=auditor_role.id),
+            UserRole(user_id=acc_only_exporter.id, role_id=approver_role.id),
+            UserAccessScope(
+                user_id=audit_exporter.id,
+                entity_type=None,
+                access_label="internal_sales",
+                can_export=True,
+                is_active=True,
+            ),
+            UserAccessScope(
+                user_id=acc_only_exporter.id,
+                entity_type="ACCOUNT",
+                access_label="internal_sales",
+                can_export=True,
+                is_active=True,
+            ),
+        ]
+    )
+    session.commit()
+    audit_exp_h = {"Authorization": f"Bearer {create_access_token(audit_exporter.id, audit_exporter.username, roles=['AUDITOR'])}"}
+    acc_only_h = {"Authorization": f"Bearer {create_access_token(acc_only_exporter.id, acc_only_exporter.username, roles=['APPROVER'])}"}
+
+    # 1. APPROVER without AUDIT_VIEW cannot export GOVERNANCE_AUDIT or arbitrary unverified audience
+    for bad_aud in ("GOVERNANCE_AUDIT", "EXTERNAL_UNVERIFIED"):
+        r_bad = client.post(
+            "/api/canonical/export",
+            params={"export_dir": exp_dir},
+            headers=fx["exporter_h"],
+            json={"entity_pool": "ALL", "permitted_audience": bad_aud, "approved_only": True, "exclude_held_and_stale": True},
+        )
+        assert r_bad.status_code == 403, r_bad.text
+        assert r_bad.json()["detail"]["code"] == "AUDIENCE_NOT_AUTHORIZED"
+
+    # 2. AUDITOR with can_export=True cannot export INTERNAL_SALES or BI_ANALYTICS, CAN export GOVERNANCE_AUDIT
+    for op_aud in ("INTERNAL_SALES", "BI_ANALYTICS"):
+        r_op_denied = client.post(
+            "/api/canonical/export",
+            params={"export_dir": exp_dir},
+            headers=audit_exp_h,
+            json={"entity_pool": "ALL", "permitted_audience": op_aud, "approved_only": True, "exclude_held_and_stale": True},
+        )
+        assert r_op_denied.status_code == 403, r_op_denied.text
+        assert r_op_denied.json()["detail"]["code"] == "AUDIENCE_NOT_AUTHORIZED"
+
+    r_audit_ok = client.post(
+        "/api/canonical/export",
+        params={"export_dir": exp_dir},
+        headers=audit_exp_h,
+        json={"entity_pool": "ACCOUNT", "permitted_audience": "GOVERNANCE_AUDIT", "approved_only": True, "exclude_held_and_stale": True},
+    )
+    assert r_audit_ok.status_code == 200, r_audit_ok.text
+    audit_job = r_audit_ok.json()
+
+    # 3. entity_pool="ALL" requires BOTH ACCOUNT & CONTACT export scopes
+    r_acc_ok = client.post(
+        "/api/canonical/export",
+        params={"export_dir": exp_dir},
+        headers=acc_only_h,
+        json={"entity_pool": "ACCOUNT", "permitted_audience": "INTERNAL_SALES", "approved_only": True, "exclude_held_and_stale": True},
+    )
+    assert r_acc_ok.status_code == 200, r_acc_ok.text
+    r_all_denied = client.post(
+        "/api/canonical/export",
+        params={"export_dir": exp_dir},
+        headers=acc_only_h,
+        json={"entity_pool": "ALL", "permitted_audience": "INTERNAL_SALES", "approved_only": True, "exclude_held_and_stale": True},
+    )
+    assert r_all_denied.status_code == 403
+    assert r_all_denied.json()["detail"]["code"] == "EXPORT_SCOPE_REQUIRED"
+
+    # 4. Exporter creates INTERNAL_SALES job; peer approver & audit_exporter CANNOT list, filter, or download it
+    r_sales_ok = client.post(
+        "/api/canonical/export",
+        params={"export_dir": exp_dir},
+        headers=fx["exporter_h"],
+        json={"entity_pool": "ALL", "permitted_audience": "INTERNAL_SALES", "approved_only": True, "exclude_held_and_stale": True},
+    )
+    assert r_sales_ok.status_code == 200, r_sales_ok.text
+    sales_job = r_sales_ok.json()
+
+    # Peer approver with identical internal_sales role sees 0 of exporter's jobs and gets 403 on download
+    r_peer_list = client.get("/api/canonical/downloads", params={"export_dir": exp_dir}, headers=fx["approver_h"])
+    assert r_peer_list.status_code == 200
+    assert r_peer_list.json()["total"] == 0
+    r_peer_dl = client.get(sales_job["download_url"], params={"export_dir": exp_dir}, headers=fx["approver_h"])
+    assert r_peer_dl.status_code == 403
+    assert r_peer_dl.json()["detail"]["code"] == "EXPORT_JOB_ACCESS_DENIED"
+
+    # Audit exporter cannot access sales job or filter downloads by unauthorized audience
+    assert client.get(sales_job["download_url"], params={"export_dir": exp_dir}, headers=audit_exp_h).status_code == 403
+    assert client.get(
+        "/api/canonical/downloads",
+        params={"export_dir": exp_dir, "permitted_audience": "INTERNAL_SALES"},
+        headers=audit_exp_h,
+    ).status_code == 403
+    r_audit_list = client.get(
+        "/api/canonical/downloads",
+        params={"export_dir": exp_dir, "permitted_audience": "GOVERNANCE_AUDIT"},
+        headers=audit_exp_h,
+    )
+    assert r_audit_list.status_code == 200
+    assert [m["export_job_id"] for m in r_audit_list.json()["manifests"]] == [audit_job["export_job_id"]]
+
+
+def test_w09_gap02_supersede_ownership_state_validation_and_duplicate_job_code_409(w09_api_env):
+    """HIGH Integrity: duplicate job_code -> 409 without side effects; validate supersede target ownership & state."""
+    client, session, tmp_path = w09_api_env
+    fx = _seed_w09_http_dataset(session)
+    exp_dir = str(tmp_path / "w09_gap_integrity")
+
+    r_j1 = client.post(
+        "/api/canonical/export",
+        params={"export_dir": exp_dir},
+        headers=fx["exporter_h"],
+        json={
+            "entity_pool": "ALL",
+            "permitted_audience": "INTERNAL_SALES",
+            "approved_only": True,
+            "exclude_held_and_stale": True,
+            "job_code": "EXP-W09-DUP-001",
+        },
+    )
+    assert r_j1.status_code == 200, r_j1.text
+    j1 = r_j1.json()
+    j1_uuid = uuid.UUID(j1["export_job_id"])
+    db_j1 = session.get(ExportJob, j1_uuid)
+    orig_csv_bytes = Path(db_j1.file_path).read_bytes()
+    orig_sha = db_j1.file_checksum
+
+    # Duplicate job_code -> 409 CONFLICT, original ExportJob & CSV bytes completely intact
+    r_dup = client.post(
+        "/api/canonical/export",
+        params={"export_dir": exp_dir},
+        headers=fx["exporter_h"],
+        json={
+            "entity_pool": "ALL",
+            "permitted_audience": "INTERNAL_SALES",
+            "approved_only": True,
+            "exclude_held_and_stale": True,
+            "job_code": "EXP-W09-DUP-001",
+        },
+    )
+    assert r_dup.status_code == 409, r_dup.text
+    assert r_dup.json()["detail"]["code"] == "EXPORT_JOB_CODE_ALREADY_EXISTS"
+    session.expire_all()
+    assert session.query(ExportJob).filter_by(job_code="EXP-W09-DUP-001").count() == 1
+    db_j1 = session.get(ExportJob, j1_uuid)
+    assert db_j1.status == "COMPLETED"
+    assert db_j1.file_checksum == orig_sha
+    assert Path(db_j1.file_path).read_bytes() == orig_csv_bytes
+
+    # Cross-user supersede attempt -> 403 EXPORT_JOB_ACCESS_DENIED (j1 remains COMPLETED)
+    r_cross_sup = client.post(
+        "/api/canonical/export",
+        params={"export_dir": exp_dir},
+        headers=fx["approver_h"],
+        json={
+            "entity_pool": "ALL",
+            "permitted_audience": "INTERNAL_SALES",
+            "approved_only": True,
+            "exclude_held_and_stale": True,
+            "supersede_previous_job_id": j1["export_job_id"],
+        },
+    )
+    assert r_cross_sup.status_code == 403
+    assert r_cross_sup.json()["detail"]["code"] == "EXPORT_JOB_ACCESS_DENIED"
+    session.refresh(db_j1)
+    assert db_j1.status == "COMPLETED"
+
+    # Cross-audience supersede attempt -> 403 EXPORT_JOB_AUDIENCE_MISMATCH
+    r_aud_sup = client.post(
+        "/api/canonical/export",
+        params={"export_dir": exp_dir},
+        headers=fx["exporter_h"],
+        json={
+            "entity_pool": "ALL",
+            "permitted_audience": "BI_ANALYTICS",
+            "approved_only": True,
+            "exclude_held_and_stale": True,
+            "supersede_previous_job_id": j1["export_job_id"],
+        },
+    )
+    assert r_aud_sup.status_code == 403
+    assert r_aud_sup.json()["detail"]["code"] == "EXPORT_JOB_AUDIENCE_MISMATCH"
+
+    # Superseding a FAILED job -> 422 INVALID_EXPORT_JOB_STATE
+    failed_job = ExportJob(
+        id=uuid.uuid4(),
+        job_code="EXP-W09-FAILED-01",
+        export_type="VERSIONED_CROSSWALK_SNAPSHOT",
+        status="FAILED",
+        permitted_audience="INTERNAL_SALES",
+        filter_criteria={"entity_pool": "ALL"},
+        requested_by=fx["exporter"].id,
+    )
+    session.add(failed_job)
+    session.commit()
+    r_fail_sup = client.post(
+        "/api/canonical/export",
+        params={"export_dir": exp_dir},
+        headers=fx["exporter_h"],
+        json={
+            "entity_pool": "ALL",
+            "permitted_audience": "INTERNAL_SALES",
+            "approved_only": True,
+            "exclude_held_and_stale": True,
+            "supersede_previous_job_id": str(failed_job.id),
+        },
+    )
+    assert r_fail_sup.status_code == 422
+    assert r_fail_sup.json()["detail"]["code"] == "INVALID_EXPORT_JOB_STATE"
+
+    # Valid supersede j1 -> j2 succeeds; re-superseding j1 -> j3 blocked with 409
+    r_j2 = client.post(
+        "/api/canonical/export",
+        params={"export_dir": exp_dir},
+        headers=fx["exporter_h"],
+        json={
+            "entity_pool": "ALL",
+            "permitted_audience": "INTERNAL_SALES",
+            "approved_only": True,
+            "exclude_held_and_stale": True,
+            "supersede_previous_job_id": j1["export_job_id"],
+        },
+    )
+    assert r_j2.status_code == 200, r_j2.text
+    r_j3_dup_sup = client.post(
+        "/api/canonical/export",
+        params={"export_dir": exp_dir},
+        headers=fx["exporter_h"],
+        json={
+            "entity_pool": "ALL",
+            "permitted_audience": "INTERNAL_SALES",
+            "approved_only": True,
+            "exclude_held_and_stale": True,
+            "supersede_previous_job_id": j1["export_job_id"],
+        },
+    )
+    assert r_j3_dup_sup.status_code == 409
+    assert r_j3_dup_sup.json()["detail"]["code"] == "EXPORT_JOB_ALREADY_SUPERSEDED"
+
+
+def test_w09_gap03_all_scopes_revoked_blocks_internal_sales_fallback(w09_api_env):
+    """MEDIUM Scope: user whose UserAccessScope rows are ALL revoked never falls back to internal_sales."""
+    client, session, _ = w09_api_env
+    fx = _seed_w09_http_dataset(session)
+
+    # Confirm user with active internal_sales scope can read all 4 endpoints initially
+    for url in (
+        f"/api/canonical/mappings?source_record_id={fx['rec_a1'].id}",
+        f"/api/canonical/lookup?source_record_id={fx['rec_a1'].id}",
+        "/api/canonical/crosswalk",
+        "/api/canonical/entities",
+    ):
+        assert client.get(url, headers=fx["auditor_h"]).status_code == 200
+
+    # Revoke ALL UserAccessScope rows for w09_auditor (revoked_at + is_active=False)
+    aud_scopes = session.query(UserAccessScope).filter_by(user_id=fx["auditor"].id).all()
+    assert len(aud_scopes) >= 1
+    now_utc = datetime.now(timezone.utc)
+    for sc in aud_scopes:
+        sc.is_active = False
+        sc.revoked_at = now_utc
+    session.commit()
+
+    # All 4 endpoints MUST deny with 403 (never fall back to internal_sales)
+    for url in (
+        f"/api/canonical/mappings?source_record_id={fx['rec_a1'].id}",
+        f"/api/canonical/lookup?source_record_id={fx['rec_a1'].id}",
+        "/api/canonical/crosswalk",
+        "/api/canonical/entities",
+    ):
+        r_denied = client.get(url, headers=fx["auditor_h"])
+        assert r_denied.status_code == 403, f"Expected 403 for revoked scope user on {url}, got {r_denied.status_code}"
+
+    # Meanwhile never-configured unscoped user (0 UserAccessScope rows) retains W07 internal_sales default
+    assert session.query(UserAccessScope).filter_by(user_id=fx["steward"].id).count() == 0
+    for url in (
+        f"/api/canonical/mappings?source_record_id={fx['rec_a1'].id}",
+        f"/api/canonical/lookup?source_record_id={fx['rec_a1'].id}",
+        "/api/canonical/crosswalk",
+        "/api/canonical/entities",
+    ):
+        assert client.get(url, headers=fx["steward_h"]).status_code == 200
+
+
+def test_w09_gap04_contact_account_export_historical_timestamps_and_hold_supersession(w09_api_env):
+    """MEDIUM Contact Export: valid_from/decision_time are deterministic DB timestamps; HOLD supersedes export."""
+    client, session, tmp_path = w09_api_env
+    fx = _seed_w09_http_dataset(session)
+    exp_dir = str(tmp_path / "w09_gap_contact_hold")
+
+    # Export #1 & Export #2 before DB change -> contact_account_mapping.csv timestamps & SHA-256 MUST match exactly
+    r1 = client.post(
+        "/api/canonical/export",
+        params={"export_dir": exp_dir},
+        headers=fx["exporter_h"],
+        json={"entity_pool": "ALL", "permitted_audience": "INTERNAL_SALES", "approved_only": True, "exclude_held_and_stale": True},
+    )
+    r2 = client.post(
+        "/api/canonical/export",
+        params={"export_dir": exp_dir},
+        headers=fx["exporter_h"],
+        json={"entity_pool": "ALL", "permitted_audience": "INTERNAL_SALES", "approved_only": True, "exclude_held_and_stale": True},
+    )
+    assert r1.status_code == 200 and r2.status_code == 200
+    j1, j2 = r1.json(), r2.json()
+
+    dl1 = client.get(f"{j1['artifact_download_urls']['contact_account_mapping.csv']}&export_dir={exp_dir}", headers=fx["exporter_h"])
+    dl2 = client.get(f"{j2['artifact_download_urls']['contact_account_mapping.csv']}&export_dir={exp_dir}", headers=fx["exporter_h"])
+    assert dl1.status_code == 200 and dl2.status_code == 200
+    assert dl1.content == dl2.content
+    orig_con_sha = hashlib.sha256(dl1.content).hexdigest()
+
+    con_rows = list(csv.DictReader(io.StringIO(dl1.content.decode("utf-8"))))
+    assert len(con_rows) == 1
+    assert con_rows[0]["valid_from"] == fx["t0"].isoformat()
+    assert con_rows[0]["decision_time"] == fx["t0"].isoformat()
+    assert con_rows[0]["source_contact_version"] == str(fx["ver_c1"].id)
+    assert con_rows[0]["account_source_key"] != ""
+    assert con_rows[0]["valid_to"] == ""
+
+    # HOLD EntityRelationship -> supersedes J1 & J2, writes ChangedMappingManifest, preserves J1 CSV bytes
+    TemporalReversalPersistence().reverse_entity_relationship(
+        session,
+        relationship_id=fx["rel_c1"].id,
+        change_type="HOLD",
+        reason="Suspected stale contact affiliation",
+        actor_user_id=fx["steward"].id,
+        actor_username=fx["steward"].username,
+        effective_at=fx["t_split"],
+    )
+    session.commit()
+
+    session.expire_all()
+    assert session.get(ExportJob, uuid.UUID(j1["export_job_id"])).status == "SUPERSEDED"
+    assert session.get(ExportJob, uuid.UUID(j2["export_job_id"])).status == "SUPERSEDED"
+    cmm_hold = session.query(ChangedMappingManifest).filter_by(
+        affected_export_job_id=uuid.UUID(j1["export_job_id"]),
+        change_type="HOLD",
+    ).all()
+    assert len(cmm_hold) == 1
+
+    # Re-download J1 after HOLD -> immutable historical CSV bytes untouched, superseded header true
+    dl1_after = client.get(f"{j1['artifact_download_urls']['contact_account_mapping.csv']}&export_dir={exp_dir}", headers=fx["exporter_h"])
+    assert dl1_after.status_code == 200
+    assert dl1_after.headers["x-export-superseded"] == "true"
+    assert hashlib.sha256(dl1_after.content).hexdigest() == orig_con_sha
+
+    # Export #3 after HOLD -> contact affiliation now UNRESOLVED
+    r3 = client.post(
+        "/api/canonical/export",
+        params={"export_dir": exp_dir},
+        headers=fx["exporter_h"],
+        json={
+            "entity_pool": "CONTACT",
+            "permitted_audience": "INTERNAL_SALES",
+            "approved_only": True,
+            "exclude_held_and_stale": True,
+            "supersede_previous_job_id": j1["export_job_id"],
+        },
+    )
+    assert r3.status_code == 200
+    dl3 = client.get(f"{r3.json()['artifact_download_urls']['contact_account_mapping.csv']}&export_dir={exp_dir}", headers=fx["exporter_h"])
+    assert dl3.status_code == 200
+    rows3 = list(csv.DictReader(io.StringIO(dl3.content.decode("utf-8"))))
+    assert rows3[0]["relationship_resolution_status"] == "UNRESOLVED"
+    assert rows3[0]["valid_from"] == ""
+
+
+def test_w09_gap05_contact_account_relationship_unlink_supersedes_export_without_mutating_csv(w09_api_env):
+    """MEDIUM Contact Export: approved UNLINK on EntityRelationship supersedes export and records decision/approver."""
+    client, session, tmp_path = w09_api_env
+    fx = _seed_w09_http_dataset(session)
+    exp_dir = str(tmp_path / "w09_gap_contact_unlink")
+
+    t_dec = datetime(2026, 12, 21, 9, 30, 0, tzinfo=timezone.utc)
+    t_rel_start = datetime(2026, 12, 21, 10, 0, 0, tzinfo=timezone.utc)
+    t_unlink = datetime(2026, 12, 23, 8, 0, 0, tzinfo=timezone.utc)
+
+    # Seed an approved ReviewDecision + active relationship between a dedicated contact and singleton account
+    sys_a = session.query(SourceSystem).filter_by(source_code="CRM_A").one()
+    batch_a = session.query(ImportBatch).filter_by(batch_code="W09-HTTP-A").one()
+    sys_c = session.query(SourceSystem).filter_by(source_code="CRM_C").one()
+    batch_c = session.query(ImportBatch).filter_by(batch_code="W09-HTTP-C").one()
+    rec_emp = SourceRecord(
+        source_system_id=sys_a.id,
+        import_batch_id=batch_a.id,
+        entity_type="ACCOUNT",
+        source_key="ACC-W09-EMP302",
+        record_payload={"legal_name": "Employer Omega Ltd"},
+        eligibility_status="eligible",
+        status="ACTIVE",
+        access_label="internal_sales",
+    )
+    rec_c2 = SourceRecord(
+        source_system_id=sys_c.id,
+        import_batch_id=batch_c.id,
+        entity_type="CONTACT",
+        source_key="CON-W09-302",
+        record_payload={"full_name": "Tran Thi B", "company_affiliation": "Employer Omega Ltd"},
+        eligibility_status="eligible",
+        status="ACTIVE",
+        access_label="internal_sales",
+    )
+    session.add_all([rec_emp, rec_c2])
+    session.flush()
+    ver_emp = SourceRecordVersion(
+        source_record_id=rec_emp.id,
+        version_number=1,
+        import_batch_id=batch_a.id,
+        row_anchor_hash="ah-ACC-W09-EMP302-v1",
+        raw_payload=rec_emp.record_payload,
+        checksum="sum-emp-302-v1-" + uuid.uuid4().hex[:6],
+        effective_from=t_dec,
+        is_current=True,
+    )
+    ver_c2 = SourceRecordVersion(
+        source_record_id=rec_c2.id,
+        version_number=1,
+        import_batch_id=batch_c.id,
+        row_anchor_hash="ah-CON-W09-302-v1",
+        raw_payload=rec_c2.record_payload,
+        checksum="sum-con-302-v1-" + uuid.uuid4().hex[:6],
+        effective_from=t_dec,
+        is_current=True,
+    )
+    canon_emp = CanonicalEntity(
+        canonical_code="CAN-ACC-W09-EMP302",
+        entity_type="ACCOUNT",
+        status="ACTIVE",
+        created_by=fx["approver"].id,
+        created_at=t_dec,
+        updated_at=t_dec,
+    )
+    canon_c2 = CanonicalEntity(
+        canonical_code="CAN-CON-W09-302",
+        entity_type="CONTACT",
+        status="ACTIVE",
+        created_by=fx["approver"].id,
+        created_at=t_dec,
+        updated_at=t_dec,
+    )
+    session.add_all([ver_emp, ver_c2, canon_emp, canon_c2])
+    session.flush()
+    mem_emp = CanonicalMembership(
+        canonical_entity_id=canon_emp.id,
+        source_record_id=rec_emp.id,
+        source_record_version_id=ver_emp.id,
+        entity_type="ACCOUNT",
+        valid_from=t_dec,
+        valid_to=None,
+        status="USABLE",
+        created_at=t_dec,
+    )
+    mem_c2 = CanonicalMembership(
+        canonical_entity_id=canon_c2.id,
+        source_record_id=rec_c2.id,
+        source_record_version_id=ver_c2.id,
+        entity_type="CONTACT",
+        valid_from=t_dec,
+        valid_to=None,
+        status="USABLE",
+        created_at=t_dec,
+    )
+    left_ep, right_ep = sorted([fx["rec_c1"].id, rec_c2.id], key=str)
+    pair_emp_c2 = CandidatePair(
+        matching_run_id=fx["pair"].matching_run_id,
+        entity_type="CONTACT",
+        left_source_record_id=left_ep,
+        right_source_record_id=right_ep,
+        total_score=95.0,
+        decision_tier="HIGH_CONFIDENCE",
+        proposed_category="RELATED",
+    )
+    session.add_all([mem_emp, mem_c2, pair_emp_c2])
+    session.flush()
+    rel_task = ReviewTask(
+        task_code="TASK-W09-REL-302",
+        candidate_pair_id=pair_emp_c2.id,
+        task_type="PAIR_REVIEW",
+        status="RESOLVED",
+        assigned_to=fx["steward"].id,
+        created_at=t_dec,
+        updated_at=t_dec,
+    )
+    session.add(rel_task)
+    session.flush()
+    rel_dec = ReviewDecision(
+        review_task_id=rel_task.id,
+        decision_type="SAME_ENTITY",
+        proposed_by=fx["steward"].id,
+        approved_by=fx["approver"].id,
+        proposed_at=t_dec,
+        approved_at=t_dec,
+        status="APPROVED",
+        is_active=True,
+        is_latest=True,
+        decision_rationale="Approved employer link",
+        created_at=t_dec,
+    )
+    session.add(rel_dec)
+    session.flush()
+    rel_approved = EntityRelationship(
+        relationship_type="PERSON_WORKS_FOR_COMPANY",
+        from_canonical_id=canon_c2.id,
+        to_canonical_id=canon_emp.id,
+        from_source_record_id=rec_c2.id,
+        to_source_record_id=rec_emp.id,
+        status="ACTIVE",
+        valid_from=t_rel_start,
+        valid_to=None,
+        review_decision_id=rel_dec.id,
+        created_at=t_rel_start,
+    )
+    session.add(rel_approved)
+    session.commit()
+
+    r1 = client.post(
+        "/api/canonical/export",
+        params={"export_dir": exp_dir},
+        headers=fx["exporter_h"],
+        json={"entity_pool": "CONTACT", "permitted_audience": "INTERNAL_SALES", "approved_only": True, "exclude_held_and_stale": True},
+    )
+    assert r1.status_code == 200, r1.text
+    j1 = r1.json()
+    dl1 = client.get(f"{j1['artifact_download_urls']['contact_account_mapping.csv']}&export_dir={exp_dir}", headers=fx["exporter_h"])
+    orig_bytes = dl1.content
+    rows1 = {r["source_contact_key"]: r for r in csv.DictReader(io.StringIO(orig_bytes.decode("utf-8")))}
+    assert rows1["CON-W09-302"]["approver"] == fx["approver"].username
+    assert rows1["CON-W09-302"]["decision_time"] == t_dec.isoformat()
+    assert rows1["CON-W09-302"]["valid_from"] == t_rel_start.isoformat()
+    assert rows1["CON-W09-302"]["account_source_key"] == "ACC-W09-EMP302"
+
+    # Approved UNLINK decision bound to rel_approved (pair left/right cover rec_c2 & rec_emp)
+    unlink_task = ReviewTask(
+        task_code="TASK-W09-UNLINK-302",
+        candidate_pair_id=pair_emp_c2.id,
+        task_type="PAIR_REVIEW",
+        status="RESOLVED",
+        assigned_to=fx["steward"].id,
+        created_at=t_unlink,
+        updated_at=t_unlink,
+    )
+    session.add(unlink_task)
+    session.flush()
+    unlink_dec = ReviewDecision(
+        review_task_id=unlink_task.id,
+        decision_type="UNLINK",
+        proposed_by=fx["steward"].id,
+        approved_by=fx["approver"].id,
+        proposed_at=t_unlink,
+        approved_at=t_unlink,
+        status="APPROVED",
+        is_active=True,
+        is_latest=True,
+        decision_rationale="Approved relationship unlink",
+        evidence_snapshot={
+            "correction": {
+                "relationship_id": str(rel_approved.id),
+                "effective_at": t_unlink.isoformat(),
+                "from_source_record_id": str(rec_c2.id),
+                "to_source_record_id": str(rec_emp.id),
+                "from_canonical_id": str(canon_c2.id),
+                "to_canonical_id": str(canon_emp.id),
+            }
+        },
+        created_at=t_unlink,
+    )
+    session.add(unlink_dec)
+    session.commit()
+
+    TemporalReversalPersistence().reverse_entity_relationship(
+        session,
+        relationship_id=rel_approved.id,
+        change_type="UNLINK",
+        reason="Confirmed employment separation",
+        actor_user_id=fx["exporter"].id,
+        actor_username=fx["exporter"].username,
+        review_decision_id=unlink_dec.id,
+        effective_at=t_unlink,
+    )
+    session.commit()
+
+    session.expire_all()
+    assert session.get(ExportJob, uuid.UUID(j1["export_job_id"])).status == "SUPERSEDED"
+    cmm_unlink = session.query(ChangedMappingManifest).filter_by(
+        affected_export_job_id=uuid.UUID(j1["export_job_id"]),
+        change_type="UNLINK",
+        source_record_id=rec_c2.id,
+    ).all()
+    assert len(cmm_unlink) == 1
+    assert cmm_unlink[0].review_decision_id == unlink_dec.id
+
+    # Original CSV file remains bit-for-bit intact
+    dl1_after = client.get(f"{j1['artifact_download_urls']['contact_account_mapping.csv']}&export_dir={exp_dir}", headers=fx["exporter_h"])
+    assert dl1_after.status_code == 200
+    assert dl1_after.content == orig_bytes
+    assert dl1_after.headers["x-export-superseded"] == "true"
+
+
+def test_w09_gap06_download_nonexistent_job_blocks_missing_can_export_with_403(w09_api_env):
+    """Low Security: caller lacking can_export=True receives 403 EXPORT_SCOPE_REQUIRED even for non-existent job UUID."""
+    client, session, tmp_path = w09_api_env
+    fx = _seed_w09_http_dataset(session)
+    exp_dir = str(tmp_path / "w09_gap_probe")
+
+    approver_role = session.query(Role).filter_by(role_code="APPROVER").one()
+    no_exp_approver = User(
+        username="w09_approver_no_export",
+        email="w09_approver_no_export@songnhat.vn",
+        full_name="Approver No Export",
+        password_hash=get_password_hash("pw"),
+        status="ACTIVE",
+        is_active=True,
+    )
+    session.add(no_exp_approver)
+    session.flush()
+    session.add_all(
+        [
+            UserRole(user_id=no_exp_approver.id, role_id=approver_role.id),
+            UserAccessScope(
+                user_id=no_exp_approver.id,
+                entity_type=None,
+                access_label="internal_sales",
+                can_export=False,
+                is_active=True,
+            ),
+        ]
+    )
+    session.commit()
+    no_exp_h = {
+        "Authorization": f"Bearer {create_access_token(no_exp_approver.id, no_exp_approver.username, roles=['APPROVER'])}"
+    }
+
+    r_exp = client.post(
+        "/api/canonical/export",
+        params={"export_dir": exp_dir},
+        headers=fx["exporter_h"],
+        json={"entity_pool": "ACCOUNT", "permitted_audience": "INTERNAL_SALES", "approved_only": True, "exclude_held_and_stale": True},
+    )
+    assert r_exp.status_code == 200
+    existing_job_id = r_exp.json()["export_job_id"]
+    nonexistent_job_id = str(uuid.uuid4())
+
+    # Active APPROVER without can_export=True gets identical 403 EXPORT_SCOPE_REQUIRED for both existing & missing UUIDs
+    for target_id in (existing_job_id, nonexistent_job_id):
+        res = client.get(
+            f"/api/canonical/download/jobs/{target_id}",
+            params={"export_dir": exp_dir},
+            headers=no_exp_h,
+        )
+        assert res.status_code == 403, res.text
+        assert res.json()["detail"]["code"] == "EXPORT_SCOPE_REQUIRED"
+
+    # Authorized exporter with valid can_export=True gets 404 EXPORT_JOB_NOT_FOUND for unknown UUID
+    r_not_found = client.get(
+        f"/api/canonical/download/jobs/{nonexistent_job_id}",
+        params={"export_dir": exp_dir},
+        headers=fx["exporter_h"],
+    )
+    assert r_not_found.status_code == 404
+    assert r_not_found.json()["detail"]["code"] == "EXPORT_JOB_NOT_FOUND"
+
+    # Unauthenticated, ADMINISTRATOR, and revoked users continue returning 403 before 404
+    assert client.get(f"/api/canonical/download/jobs/{nonexistent_job_id}", params={"export_dir": exp_dir}).status_code == 403
+    assert client.get(f"/api/canonical/download/jobs/{nonexistent_job_id}", params={"export_dir": exp_dir}, headers=fx["admin_h"]).status_code == 403
+
+
+def test_w09_gap07_supersede_prev_job_uses_for_update_and_sqlite_single_winner(w09_api_env, monkeypatch):
+    """Low Concurrency: verify with_for_update() compiles to FOR UPDATE on PostgreSQL and works cleanly on SQLite."""
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.sql.selectable import Select
+    from backend.canonical.export_service import CanonicalExportService
+
+    client, session, tmp_path = w09_api_env
+    fx = _seed_w09_http_dataset(session)
+    exp_dir = str(tmp_path / "w09_gap_for_update")
+
+    r1 = client.post(
+        "/api/canonical/export",
+        params={"export_dir": exp_dir},
+        headers=fx["exporter_h"],
+        json={"entity_pool": "ACCOUNT", "permitted_audience": "INTERNAL_SALES", "approved_only": True, "exclude_held_and_stale": True},
+    )
+    assert r1.status_code == 200
+    j1_id = uuid.UUID(r1.json()["export_job_id"])
+
+    # Intercept executed statements during supersede to prove ExportJob query carries FOR UPDATE for PostgreSQL
+    captured_prev_stmts = []
+    orig_execute = session.execute
+
+    def spy_execute(stmt, *args, **kwargs):
+        if isinstance(stmt, Select) and "export_jobs" in str(stmt):
+            captured_prev_stmts.append(stmt)
+        return orig_execute(stmt, *args, **kwargs)
+
+    monkeypatch.setattr(session, "execute", spy_execute)
+
+    svc = CanonicalExportService(export_dir=exp_dir)
+    j2_view = svc.create_versioned_export_snapshot(
+        session,
+        actor_user_id=fx["exporter"].id,
+        actor_username=fx["exporter"].username,
+        permitted_audience="INTERNAL_SALES",
+        entity_pool="ACCOUNT",
+        supersede_previous_job_id=j1_id,
+        write_csv_artifacts=True,
+        enforce_verified_audience=True,
+    )
+    session.commit()
+    assert j2_view.status == "COMPLETED"
+
+    for_update_pg_sql = [
+        str(s.compile(dialect=postgresql.dialect()))
+        for s in captured_prev_stmts
+        if "FOR UPDATE" in str(s.compile(dialect=postgresql.dialect()))
+    ]
+    assert len(for_update_pg_sql) == 1, f"Expected FOR UPDATE on prev ExportJob lookup, got: {captured_prev_stmts}"
+
+    # Second sequential supersede against j1_id is rejected with 409 EXPORT_JOB_ALREADY_SUPERSEDED
+    r_dup_sup = client.post(
+        "/api/canonical/export",
+        params={"export_dir": exp_dir},
+        headers=fx["exporter_h"],
+        json={
+            "entity_pool": "ACCOUNT",
+            "permitted_audience": "INTERNAL_SALES",
+            "approved_only": True,
+            "exclude_held_and_stale": True,
+            "supersede_previous_job_id": str(j1_id),
+        },
+    )
+    assert r_dup_sup.status_code == 409
+    assert r_dup_sup.json()["detail"]["code"] == "EXPORT_JOB_ALREADY_SUPERSEDED"

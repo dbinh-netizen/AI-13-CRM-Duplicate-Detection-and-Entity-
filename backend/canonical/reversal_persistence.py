@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Union
 from uuid import UUID
 
-from sqlalchemy import and_, desc, exists, not_, or_, select, text
+from sqlalchemy import and_, desc, exists, inspect, not_, or_, select, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
@@ -463,18 +463,25 @@ class TemporalReversalPersistence:
                 f"Actor '{user.username}' lacks required DB write permission ({sorted(req_upper)}).",
             )
 
+        all_user_scopes: List[UserAccessScope] = []
+        bind = session.get_bind()
+        if bind is not None and inspect(bind).has_table(UserAccessScope.__tablename__):
+            all_user_scopes = list(
+                session.execute(
+                    select(UserAccessScope).where(UserAccessScope.user_id == actor_id)
+                ).scalars().all()
+            )
+        active_scopes = [
+            sc for sc in all_user_scopes if sc.is_active and sc.revoked_at is None
+        ]
+        if all_user_scopes and not active_scopes:
+            raise ReversalAuthorizationError(
+                "ACCESS_SCOPE_REVOKED",
+                f"Actor '{user.username}' has had all UserAccessScope grants revoked or deactivated (SEC 03).",
+            )
+
         records = list(involved_records)
         if records:
-            active_scopes = session.execute(
-                select(UserAccessScope).where(
-                    and_(
-                        UserAccessScope.user_id == actor_id,
-                        UserAccessScope.is_active.is_(True),
-                        UserAccessScope.revoked_at.is_(None),
-                    )
-                )
-            ).scalars().all()
-
             for rec in records:
                 label = (rec.access_label or "").strip()
                 if active_scopes:
@@ -1805,7 +1812,19 @@ class TemporalReversalPersistence:
                     )
 
                 if decision is not None:
-                    endpoints = {record.id for record in involved_recs}
+                    # CandidatePair enforces same-pool endpoints in DB, whereas typed relationships (e.g. CONTACT->ACCOUNT)
+                    # span pools; bind via from_source_record_id when present (exact snapshot["correction"] still verified).
+                    if rel.from_source_record_id is not None and rel.to_source_record_id is not None:
+                        from_rec = session.get(SourceRecord, rel.from_source_record_id)
+                        to_rec = session.get(SourceRecord, rel.to_source_record_id)
+                        if from_rec is not None and to_rec is not None and from_rec.entity_type != to_rec.entity_type:
+                            endpoints = {rel.from_source_record_id}
+                        else:
+                            endpoints = {record.id for record in involved_recs}
+                    elif rel.from_source_record_id is not None:
+                        endpoints = {rel.from_source_record_id}
+                    else:
+                        endpoints = {record.id for record in involved_recs}
                     self._check_binding(session, decision, chg, rel.review_decision_id, endpoints, binding)
 
                 rel_valid_from = self._ensure_utc(rel.valid_from)
@@ -1821,6 +1840,96 @@ class TemporalReversalPersistence:
                 if dec_id is not None:
                     rel.review_decision_id = dec_id
                 session.flush()
+
+                # Propagate contact-account relationship reversal to dependent contact/ALL exports & manifests
+                contact_mems: List[CanonicalMembership] = []
+                if rel.from_source_record_id is not None:
+                    c_preds = [
+                        CanonicalMembership.source_record_id == rel.from_source_record_id,
+                        or_(
+                            CanonicalMembership.valid_to.is_(None),
+                            exists(
+                                select(ExportManifestItem.id).where(
+                                    ExportManifestItem.canonical_membership_id == CanonicalMembership.id
+                                )
+                            ),
+                        ),
+                    ]
+                    if rel.from_canonical_id is not None:
+                        c_preds.append(CanonicalMembership.canonical_entity_id == rel.from_canonical_id)
+                    contact_mems = list(
+                        session.execute(
+                            select(CanonicalMembership)
+                            .where(and_(*c_preds))
+                            .order_by(CanonicalMembership.valid_from.desc(), CanonicalMembership.id.asc())
+                        ).scalars().all()
+                    )
+                elif rel.from_canonical_id is not None:
+                    contact_mems = list(
+                        session.execute(
+                            select(CanonicalMembership)
+                            .where(
+                                and_(
+                                    CanonicalMembership.canonical_entity_id == rel.from_canonical_id,
+                                    or_(
+                                        CanonicalMembership.valid_to.is_(None),
+                                        exists(
+                                            select(ExportManifestItem.id).where(
+                                                ExportManifestItem.canonical_membership_id == CanonicalMembership.id
+                                            )
+                                        ),
+                                    ),
+                                )
+                            )
+                            .order_by(CanonicalMembership.valid_from.desc(), CanonicalMembership.id.asc())
+                        ).scalars().all()
+                    )
+
+                superseded_job_ids: List[UUID] = []
+                if contact_mems:
+                    mem_ids = [cm.id for cm in contact_mems]
+                    exp_rows = session.execute(
+                        select(ExportManifestItem, ExportJob)
+                        .join(ExportJob, ExportJob.id == ExportManifestItem.export_job_id)
+                        .where(ExportManifestItem.canonical_membership_id.in_(mem_ids))
+                    ).all()
+                    mem_affected_jobs: Dict[UUID, List[UUID]] = {}
+                    for item, job in exp_rows:
+                        fc = job.filter_criteria if isinstance(job.filter_criteria, dict) else {}
+                        pool = str(fc.get("entity_pool", "ALL")).upper()
+                        artifacts = fc.get("artifacts") if isinstance(fc.get("artifacts"), list) else []
+                        has_contact_csv = any(
+                            isinstance(a, dict) and a.get("file_name") == "contact_account_mapping.csv"
+                            for a in artifacts
+                        )
+                        if pool not in {"CONTACT", "ALL"} and not has_contact_csv:
+                            continue
+                        item.is_superseded = True
+                        if job.status != "SUPERSEDED":
+                            job.status = "SUPERSEDED"
+                        superseded_job_ids.append(job.id)
+                        mem_affected_jobs.setdefault(item.canonical_membership_id, []).append(job.id)
+                    session.flush()
+
+                    for cm in contact_mems:
+                        target_jobs: List[Optional[UUID]] = (
+                            list(dict.fromkeys(mem_affected_jobs.get(cm.id, []))) or [None]
+                        )
+                        for job_id in target_jobs:
+                            session.add(
+                                ChangedMappingManifest(
+                                    source_record_id=cm.source_record_id,
+                                    old_canonical_entity_id=cm.canonical_entity_id,
+                                    new_canonical_entity_id=cm.canonical_entity_id,
+                                    old_membership_id=cm.id,
+                                    new_membership_id=cm.id if cm.valid_to is None else None,
+                                    review_decision_id=dec_id,
+                                    affected_export_job_id=job_id,
+                                    change_type=chg,
+                                    reason=reason.strip(),
+                                )
+                            )
+                    session.flush()
 
                 audit = self._append_audit_event(
                     session,
@@ -1840,6 +1949,7 @@ class TemporalReversalPersistence:
                         "review_decision_id": str(dec_id) if dec_id else None,
                         "reason": reason.strip(),
                         "effective_at": eff_utc.isoformat(),
+                        "superseded_export_job_ids": [str(j) for j in dict.fromkeys(superseded_job_ids)],
                     },
                 )
                 return RelationshipReversalResult(
