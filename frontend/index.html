@@ -2134,7 +2134,7 @@
                 <div class="flex flex-wrap items-center gap-2">
                   <h2 class="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                     <i class="fa-solid fa-fingerprint text-cyan-600"></i>
-                    Canonical Identity — Thực thể Hợp nhất &amp; Truy xuất Nguồn gốc (W07)
+                    Canonical Lookup, Temporal Crosswalk &amp; Versioned Export (W09)
                   </h2>
                   <span id="canonical-total-badge"
                     class="font-mono text-xs px-2 py-0.5 rounded-full bg-cyan-50 dark:bg-cyan-950/50 text-cyan-700 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-800 tnum">0 thực thể</span>
@@ -2146,6 +2146,12 @@
                 </p>
               </div>
               <div class="flex flex-wrap items-center gap-2 shrink-0">
+                <button onclick="document.getElementById('w09-crosswalk-section')?.scrollIntoView({behavior:'smooth'})" class="btn-outline px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5">
+                  <i class="fa-solid fa-timeline text-indigo-600"></i>Temporal Crosswalk
+                </button>
+                <button onclick="document.getElementById('w09-export-section')?.scrollIntoView({behavior:'smooth'})" class="btn-outline px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5">
+                  <i class="fa-solid fa-file-csv text-cyan-600"></i>Crosswalk Export
+                </button>
                 <button onclick="switchScreen('approver')" class="btn-outline px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5">
                   <i class="fa-solid fa-gavel text-emerald-600"></i>Approver Queue
                 </button>
@@ -2182,30 +2188,46 @@
               </div>
             </div>
 
-            <!-- Canonical Lookup Box -->
-            <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/40 p-3.5 space-y-2.5">
+            <!-- W09 Canonical Identity Lookup Box -->
+            <div id="w09-lookup-box" class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/40 p-4 space-y-3">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
                   <i class="fa-solid fa-magnifying-glass text-cyan-600"></i>
-                  Canonical Lookup (Tra cứu theo Canonical ID hoặc Source System + Source Key)
+                  Canonical Identity Lookup (W09 — Canonical ID/Code hoặc Source System + Entity Type + Source Key)
                 </div>
-                <span id="canonical-lookup-status-tag" class="font-mono text-[10px] px-2 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300">Đang kiểm tra API Lookup...</span>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span id="w09-canonical-role-pill" class="font-mono text-[10px] px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">Chưa gắn JWT</span>
+                  <span id="canonical-lookup-status-tag" class="font-mono text-[10px] px-2 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300">Đang kiểm tra API Lookup...</span>
+                </div>
               </div>
               <div class="grid grid-cols-1 md:grid-cols-12 gap-2">
-                <input id="canonical-lookup-id" type="text" placeholder="Canonical ID / Code (vd: CAN-ACC-001 hoặc UUID)..."
-                  class="md:col-span-5 px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono" />
+                <input id="canonical-lookup-id" type="text" placeholder="Canonical ID (UUID) hoặc Canonical Code (vd: CAN-ACC-00000301)..."
+                  class="md:col-span-4 px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono" />
                 <select id="canonical-lookup-system"
                   class="md:col-span-2 px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
-                  <option value="">Mọi nguồn</option>
+                  <option value="">Source System...</option>
                   <option value="CRM_A">CRM_A</option>
                   <option value="CRM_B">CRM_B</option>
                   <option value="CRM_C">CRM_C</option>
                 </select>
-                <input id="canonical-lookup-key" type="text" placeholder="Source Key (vd: ACC009, CUS020)..."
-                  class="md:col-span-3 px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono" />
-                <button onclick="runCanonicalLookup()" class="md:col-span-2 btn-primary px-3 py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5">
-                  <i class="fa-solid fa-search"></i>Tra cứu
+                <select id="canonical-lookup-entity-type"
+                  class="md:col-span-2 px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                  <option value="">Entity Type...</option>
+                  <option value="ACCOUNT">ACCOUNT</option>
+                  <option value="CONTACT">CONTACT</option>
+                </select>
+                <input id="canonical-lookup-key" type="text" placeholder="Source Key (vd: ACC-001)..."
+                  class="md:col-span-2 px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono" />
+                <button id="btn-run-canonical-lookup" onclick="runCanonicalLookup()" class="md:col-span-2 btn-primary px-3 py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5">
+                  <i class="fa-solid fa-search"></i>Tra cứu Live
                 </button>
+              </div>
+              <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                  <input id="canonical-lookup-include-historical" type="checkbox" checked class="rounded border-slate-300 text-cyan-600" />
+                  <span>Kèm lịch sử mapping (<code class="font-mono">include_historical=true</code> — tách riêng khỏi identity hiện tại)</span>
+                </label>
+                <span>Không hiển thị membership <code class="font-mono">HELD</code> / <code class="font-mono">STALE</code> / <code class="font-mono">SUPERSEDED</code> / <code class="font-mono">RETRACTED</code> như identity hiệu lực hiện tại.</span>
               </div>
               <div id="canonical-lookup-result" class="hidden text-xs"></div>
             </div>
@@ -2239,6 +2261,139 @@
           <!-- Canonical List / State Container -->
           <div id="canonical-state-box" class="corp-card p-6 hidden"></div>
           <div id="canonical-list-container" class="space-y-3"></div>
+
+          <!-- W09 SECTION 2: TEMPORAL CROSSWALK VISUALIZATION -->
+          <div id="w09-crosswalk-section" class="corp-card p-5 space-y-4">
+            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <h3 class="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <i class="fa-solid fa-timeline text-indigo-600"></i>
+                    Temporal Crosswalk Visualization — Đối chiếu Source Record → Canonical Entity (W09)
+                  </h3>
+                  <span id="w09-as-of-badge" class="font-mono text-[10px] px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800">
+                    as_of API: Đang kiểm tra Contract...
+                  </span>
+                </div>
+                <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Phân tách rạch ròi <strong>Mapping hiện tại đang hiệu lực (Usable)</strong> với <strong>Mapping lịch sử / tạm giữ</strong>. Truy xuất đầy đủ về đúng <code class="font-mono">source_record_id</code>, <code class="font-mono">pinned_source_record_version_id</code> và <code class="font-mono">review_decision_id</code>.
+                </p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 text-xs">
+                <input id="w09-crosswalk-as-of" type="datetime-local"
+                  title="Chọn thời điểm as_of (UTC/Local) để kiểm tra hiệu lực mapping"
+                  class="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[11px]" />
+                <button id="btn-w09-as-of-apply" onclick="applyW09CrosswalkAsOf()" class="btn-primary px-3 py-1.5 rounded-lg text-xs font-semibold">
+                  <i class="fa-solid fa-clock mr-1"></i>Lọc tại thời điểm
+                </button>
+                <button id="btn-w09-as-of-clear" onclick="clearW09CrosswalkAsOf()" class="btn-outline px-2.5 py-1.5 rounded-lg text-xs font-medium">
+                  Hiện tại
+                </button>
+              </div>
+            </div>
+
+            <div id="w09-crosswalk-notice" class="hidden rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200"></div>
+
+            <div class="grid grid-cols-1 gap-4">
+              <div class="space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="text-xs font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                    <i class="fa-solid fa-circle-check"></i>
+                    1. Current Usable Crosswalk (Chỉ mapping USABLE, đang hiệu lực, không HELD/STALE)
+                  </div>
+                  <span id="w09-crosswalk-current-count" class="font-mono text-[10px] px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">0 dòng</span>
+                </div>
+                <div id="w09-crosswalk-current" class="text-xs">
+                  <div class="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-5 text-center text-slate-500">
+                    Thực hiện <strong>Canonical Identity Lookup</strong> hoặc mở chi tiết một Canonical Entity để xem bảng đối chiếu Source Record → Canonical Entity.
+                  </div>
+                </div>
+              </div>
+
+              <div class="space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                    <i class="fa-solid fa-clock-rotate-left text-amber-600"></i>
+                    2. Historical &amp; Non-Usable Mappings (SUPERSEDED / RETRACTED / HELD / STALE — không dùng làm identity hiện tại)
+                  </div>
+                  <span id="w09-crosswalk-history-count" class="font-mono text-[10px] px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">0 dòng</span>
+                </div>
+                <div id="w09-crosswalk-history" class="text-xs">
+                  <div class="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-4 text-center text-slate-400">
+                    Chưa có bản ghi mapping lịch sử hoặc bị tạm giữ trong kết quả tra cứu hiện tại.
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- W09 SECTION 3: VERSIONED CROSSWALK EXPORT UI -->
+          <div id="w09-export-section" class="corp-card p-5 space-y-4">
+            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <h3 class="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <i class="fa-solid fa-file-export text-cyan-600"></i>
+                    Versioned Crosswalk Export &amp; Export Manifest (W09)
+                  </h3>
+                  <span id="w09-export-status-badge" class="font-mono text-[10px] px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800">
+                    Governance Fail-Closed (Kiểm tra Live API)
+                  </span>
+                </div>
+                <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Yêu cầu và tải xuống <strong>Approved Crosswalk CSV</strong> trực tiếp từ Backend theo đúng quyền truy cập &amp; phạm vi audience. <strong>Không</strong> tự sinh CSV từ Mock, <strong>không</strong> đưa membership <code class="font-mono">HELD</code>/stale/chưa duyệt vào export, và <strong>không thực hiện CRM Writeback</strong>.
+                </p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 shrink-0">
+                <button id="btn-w09-load-exports" onclick="loadW09ExportManifests()" class="btn-outline px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5">
+                  <i class="fa-solid fa-list-check text-cyan-600"></i>Tải Export Manifests
+                </button>
+                <button id="btn-w09-request-export" onclick="requestW09CrosswalkExport()" class="btn-primary px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5">
+                  <i class="fa-solid fa-cloud-arrow-down"></i>Yêu cầu Approved Crosswalk Export
+                </button>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5 text-xs">
+              <div class="md:col-span-4">
+                <label class="block text-[10px] uppercase font-semibold text-slate-500 mb-1">Phạm vi Entity Pool</label>
+                <select id="w09-export-pool" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
+                  <option value="ALL">ACCOUNT + CONTACT (Approved Only)</option>
+                  <option value="ACCOUNT">ACCOUNT Crosswalk</option>
+                  <option value="CONTACT">CONTACT Crosswalk</option>
+                </select>
+              </div>
+              <div class="md:col-span-4">
+                <label class="block text-[10px] uppercase font-semibold text-slate-500 mb-1">Permitted Audience (Theo quyền JWT)</label>
+                <select id="w09-export-audience" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
+                  <option value="INTERNAL_SALES">internal_sales (Phạm vi tiêu chuẩn)</option>
+                  <option value="GOVERNANCE_AUDIT">governance_audit (Phạm vi kiểm toán)</option>
+                  <option value="BI_ANALYTICS">bi_analytics (Phạm vi báo cáo tổng hợp)</option>
+                </select>
+              </div>
+              <div class="md:col-span-4 flex items-end">
+                <div class="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300">
+                  <i class="fa-solid fa-shield-halved text-emerald-600 mr-1"></i>
+                  Chỉ đọc &amp; tải Approved CSV • <strong>No CRM Writeback</strong>
+                </div>
+              </div>
+            </div>
+
+            <div id="w09-export-mock-lock" class="hidden rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 p-3.5 text-xs text-amber-900 dark:text-amber-200">
+              <i class="fa-solid fa-lock mr-1.5"></i>
+              <strong>Chặn Export ở chế độ Mock:</strong> Theo quy tắc W09, Frontend <strong>không tự tạo dữ liệu export từ Mock</strong> và không tổng hợp mapping chưa phê duyệt. Chuyển sang <strong>Live FastAPI</strong> để gửi yêu cầu tới Backend.
+            </div>
+
+            <div id="w09-export-feedback" class="hidden rounded-xl border p-3.5 text-xs"></div>
+
+            <div id="w09-export-superseded-warning" class="hidden rounded-xl border-2 border-rose-400 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/40 p-3.5 text-xs text-rose-900 dark:text-rose-100"></div>
+
+            <div id="w09-export-manifest-container" class="space-y-3 text-xs">
+              <div class="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-5 text-center text-slate-500">
+                Bấm <strong>Tải Export Manifests</strong> hoặc <strong>Yêu cầu Approved Crosswalk Export</strong> để gọi Live API từ Backend.
+              </div>
+            </div>
+          </div>
         </section>
 
       </div>
@@ -6899,9 +7054,15 @@
           const paths = Object.keys(spec?.paths || {});
           canonicalCapabilities.hasList = paths.includes("/api/canonical/entities");
           canonicalCapabilities.hasDetail = paths.includes("/api/canonical/entities/{canonical_id}");
-          canonicalCapabilities.hasLookup = paths.includes("/api/canonical/mappings") || paths.includes("/api/canonical/lookup");
-
+          canonicalCapabilities.hasByCode = paths.includes("/api/canonical/entities/by-code/{canonical_code}");
+          canonicalCapabilities.hasProvenance = paths.includes("/api/canonical/entities/{canonical_id}/provenance");
+          canonicalCapabilities.hasMappings = paths.includes("/api/canonical/mappings");
+          canonicalCapabilities.hasLookup = canonicalCapabilities.hasMappings || paths.includes("/api/canonical/lookup");
           canonicalCapabilities.hasSourceLinks = paths.some((p) => p.includes("/canonical/source-records/") && p.includes("/links"));
+          canonicalCapabilities.hasEntityHistory = paths.includes("/api/canonical/entities/{canonical_id}/history");
+          canonicalCapabilities.hasExportEndpoint = paths.includes("/api/canonical/export") || paths.some((p) => p.includes("/crosswalk/exports"));
+          const mappingParams = spec?.paths?.["/api/canonical/mappings"]?.get?.parameters || [];
+          canonicalCapabilities.hasAsOfParam = mappingParams.some((p) => p?.name === "as_of");
         }
       } catch (_) {}
       canonicalCapabilities.checked = true;
@@ -6910,26 +7071,59 @@
 
     function updateCanonicalCapabilityUI() {
       const epBadge = document.getElementById("canonical-endpoint-badge");
-      const banner = document.getElementById("canonical-blocker-banner");
+      const banner = document.getElementById("canonical-blocker-banner") || document.getElementById("canonical-capability-banner");
       const lookupTag = document.getElementById("canonical-lookup-status-tag");
+      const rolePill = document.getElementById("w09-canonical-role-pill");
+      const asOfBadge = document.getElementById("w09-as-of-badge");
+
+      if (rolePill) {
+        if (!isLiveApiMode) {
+          rolePill.textContent = "Chế độ Mock (Chỉ minh họa UI)";
+        } else {
+          const payload = decodeJwtPayload(getApproverToken());
+          if (!payload) {
+            rolePill.textContent = "Chưa gắn JWT (API sẽ trả 401)";
+          } else {
+            const roles = Array.isArray(payload.roles) ? payload.roles.join(", ") : "NO_ROLE";
+            rolePill.textContent = `JWT: ${payload.username || payload.sub} • [${roles}]`;
+          }
+        }
+      }
+
+      if (typeof resetW09TransientStateOnModeChange === "function") {
+        resetW09TransientStateOnModeChange();
+      }
+      if (typeof updateW09ExportControlsForMode === "function") {
+        updateW09ExportControlsForMode();
+      }
+
+      if (asOfBadge) {
+        asOfBadge.textContent = !isLiveApiMode
+          ? "Mock Mode: Lọc lịch sử minh họa"
+          : (canonicalCapabilities.hasAsOfParam
+            ? "Live API: Hỗ trợ tham số as_of"
+            : "Partial (W09): Server chưa mở as_of — lọc trên lịch sử SCD2 đã tải");
+      }
+
       if (!isLiveApiMode) {
-        if (epBadge) epBadge.textContent = "Mock Adapter (w08-canonical-history-demo)";
+        if (epBadge) epBadge.textContent = "Mock Adapter (Minh họa UI — không thay thế Live)";
         if (lookupTag) lookupTag.textContent = "Chế độ Mock (không thay thế nghiệm thu Live)";
         if (banner) {
           banner.classList.remove("hidden");
-          banner.innerHTML = `<i class="fa-solid fa-flask mr-1.5"></i><strong>Chế độ Mock Adapter:</strong> Hiển thị dữ liệu minh họa Canonical Identity &amp; 9 cột Canonical Membership History (chỉ bật thủ công, không phải nghiệm thu tích hợp Live).`;
+          banner.innerHTML = `<i class="fa-solid fa-flask mr-1.5"></i><strong>Chế độ Mock Adapter:</strong> Chỉ hiển thị dữ liệu minh họa Canonical Lookup &amp; Crosswalk. Chức năng <strong>Versioned Crosswalk Export</strong> bị khóa ở chế độ Mock (không tự tạo CSV từ Mock).`;
         }
         return;
       }
-      if (epBadge) epBadge.textContent = "LIVE: GET /api/canonical/entities (+ /{id})";
+
+      if (epBadge) epBadge.textContent = "LIVE: /api/canonical/entities + /mappings + /provenance";
       if (lookupTag) {
-        lookupTag.textContent = canonicalCapabilities.hasLookup
-          ? "Live API PR #27: /api/canonical/mappings sẵn sàng"
-          : "Blocker: chưa mở endpoint lookup";
+        lookupTag.textContent = canonicalCapabilities.hasMappings
+          ? "Live API Ready: /entities/{id} • /by-code/{code} • /mappings • /provenance"
+          : "Partial: Đang dùng danh sách Canonical Entities";
       }
       if (banner) {
         banner.classList.remove("hidden");
-        banner.textContent = "Registry W07 · metadata_only. Migration 0016 đã tích hợp. Lịch sử lấy từ chi tiết thực thể. API History W08 và quyền xem lý do chưa được tích hợp.";
+        banner.innerHTML = `<i class="fa-solid fa-circle-info mr-1.5"></i><strong>Trạng thái tích hợp W09 (baseline main):</strong> Canonical Registry &amp; Lookup (<code class="font-mono">/entities</code>, <code class="font-mono">/by-code</code>, <code class="font-mono">/mappings</code>, <code class="font-mono">/provenance</code>, <code class="font-mono">/links</code>) đã <strong>Ready (metadata_only)</strong>. W08 Correction Live API (<code class="font-mono">PR #33</code>), tham số server <code class="font-mono">as_of</code> và Governance Export (<code class="font-mono">/api/canonical/export</code> trả 403 fail-closed) đang ở trạng thái <strong>Partial / Blocked</strong>.`;
       }
     }
 
@@ -7331,16 +7525,367 @@
       modal.classList.remove("flex");
     }
 
+    /* ==================== W09 LOOKUP, TEMPORAL CROSSWALK & VERSIONED EXPORT (KAN-94) ==================== */
+    let W09_CROSSWALK_ROWS = [];
+    let W09_CROSSWALK_CONTEXT = null;
+    let W09_CROSSWALK_AS_OF = "";
+    let W09_EXPORT_MANIFESTS = [];
+    let W09_LAST_RENDERED_MODE = null;
+
+    const UUID_REGEX_W09 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+    function resetW09TransientStateOnModeChange() {
+      if (W09_LAST_RENDERED_MODE === isLiveApiMode) return;
+      W09_LAST_RENDERED_MODE = isLiveApiMode;
+      W09_CROSSWALK_ROWS = [];
+      W09_CROSSWALK_CONTEXT = null;
+      W09_CROSSWALK_AS_OF = "";
+      W09_EXPORT_MANIFESTS = [];
+      const lookupBox = document.getElementById("canonical-lookup-result");
+      if (lookupBox) { lookupBox.classList.add("hidden"); lookupBox.innerHTML = ""; }
+      const cwCur = document.getElementById("w09-crosswalk-current");
+      if (cwCur) cwCur.innerHTML = `<div class="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-5 text-center text-slate-500">Đã chuyển nguồn dữ liệu (${isLiveApiMode ? "Live FastAPI" : "Mock Adapter"}) — không trộn lẫn kết quả cũ. Hãy thực hiện tra cứu mới.</div>`;
+      const cwHist = document.getElementById("w09-crosswalk-history");
+      if (cwHist) cwHist.innerHTML = `<div class="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-4 text-center text-slate-400">Chưa có dữ liệu lịch sử trong phiên hiện tại.</div>`;
+      const cwNotice = document.getElementById("w09-crosswalk-notice");
+      if (cwNotice) { cwNotice.classList.add("hidden"); cwNotice.innerHTML = ""; }
+      const cCnt = document.getElementById("w09-crosswalk-current-count");
+      if (cCnt) cCnt.textContent = "0 dòng";
+      const hCnt = document.getElementById("w09-crosswalk-history-count");
+      if (hCnt) hCnt.textContent = "0 dòng";
+      const expFb = document.getElementById("w09-export-feedback");
+      if (expFb) { expFb.classList.add("hidden"); expFb.innerHTML = ""; }
+      const expSup = document.getElementById("w09-export-superseded-warning");
+      if (expSup) { expSup.classList.add("hidden"); expSup.innerHTML = ""; }
+      const expBox = document.getElementById("w09-export-manifest-container");
+      if (expBox) expBox.innerHTML = `<div class="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-5 text-center text-slate-500">${isLiveApiMode ? "Bấm <strong>Tải Export Manifests</strong> hoặc <strong>Yêu cầu Approved Crosswalk Export</strong> để gọi Live API từ Backend." : "Chức năng Export bị khóa ở chế độ Mock (không tự sinh CSV từ Mock)."}</div>`;
+    }
+
+    function updateW09ExportControlsForMode() {
+      const lockBox = document.getElementById("w09-export-mock-lock");
+      const reqBtn = document.getElementById("btn-w09-request-export");
+      const loadBtn = document.getElementById("btn-w09-load-exports");
+      const badge = document.getElementById("w09-export-status-badge");
+      if (!isLiveApiMode) {
+        lockBox?.classList.remove("hidden");
+        if (reqBtn) reqBtn.disabled = true;
+        if (loadBtn) loadBtn.disabled = true;
+        if (badge) badge.textContent = "LOCKED IN MOCK (Cấm tự tạo Export Mock)";
+      } else {
+        lockBox?.classList.add("hidden");
+        if (reqBtn) reqBtn.disabled = false;
+        if (loadBtn) loadBtn.disabled = false;
+        if (badge) badge.textContent = "LIVE API: POST /api/canonical/export & GET /downloads";
+      }
+    }
+
+    function extractApiErrorMessage(errBody, fallbackText) {
+      if (!errBody) return fallbackText;
+      if (typeof errBody === "string") return errBody;
+      if (typeof errBody.detail === "string") return errBody.detail;
+      if (errBody.detail && typeof errBody.detail === "object" && !Array.isArray(errBody.detail)) {
+        const code = errBody.detail.code ? `[${errBody.detail.code}] ` : "";
+        return `${code}${errBody.detail.message || JSON.stringify(errBody.detail)}`;
+      }
+      if (Array.isArray(errBody.detail)) {
+        return errBody.detail.map((d) => `${(d.loc || []).join(".")}: ${d.msg || ""}`).join("; ");
+      }
+      return fallbackText;
+    }
+
+    function renderW09HttpErrorBox(status, message, endpoint) {
+      const titles = {
+        401: "401 Unauthorized — Yêu cầu xác thực JWT",
+        403: "403 Forbidden — Ngoài phạm vi truy cập hoặc Governance Fail-Closed",
+        404: "404 Not Found — Không tìm thấy thực thể / liên kết khớp tiêu chí",
+        409: "409 Conflict — Phát hiện xung đột hoặc bất thường dữ liệu Active Mapping",
+        422: "422 Validation Error — Tham số tra cứu chưa đúng Contract",
+      };
+      const title = titles[status] || (status ? `HTTP ${status} Error` : "Lỗi kết nối Live API");
+      return `
+        <div class="rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 p-3.5 text-rose-900 dark:text-rose-200 space-y-1" data-w09-http-error="${escHtml(String(status || "NETWORK"))}">
+          <div class="font-bold flex items-center gap-1.5"><i class="fa-solid fa-circle-xmark text-rose-600"></i>${escHtml(title)}</div>
+          <div class="font-mono text-[11px] break-all">${escHtml(message)}</div>
+          <div class="text-[11px] text-rose-700 dark:text-rose-300">Endpoint: <code class="font-mono">${escHtml(endpoint)}</code> • Frontend <strong>không tự fallback sang Mock</strong> và không hiển thị dữ liệu ngoài phạm vi quyền.</div>
+        </div>`;
+    }
+
+    function classifyMembershipUsability(link, parentEntityStatus = null) {
+      const st = String(link?.status || link?.membership_status || "UNRESOLVED").toUpperCase();
+      const entSt = String(link?.canonical_status || parentEntityStatus || "ACTIVE").toUpperCase();
+      const stale = Boolean(link?.has_stale_source_since_activation);
+      const validTo = link?.valid_to;
+      const isClosed = Boolean(validTo);
+      const activeFlag = link?.is_active_link !== undefined ? Boolean(link.is_active_link) : (st === "USABLE" && !isClosed);
+
+      if (st === "HELD") return { usableCurrent: false, bucket: "HELD", reason: "Membership đang HELD — không được dùng làm identity hiện tại." };
+      if (st === "SUPERSEDED") return { usableCurrent: false, bucket: "SUPERSEDED", reason: "Membership đã bị SUPERSEDED (lịch sử)." };
+      if (st === "RETRACTED") return { usableCurrent: false, bucket: "RETRACTED", reason: "Membership đã bị RETRACTED (đã thu hồi)." };
+      if (stale) return { usableCurrent: false, bucket: "STALE", reason: "Bản ghi nguồn đã thay đổi sau kích hoạt (STALE) — không coi là identity hiện tại hợp lệ." };
+      if (isClosed || !activeFlag) return { usableCurrent: false, bucket: "HISTORICAL", reason: "Liên kết đã hết hiệu lực (valid_to != null)." };
+      if (["RETIRED", "MERGED", "SPLIT", "ARCHIVED", "PROPOSED", "REJECTED", "HELD"].includes(entSt)) {
+        return { usableCurrent: false, bucket: entSt, reason: `Canonical Entity đang ở trạng thái ${entSt}, không phải ACTIVE.` };
+      }
+      if (st === "USABLE") return { usableCurrent: true, bucket: "ACTIVE_USABLE", reason: "Đang hiệu lực (USABLE • ACTIVE)." };
+      return { usableCurrent: false, bucket: "UNRESOLVED", reason: `Trạng thái ${st} chưa đủ điều kiện sử dụng hiện tại.` };
+    }
+
+    function w09StatusBadge(code) {
+      const c = String(code || "UNRESOLVED").toUpperCase();
+      const map = {
+        ACTIVE: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-300",
+        ACTIVE_USABLE: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-300",
+        USABLE: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-300",
+        HELD: "bg-orange-100 text-orange-900 dark:bg-orange-950/60 dark:text-orange-200 border-orange-300",
+        STALE: "bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200 border-amber-300",
+        SUPERSEDED: "bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200 border-slate-300",
+        RETRACTED: "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-200 border-rose-300",
+        RETIRED: "bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200 border-slate-400",
+        MERGED: "bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200 border-indigo-300",
+        SPLIT: "bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-200 border-purple-300",
+        UNRESOLVED: "bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200 border-amber-300",
+        UNMAPPED: "bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200 border-amber-300",
+        HISTORICAL_ONLY: "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-300",
+      };
+      const cls = map[c] || "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200 border-slate-300";
+      return `<span class="font-mono text-[10px] font-bold px-2 py-0.5 rounded border ${cls}">${escHtml(c)}</span>`;
+    }
+
+    function buildW09CrosswalkRowsFromLinks(links, fallbackEntity = null) {
+      const list = Array.isArray(links) ? links : [];
+      return list.map((m, idx) => {
+        const cls = classifyMembershipUsability(m, fallbackEntity?.status);
+        const sys = m.source_system_code || m.source_system || "—";
+        const skey = m.source_key || "—";
+        const srcId = m.source_record_id || "—";
+        const pinnedNum = m.pinned_version?.version_number ?? m.record_version ?? null;
+        const pinnedId = m.pinned_source_record_version_id || m.pinned_version?.version_id || "—";
+        const latestNum = m.latest_version?.version_number ?? null;
+        const canCode = m.canonical_code || fallbackEntity?.canonical_code || m.canonical_entity_id || fallbackEntity?.id || "—";
+        const canId = m.canonical_entity_id || fallbackEntity?.id || "—";
+        const mapVer = m.mapping_version ?? (m.membership_id ? `M-${String(m.membership_id).slice(0, 8)}` : `v${idx + 1}`);
+        return {
+          membership_id: m.membership_id || `row-${idx + 1}`,
+          mapping_version: String(mapVer),
+          source_system_code: sys,
+          source_key: skey,
+          source_record_id: srcId,
+          entity_type: m.entity_type || fallbackEntity?.entity_type || "—",
+          pinned_version_number: pinnedNum !== null ? `v${pinnedNum}` : "—",
+          pinned_version_id: pinnedId,
+          latest_version_number: latestNum !== null ? `v${latestNum}` : null,
+          canonical_code: canCode,
+          canonical_entity_id: canId,
+          canonical_status: m.canonical_status || fallbackEntity?.status || "ACTIVE",
+          status: String(m.status || m.membership_status || "UNRESOLVED").toUpperCase(),
+          is_active_link: Boolean(m.is_active_link),
+          has_stale_source: Boolean(m.has_stale_source_since_activation),
+          valid_from: m.valid_from || m.created_at || "—",
+          valid_to: m.valid_to || null,
+          review_decision_id: m.review_decision_id || "—",
+          usable_current: cls.usableCurrent,
+          usability_bucket: cls.bucket,
+          usability_reason: cls.reason,
+        };
+      });
+    }
+
+    function renderW09CrosswalkTable(rows, emptyMsg, tableId) {
+      if (!rows.length) {
+        return `<div class="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-4 text-center text-slate-400">${escHtml(emptyMsg)}</div>`;
+      }
+      return `
+        <div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+          <table id="${escHtml(tableId)}" class="w-full text-left text-[11px] border-collapse">
+            <thead>
+              <tr class="bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                <th class="p-2.5 font-semibold whitespace-nowrap">Source Record (System:Key &amp; ID)</th>
+                <th class="p-2.5 font-semibold whitespace-nowrap">Source Version (Traceability)</th>
+                <th class="p-2.5 font-semibold whitespace-nowrap">Canonical Entity</th>
+                <th class="p-2.5 font-semibold whitespace-nowrap">Mapping Version</th>
+                <th class="p-2.5 font-semibold whitespace-nowrap">Valid From → Valid To</th>
+                <th class="p-2.5 font-semibold whitespace-nowrap">Trạng thái</th>
+                <th class="p-2.5 font-semibold whitespace-nowrap">Approval Reference</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+              ${rows.map((r) => `
+                <tr class="hover:bg-slate-50/80 dark:hover:bg-slate-800/40" data-crosswalk-status="${escHtml(r.usability_bucket)}">
+                  <td class="p-2.5">
+                    <div class="font-mono font-semibold text-brand-700 dark:text-brand-300">${escHtml(r.source_system_code)}:${escHtml(r.source_key)} <span class="text-[10px] text-slate-500">(${escHtml(r.entity_type)})</span></div>
+                    <div class="font-mono text-[10px] text-slate-500">record_id: ${escHtml(r.source_record_id)}</div>
+                  </td>
+                  <td class="p-2.5 font-mono">
+                    <div>Pinned: <strong>${escHtml(r.pinned_version_number)}</strong>${r.latest_version_number && r.latest_version_number !== r.pinned_version_number ? ` <span class="text-amber-700 dark:text-amber-300">(Latest: ${escHtml(r.latest_version_number)})</span>` : ""}</div>
+                    <div class="text-[10px] text-slate-500 truncate max-w-[180px]" title="${escHtml(r.pinned_version_id)}">ver_id: ${escHtml(r.pinned_version_id)}</div>
+                  </td>
+                  <td class="p-2.5 font-mono">
+                    <div class="font-bold text-slate-900 dark:text-white">${escHtml(r.canonical_code)}</div>
+                    <div class="text-[10px] text-slate-500 truncate max-w-[180px]" title="${escHtml(r.canonical_entity_id)}">${escHtml(r.canonical_entity_id)}</div>
+                  </td>
+                  <td class="p-2.5 font-mono whitespace-nowrap">${escHtml(r.mapping_version)}</td>
+                  <td class="p-2.5 font-mono text-[10px] whitespace-nowrap">
+                    <div>From: ${escHtml(r.valid_from)}</div>
+                    <div>To: ${escHtml(r.valid_to || "Đang hiệu lực (NULL)")}</div>
+                  </td>
+                  <td class="p-2.5 whitespace-nowrap space-y-1">
+                    <div>${w09StatusBadge(r.status)}${r.has_stale_source ? ` ${w09StatusBadge("STALE")}` : ""}</div>
+                    ${!r.usable_current ? `<div class="text-[10px] text-amber-700 dark:text-amber-300 max-w-[200px] whitespace-normal">${escHtml(r.usability_reason)}</div>` : ""}
+                  </td>
+                  <td class="p-2.5 font-mono text-[10px] text-slate-600 dark:text-slate-300 whitespace-nowrap">${escHtml(r.review_decision_id)}</td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>`;
+    }
+
+    function renderW09TemporalCrosswalk(rows, contextLabel = "") {
+      W09_CROSSWALK_ROWS = Array.isArray(rows) ? rows : [];
+      W09_CROSSWALK_CONTEXT = contextLabel;
+      const curBox = document.getElementById("w09-crosswalk-current");
+      const histBox = document.getElementById("w09-crosswalk-history");
+      const curCnt = document.getElementById("w09-crosswalk-current-count");
+      const histCnt = document.getElementById("w09-crosswalk-history-count");
+      const notice = document.getElementById("w09-crosswalk-notice");
+      if (!curBox || !histBox) return;
+
+      let currentRows = [];
+      let historyRows = [];
+
+      if (W09_CROSSWALK_AS_OF) {
+        const asOfTs = Date.parse(W09_CROSSWALK_AS_OF);
+        W09_CROSSWALK_ROWS.forEach((r) => {
+          const fromTs = Date.parse(r.valid_from);
+          const toTs = r.valid_to ? Date.parse(r.valid_to) : Infinity;
+          const inWindow = !Number.isNaN(asOfTs) && !Number.isNaN(fromTs) && fromTs <= asOfTs && asOfTs < toTs;
+          const usableAtPoint = inWindow && r.status !== "HELD" && r.status !== "RETRACTED" && !r.has_stale_source;
+          if (usableAtPoint) currentRows.push(r);
+          else historyRows.push(r);
+        });
+        if (notice) {
+          notice.classList.remove("hidden");
+          notice.innerHTML = `<i class="fa-solid fa-clock mr-1.5"></i><strong>Lọc Temporal As-Of (${escHtml(W09_CROSSWALK_AS_OF)}):</strong> Hiển thị mapping hiệu lực tại thời điểm đã chọn (loại trừ <code class="font-mono">HELD</code> / <code class="font-mono">RETRACTED</code> / <code class="font-mono">STALE</code> theo Annex C). ${!canonicalCapabilities.hasAsOfParam ? "<em>Ghi chú Partial: thực hiện lọc trên lịch sử SCD2 trả về từ API vì Backend chưa mở query param <code>as_of</code>.</em>" : ""}`;
+        }
+      } else {
+        currentRows = W09_CROSSWALK_ROWS.filter((r) => r.usable_current);
+        historyRows = W09_CROSSWALK_ROWS.filter((r) => !r.usable_current);
+        const blockedCount = historyRows.filter((r) => ["HELD", "STALE", "SUPERSEDED", "RETRACTED"].includes(r.usability_bucket)).length;
+        if (notice) {
+          if (blockedCount > 0) {
+            notice.classList.remove("hidden");
+            notice.innerHTML = `<i class="fa-solid fa-shield-halved mr-1.5"></i><strong>Bảo vệ Identity hiện tại:</strong> Đã tự động tách <strong>${blockedCount}</strong> mapping ở trạng thái <code class="font-mono">HELD / STALE / SUPERSEDED / RETRACTED</code> xuống bảng Lịch sử — không hiển thị như identity hiện tại có thể sử dụng.`;
+          } else {
+            notice.classList.add("hidden");
+          }
+        }
+      }
+
+      if (curCnt) curCnt.textContent = `${currentRows.length} dòng`;
+      if (histCnt) histCnt.textContent = `${historyRows.length} dòng`;
+      curBox.innerHTML = renderW09CrosswalkTable(
+        currentRows,
+        "Không có mapping hiện tại nào đủ điều kiện sử dụng (USABLE & ACTIVE & không HELD/STALE).",
+        "w09-crosswalk-current-table",
+      );
+      histBox.innerHTML = renderW09CrosswalkTable(
+        historyRows,
+        "Không có mapping lịch sử hoặc bị tạm giữ nào.",
+        "w09-crosswalk-history-table",
+      );
+    }
+
+    function applyW09CrosswalkAsOf() {
+      const raw = String(document.getElementById("w09-crosswalk-as-of")?.value || "").trim();
+      if (!raw) {
+        W09_CROSSWALK_AS_OF = "";
+      } else {
+        const dt = new Date(raw);
+        W09_CROSSWALK_AS_OF = Number.isNaN(dt.getTime()) ? raw : dt.toISOString();
+      }
+      renderW09TemporalCrosswalk(W09_CROSSWALK_ROWS, W09_CROSSWALK_CONTEXT || "");
+    }
+
+    function clearW09CrosswalkAsOf() {
+      const inp = document.getElementById("w09-crosswalk-as-of");
+      if (inp) inp.value = "";
+      W09_CROSSWALK_AS_OF = "";
+      renderW09TemporalCrosswalk(W09_CROSSWALK_ROWS, W09_CROSSWALK_CONTEXT || "");
+    }
+
+    function renderW09RedirectRetirementBanner(detail) {
+      const red = detail?.redirect_info;
+      const isRetired = Boolean(detail?.retired_at || detail?.retirement_reason || ["RETIRED", "MERGED", "SPLIT", "ARCHIVED"].includes(String(detail?.status || "").toUpperCase()));
+      if (!red?.has_redirect && !isRetired) return "";
+      return `
+        <div id="w09-redirect-retirement-banner" class="rounded-xl border-2 border-indigo-300 dark:border-indigo-700 bg-indigo-50/80 dark:bg-indigo-950/40 p-3.5 text-indigo-950 dark:text-indigo-100 space-y-1">
+          <div class="font-bold flex items-center gap-1.5">
+            <i class="fa-solid fa-route text-indigo-600"></i>
+            Thông tin Redirect / Retirement từ Backend (auto_followed = ${escHtml(String(Boolean(red?.auto_followed)))})
+          </div>
+          <div>Trạng thái thực thể: ${w09StatusBadge(detail?.status)} ${detail?.retired_at ? `• Đóng hiệu lực lúc: <code class="font-mono">${escHtml(detail.retired_at)}</code>` : ""}</div>
+          ${detail?.retirement_reason ? `<div>Lý do đóng / chuyển hướng: <strong>${escHtml(detail.retirement_reason)}</strong></div>` : ""}
+          ${red?.has_redirect ? `
+            <div class="font-mono text-[11px]">
+              Chuyển hướng tới: <strong>${escHtml(red.target_canonical_code || red.redirect_to_canonical_id || "—")}</strong>
+              (${escHtml(red.target_status || "UNKNOWN")} • accessible=${escHtml(String(red.target_accessible ?? "unknown"))})
+              ${red.anomaly ? `<span class="text-rose-700 dark:text-rose-300 ml-1">• Anomaly: ${escHtml(red.anomaly)}</span>` : ""}
+            </div>` : ""}
+        </div>`;
+    }
+
+    function renderW09ProvenancePanel(prov) {
+      if (!prov) return "";
+      const fields = Array.isArray(prov.field_provenance) ? prov.field_provenance : [];
+      if (!fields.length) {
+        return `<div class="rounded-lg border border-slate-200 dark:border-slate-800 p-3 text-[11px] text-slate-500">Backend trả về <code>field_provenance: []</code> (chưa có trường provenance metadata nào).</div>`;
+      }
+      return `
+        <div class="space-y-1.5" id="w09-lookup-provenance-panel">
+          <div class="font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-between gap-2">
+            <span><i class="fa-solid fa-diagram-project text-cyan-600 mr-1"></i>Field Provenance Metadata (${fields.length} trường)</span>
+            <span class="font-mono text-[10px] text-emerald-700 dark:text-emerald-300">metadata_only=true • field_value_redacted=true</span>
+          </div>
+          <div class="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+            <table class="w-full text-left text-[11px] border-collapse">
+              <thead>
+                <tr class="bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                  <th class="p-2">Field Name</th>
+                  <th class="p-2">Precedence Rule</th>
+                  <th class="p-2">Current / Valid</th>
+                  <th class="p-2">Nguồn gốc (Source System : Key • Version)</th>
+                  <th class="p-2">Decision Ref</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                ${fields.map((f) => {
+                  const srcs = Array.isArray(f.provenance_sources) ? f.provenance_sources : [];
+                  return `
+                    <tr>
+                      <td class="p-2 font-mono font-semibold">${escHtml(f.field_name)}</td>
+                      <td class="p-2 font-mono text-[10px]">${escHtml(f.precedence_rule || "—")}</td>
+                      <td class="p-2 font-mono text-[10px]">${f.is_current ? "CURRENT" : "HISTORICAL"} (${escHtml(f.valid_from || "—")})</td>
+                      <td class="p-2 font-mono text-[10px]">${srcs.length ? srcs.map((s) => `${escHtml(s.source_system_code || "SRC")}:${escHtml(s.source_key || s.source_record_id)} (v${escHtml(String(s.version_number ?? "?"))} • ${escHtml(s.provenance_type || "")})`).join("<br/>") : "—"}</td>
+                      <td class="p-2 font-mono text-[10px]">${escHtml(f.review_decision_id || "—")}</td>
+                    </tr>`;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+    }
+
     async function runCanonicalLookup() {
       const idQ = String(document.getElementById("canonical-lookup-id")?.value || "").trim();
       const sysQ = String(document.getElementById("canonical-lookup-system")?.value || "").trim();
+      const typeQ = String(document.getElementById("canonical-lookup-entity-type")?.value || "").trim();
       const keyQ = String(document.getElementById("canonical-lookup-key")?.value || "").trim();
+      const includeHist = Boolean(document.getElementById("canonical-lookup-include-historical")?.checked);
       const box = document.getElementById("canonical-lookup-result");
       if (!box) return;
 
       if (!idQ && !keyQ) {
         box.classList.remove("hidden");
-        box.innerHTML = `<div class="rounded-lg border border-amber-200 bg-amber-50 dark:bg-amber-950/30 p-2.5 text-amber-800 dark:text-amber-200">Nhập Canonical ID/Code hoặc Source Key để thực hiện tra cứu.</div>`;
+        box.innerHTML = `<div class="rounded-lg border border-amber-200 bg-amber-50 dark:bg-amber-950/30 p-2.5 text-amber-800 dark:text-amber-200">Nhập <strong>Canonical ID / Code</strong> hoặc đầy đủ bộ 3 <strong>Source System + Entity Type + Source Key</strong> để tra cứu.</div>`;
         return;
       }
 
@@ -7349,46 +7894,415 @@
         const hit = MOCK_CANONICAL_W07.find((e) => {
           if (idQ && (String(e.canonical_code).toLowerCase().includes(idQ.toLowerCase()) || String(e.id).toLowerCase() === idQ.toLowerCase())) return true;
           if (keyQ && Array.isArray(e.source_records)) {
-            return e.source_records.some((r) => (!sysQ || r.source_system === sysQ) && String(r.source_key).toLowerCase() === keyQ.toLowerCase());
+            return e.source_records.some((r) => (!sysQ || r.source_system === sysQ) && (!typeQ || String(e.entity_type).toUpperCase() === typeQ) && String(r.source_key).toLowerCase() === keyQ.toLowerCase());
           }
           return false;
         });
-        box.innerHTML = hit
-          ? `<div class="rounded-lg border border-emerald-200 bg-emerald-50/70 dark:bg-emerald-950/30 p-3 flex items-center justify-between gap-2"><div><span class="font-mono font-bold">[MOCK] ${escHtml(hit.canonical_code)}</span> • ${canonicalStatusBadgeHtml(normalizeCanonicalStatus(hit))} • ${escHtml(hit.display_name || "")}</div><button onclick="openCanonicalDetailModal('${escHtml(hit.id)}')" class="btn-outline px-2.5 py-1 rounded text-[11px]">Xem Provenance</button></div>`
-          : `<div class="rounded-lg border border-slate-200 dark:border-slate-700 p-2.5 text-slate-600 dark:text-slate-300">[MOCK] Không tìm thấy Canonical Entity khớp tiêu chí tra cứu.</div>`;
+        if (!hit) {
+          box.innerHTML = `<div class="rounded-lg border border-slate-200 dark:border-slate-700 p-3 text-slate-600 dark:text-slate-300">[MOCK] Không tìm thấy Canonical Entity khớp tiêu chí (UNRESOLVED).</div>`;
+          renderW09TemporalCrosswalk([], "Mock Empty");
+          return;
+        }
+        const cwRows = buildW09CrosswalkRowsFromLinks(hit.source_records || [], hit);
+        renderW09TemporalCrosswalk(cwRows, `[MOCK] ${hit.canonical_code}`);
+        const normSt = normalizeCanonicalStatus(hit);
+        const usableNow = cwRows.some((r) => r.usable_current);
+        box.innerHTML = `
+          <div class="rounded-xl border border-purple-200 dark:border-purple-800 bg-purple-50/60 dark:bg-purple-950/30 p-3.5 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-mono font-bold text-slate-900 dark:text-white">[MOCK] ${escHtml(hit.canonical_code)}</span>
+                ${w09StatusBadge(normSt)}
+                ${usableNow ? w09StatusBadge("ACTIVE_USABLE") : `<span class="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">KHÔNG PHẢI IDENTITY HIỆN TẠI HỢP LỆ</span>`}
+              </div>
+              <button onclick="openCanonicalDetailModal('${escHtml(hit.id)}')" class="btn-outline px-2.5 py-1 rounded text-[11px]">Mở Lịch sử 9 cột</button>
+            </div>
+            <div class="text-[11px] text-slate-600 dark:text-slate-300">Đã đồng bộ ${cwRows.length} bản ghi xuống bảng <strong>Temporal Crosswalk Visualization</strong> bên dưới (Mock Minh họa — không tính nghiệm thu Live).</div>
+          </div>`;
         return;
       }
 
       await probeCanonicalCapabilities();
-      if (canonicalCapabilities.hasLookup) {
-        box.innerHTML = `<div class="p-2 text-slate-500"><i class="fa-solid fa-spinner fa-spin mr-1"></i>Đang gọi GET /api/canonical/lookup...</div>`;
+      const headers = { Accept: "application/json" };
+      const token = typeof getApproverToken === "function" ? getApproverToken() : "";
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+
+      // Mode A: Lookup by Canonical ID (UUID) or Canonical Code
+      if (idQ) {
+        const isUuid = UUID_REGEX_W09.test(idQ);
+        const endpoint = isUuid
+          ? `/api/canonical/entities/${encodeURIComponent(idQ)}`
+          : `/api/canonical/entities/by-code/${encodeURIComponent(idQ)}`;
+        box.innerHTML = `<div class="p-3 text-slate-500"><i class="fa-solid fa-spinner fa-spin mr-1.5 text-cyan-600"></i>Đang gọi Live API <code class="font-mono">${escHtml(endpoint)}</code>...</div>`;
         try {
-          const qs = new URLSearchParams();
-          if (idQ) qs.set("canonical_id", idQ);
-          if (sysQ) qs.set("source_system", sysQ);
-          if (keyQ) qs.set("source_key", keyQ);
-          const headers = { Accept: "application/json" };
-          const token = typeof getApproverToken === "function" ? getApproverToken() : "";
-          if (token) headers["Authorization"] = `Bearer ${token}`;
-          const res = await fetch(`/api/canonical/lookup?${qs.toString()}`, { headers, cache: "no-store" });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const data = await res.json();
-          box.innerHTML = `<pre class="rounded-lg bg-slate-900 text-emerald-300 p-3 overflow-x-auto font-mono text-[11px]">${escHtml(JSON.stringify(data, null, 2))}</pre>`;
+          const res = await fetch(endpoint, { headers, cache: "no-store" });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            box.innerHTML = renderW09HttpErrorBox(res.status, extractApiErrorMessage(data, res.statusText), endpoint);
+            renderW09TemporalCrosswalk([], "");
+            return;
+          }
+
+          let provData = null;
+          if (canonicalCapabilities.hasProvenance && data.id) {
+            try {
+              const pRes = await fetch(`/api/canonical/entities/${encodeURIComponent(data.id)}/provenance?current_only=false`, { headers, cache: "no-store" });
+              if (pRes.ok) provData = await pRes.json();
+            } catch (_) {}
+          }
+
+          const cwRows = buildW09CrosswalkRowsFromLinks(data.memberships || [], data);
+          renderW09TemporalCrosswalk(cwRows, data.canonical_code || data.id);
+          const usableCount = cwRows.filter((r) => r.usable_current).length;
+          const nonUsableCount = cwRows.length - usableCount;
+          const warnings = Array.isArray(data.consistency_warnings) ? data.consistency_warnings : [];
+
+          box.innerHTML = `
+            <div id="w09-lookup-result-card" class="rounded-xl border border-cyan-200 dark:border-cyan-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="font-mono text-sm font-bold text-slate-900 dark:text-white">${escHtml(data.canonical_code || data.id)}</span>
+                  <span class="font-mono text-[10px] px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800">${escHtml(data.entity_type || "—")}</span>
+                  ${w09StatusBadge(data.status)}
+                  ${usableCount > 0 ? w09StatusBadge("ACTIVE_USABLE") : `<span class="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">KHÔNG CÓ ACTIVE USABLE MEMBERSHIP</span>`}
+                  <span class="font-mono text-[10px] px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">metadata_only=${escHtml(String(Boolean(data.metadata_only)))}</span>
+                </div>
+                <button onclick="openCanonicalDetailModal('${escHtml(data.id)}')" class="btn-outline px-2.5 py-1 rounded text-[11px] font-semibold">Mở Lịch sử 9 cột</button>
+              </div>
+
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px]">
+                <div class="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
+                  <div class="text-[10px] uppercase text-slate-400">Canonical UUID</div>
+                  <div class="font-mono break-all text-slate-800 dark:text-slate-200 mt-0.5">${escHtml(data.id || "—")}</div>
+                </div>
+                <div class="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
+                  <div class="text-[10px] uppercase text-slate-400">Memberships Hiệu lực / Lịch sử-Tạm giữ</div>
+                  <div class="font-mono font-bold text-slate-800 dark:text-slate-200 mt-0.5">${usableCount} usable / ${nonUsableCount} non-usable (tổng ${cwRows.length})</div>
+                </div>
+                <div class="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
+                  <div class="text-[10px] uppercase text-slate-400">Contract &amp; Cập nhật</div>
+                  <div class="font-mono text-slate-800 dark:text-slate-200 mt-0.5">${escHtml(data.contract_status || "LIVE")} • ${escHtml(data.updated_at || "—")}</div>
+                </div>
+              </div>
+
+              ${renderW09RedirectRetirementBanner(data)}
+
+              ${warnings.length ? `
+                <div class="rounded-lg border border-orange-200 bg-orange-50 dark:bg-orange-950/30 p-3 text-orange-900 dark:text-orange-200 text-[11px]">
+                  <strong>Consistency Warnings:</strong> ${warnings.map((w) => `${escHtml(w.code || "WARN")}: ${escHtml(w.message || "")}`).join(" • ")}
+                </div>` : ""}
+
+              ${renderW09ProvenancePanel(provData)}
+            </div>`;
         } catch (err) {
-          box.innerHTML = `<div class="rounded-lg border border-rose-200 bg-rose-50 dark:bg-rose-950/30 p-2.5 text-rose-800 dark:text-rose-200">Canonical Lookup API trả lỗi: ${escHtml(err?.message || "Unknown error")} (không fallback sang Mock).</div>`;
+          box.innerHTML = renderW09HttpErrorBox(0, err?.message || "Network error", endpoint);
+          renderW09TemporalCrosswalk([], "");
         }
         return;
       }
 
-      // Live API lookup endpoint not yet merged on main: be transparent + filter loaded Live entities by Canonical ID/Code
-      const localHits = CANONICAL_ENTITIES.filter((e) =>
-        idQ && (String(e.canonical_code || "").toLowerCase().includes(idQ.toLowerCase()) || String(e.id || "").toLowerCase().includes(idQ.toLowerCase()))
-      );
-      box.innerHTML = `
-        <div class="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 p-3 space-y-1.5 text-amber-900 dark:text-amber-200">
-          <div><i class="fa-solid fa-circle-info mr-1"></i><strong>Blocker W07:</strong> Endpoint <code class="font-mono">GET /api/canonical/lookup</code> chưa được mở trên Backend <code class="font-mono">main</code>.</div>
-          <div>Kết quả đối chiếu tạm trên danh sách Live <code class="font-mono">GET /api/canonical/entities</code> hiện có (${CANONICAL_ENTITIES.length} thực thể): <strong>${localHits.length} kết quả khớp</strong>${keyQ ? " (tra cứu theo Source Key yêu cầu API Lookup phía Backend)" : ""}.</div>
-        </div>`;
+      // Mode B: Lookup by Source Tuple (source_system_code, entity_type, source_key) or Source Record UUID
+      const qs = new URLSearchParams();
+      if (UUID_REGEX_W09.test(keyQ) && !sysQ && !typeQ) {
+        qs.set("source_record_id", keyQ);
+      } else {
+        if (!sysQ || !typeQ || !keyQ) {
+          box.innerHTML = `<div class="rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/30 p-3 text-amber-900 dark:text-amber-200">Tra cứu theo nguồn trên <code class="font-mono">GET /api/canonical/mappings</code> yêu cầu nhập đủ 3 trường: <strong>Source System</strong>, <strong>Entity Type</strong> (ACCOUNT/CONTACT) và <strong>Source Key</strong> (hoặc dán trực tiếp Source Record UUID vào ô Source Key).</div>`;
+          return;
+        }
+        qs.set("source_system_code", sysQ);
+        qs.set("entity_type", typeQ);
+        qs.set("source_key", keyQ);
+      }
+      qs.set("include_historical", String(includeHist));
+      const endpoint = `/api/canonical/mappings?${qs.toString()}`;
+      box.innerHTML = `<div class="p-3 text-slate-500"><i class="fa-solid fa-spinner fa-spin mr-1.5 text-cyan-600"></i>Đang gọi Live API <code class="font-mono">${escHtml(endpoint)}</code>...</div>`;
+
+      try {
+        const res = await fetch(endpoint, { headers, cache: "no-store" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          box.innerHTML = renderW09HttpErrorBox(res.status, extractApiErrorMessage(data, res.statusText), endpoint);
+          renderW09TemporalCrosswalk([], "");
+          return;
+        }
+
+        const cwRows = buildW09CrosswalkRowsFromLinks(data.entity_links || [], data.active_canonical_entity);
+        renderW09TemporalCrosswalk(cwRows, `${data.source_record?.source_system_code || sysQ}:${data.source_record?.source_key || keyQ}`);
+
+        const usableRows = cwRows.filter((r) => r.usable_current);
+        const activeTarget = usableRows.length ? data.active_canonical_entity : null;
+        const mapStatus = usableRows.length ? "ACTIVE_USABLE" : (data.mapping_status === "UNMAPPED" ? "UNRESOLVED" : (cwRows[0]?.usability_bucket || data.mapping_status || "UNRESOLVED"));
+
+        let detailRedirectHtml = "";
+        let provHtml = "";
+        const targetIdForMeta = data.active_canonical_entity?.canonical_entity_id || cwRows[0]?.canonical_entity_id;
+        if (targetIdForMeta && UUID_REGEX_W09.test(String(targetIdForMeta))) {
+          try {
+            const [dRes, pRes] = await Promise.all([
+              fetch(`/api/canonical/entities/${encodeURIComponent(targetIdForMeta)}`, { headers, cache: "no-store" }),
+              canonicalCapabilities.hasProvenance ? fetch(`/api/canonical/entities/${encodeURIComponent(targetIdForMeta)}/provenance?current_only=false`, { headers, cache: "no-store" }) : Promise.resolve(null),
+            ]);
+            if (dRes?.ok) detailRedirectHtml = renderW09RedirectRetirementBanner(await dRes.json());
+            if (pRes?.ok) provHtml = renderW09ProvenancePanel(await pRes.json());
+          } catch (_) {}
+        }
+
+        const srcMeta = data.source_record || {};
+        const warnings = Array.isArray(data.consistency_warnings) ? data.consistency_warnings : [];
+
+        box.innerHTML = `
+          <div id="w09-lookup-result-card" class="rounded-xl border border-cyan-200 dark:border-cyan-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-mono text-sm font-bold text-slate-900 dark:text-white">${escHtml(srcMeta.source_system_code || sysQ)}:${escHtml(srcMeta.source_key || keyQ)}</span>
+                <span class="font-mono text-[10px] px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800">${escHtml(srcMeta.entity_type || typeQ)}</span>
+                ${w09StatusBadge(mapStatus)}
+                <span class="font-mono text-[10px] px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">metadata_only=${escHtml(String(Boolean(data.metadata_only)))}</span>
+              </div>
+              ${targetIdForMeta ? `<button onclick="openCanonicalDetailModal('${escHtml(targetIdForMeta)}')" class="btn-outline px-2.5 py-1 rounded text-[11px] font-semibold">Mở Lịch sử 9 cột</button>` : ""}
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px]">
+              <div class="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
+                <div class="text-[10px] uppercase text-slate-400">Source Record &amp; Latest Version</div>
+                <div class="font-mono text-slate-800 dark:text-slate-200 mt-0.5">v${escHtml(String(srcMeta.latest_version?.version_number ?? "?"))} • ${escHtml(srcMeta.eligibility_status || srcMeta.status || "—")}</div>
+                <div class="font-mono text-[10px] text-slate-500 truncate">${escHtml(srcMeta.source_record_id || "—")}</div>
+              </div>
+              <div class="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
+                <div class="text-[10px] uppercase text-slate-400">Identity Hiện Tại (Usable)</div>
+                ${activeTarget
+                  ? `<div class="font-mono font-bold text-emerald-700 dark:text-emerald-300 mt-0.5">${escHtml(activeTarget.canonical_code)}</div><div class="font-mono text-[10px] text-slate-500">Valid from: ${escHtml(activeTarget.valid_from || "—")}</div>`
+                  : `<div class="font-semibold text-amber-800 dark:text-amber-300 mt-0.5">Không có identity hiện tại khả dụng (${escHtml(mapStatus)})</div><div class="text-[10px] text-slate-500">HELD / STALE / SUPERSEDED / RETRACTED bị loại khỏi hiện tại.</div>`}
+              </div>
+              <div class="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
+                <div class="text-[10px] uppercase text-slate-400">Tổng liên kết Temporal Crosswalk</div>
+                <div class="font-mono font-bold text-slate-800 dark:text-slate-200 mt-0.5">${usableRows.length} hiện tại • ${cwRows.length - usableRows.length} lịch sử / tạm giữ</div>
+              </div>
+            </div>
+
+            ${detailRedirectHtml}
+            ${warnings.length ? `
+              <div class="rounded-lg border border-orange-200 bg-orange-50 dark:bg-orange-950/30 p-3 text-orange-900 dark:text-orange-200 text-[11px]">
+                <strong>Consistency Warnings:</strong> ${warnings.map((w) => `${escHtml(w.code || "WARN")}: ${escHtml(w.message || "")}`).join(" • ")}
+              </div>` : ""}
+            ${provHtml}
+          </div>`;
+      } catch (err) {
+        box.innerHTML = renderW09HttpErrorBox(0, err?.message || "Network error", endpoint);
+        renderW09TemporalCrosswalk([], "");
+      }
+    }
+
+    function renderW09ExportManifests(manifests) {
+      const box = document.getElementById("w09-export-manifest-container");
+      const supBox = document.getElementById("w09-export-superseded-warning");
+      if (!box) return;
+      const list = Array.isArray(manifests) ? manifests : (manifests ? [manifests] : []);
+      W09_EXPORT_MANIFESTS = list;
+
+      if (!list.length) {
+        supBox?.classList.add("hidden");
+        box.innerHTML = `<div class="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-5 text-center text-slate-500">Backend trả về danh sách Export Manifest rỗng (0 bản ghi trong phạm vi quyền hiện tại).</div>`;
+        return;
+      }
+
+      const supersededList = list.filter((m) => Boolean(m.is_superseded) || String(m.export_status || m.status || "").toUpperCase() === "SUPERSEDED" || String(m.superseded_status || "").toUpperCase() === "SUPERSEDED");
+      if (supBox) {
+        if (supersededList.length) {
+          supBox.classList.remove("hidden");
+          supBox.innerHTML = `
+            <div class="font-bold flex items-center gap-1.5 mb-1">
+              <i class="fa-solid fa-triangle-exclamation text-rose-600"></i>
+              Cảnh báo Export bị Superseded (${supersededList.length} gói export đã hết hiệu lực)
+            </div>
+            <div>Một hoặc nhiều bản Approved Crosswalk Export đã bị đánh dấu <strong>SUPERSEDED</strong> do phát sinh W08 Correction hoặc thay đổi mapping. Không sử dụng bản cũ cho hệ thống đích — hãy yêu cầu tạo bản export mới từ Backend.</div>`;
+        } else {
+          supBox.classList.add("hidden");
+        }
+      }
+
+      box.innerHTML = list.map((m) => {
+        const expId = m.export_id || m.id || "—";
+        const createdAt = m.creation_time || m.created_at || "—";
+        const extractedAt = m.extraction_time || m.extracted_at || "—";
+        const versions = Array.isArray(m.mapping_versions) ? m.mapping_versions.join(", ") : (m.mapping_versions || m.mapping_version || "—");
+        const audience = Array.isArray(m.permitted_audience) ? m.permitted_audience.join(", ") : (m.permitted_audience || m.audience || "—");
+        const coverage = Array.isArray(m.source_coverage) ? m.source_coverage.join(", ") : (typeof m.source_coverage === "object" && m.source_coverage ? JSON.stringify(m.source_coverage) : (m.source_coverage || "—"));
+        const unresolved = m.unresolved_count ?? m.permitted_unresolved_count ?? "Ẩn / ngoài phạm vi";
+        const expStatus = String(m.export_status || m.status || "READY").toUpperCase();
+        const isSup = Boolean(m.is_superseded) || expStatus === "SUPERSEDED" || String(m.superseded_status || "").toUpperCase() === "SUPERSEDED";
+        const supText = isSup ? `SUPERSEDED${m.superseded_reason ? " — " + m.superseded_reason : ""}` : (m.superseded_status || "ACTIVE (Not Superseded)");
+        const dlUrl = m.download_url || m.csv_download_url || "";
+
+        return `
+          <div class="rounded-xl border ${isSup ? "border-rose-300 dark:border-rose-800 bg-rose-50/30 dark:bg-rose-950/20" : "border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"} p-4 space-y-3" data-export-id="${escHtml(expId)}" data-export-superseded="${isSup ? "true" : "false"}">
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-mono font-bold text-slate-900 dark:text-white">Export ID: ${escHtml(expId)}</span>
+                ${w09StatusBadge(expStatus)}
+                ${isSup ? w09StatusBadge("SUPERSEDED") : `<span class="font-mono text-[10px] px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">VALID MANIFEST</span>`}
+              </div>
+              <button onclick="downloadW09ExportCsv('${escHtml(expId)}', '${escHtml(dlUrl)}')"
+                ${!dlUrl ? "disabled" : ""}
+                class="${isSup ? "btn-outline border-rose-300 text-rose-700" : "btn-primary"} px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 ${!dlUrl ? "opacity-50 cursor-not-allowed" : ""}">
+                <i class="fa-solid fa-download"></i>${isSup ? "Tải bản cũ (Đã Superseded)" : "Tải Approved Crosswalk CSV"}
+              </button>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px]">
+              <div class="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
+                <div class="text-[10px] uppercase text-slate-400">Creation Time &amp; Extraction Time</div>
+                <div class="font-mono mt-0.5">Created: ${escHtml(createdAt)}</div>
+                <div class="font-mono text-slate-500">Extracted: ${escHtml(extractedAt)}</div>
+              </div>
+              <div class="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
+                <div class="text-[10px] uppercase text-slate-400">Mapping Versions &amp; Permitted Audience</div>
+                <div class="font-mono mt-0.5">Versions: ${escHtml(String(versions))}</div>
+                <div class="font-mono text-slate-500">Audience: ${escHtml(String(audience))}</div>
+              </div>
+              <div class="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
+                <div class="text-[10px] uppercase text-slate-400">Source Coverage &amp; Unresolved Count</div>
+                <div class="font-mono mt-0.5">Sources: ${escHtml(String(coverage))}</div>
+                <div class="font-mono text-slate-500">Unresolved (permitted): ${escHtml(String(unresolved))}</div>
+              </div>
+            </div>
+            <div class="text-[11px] flex flex-wrap items-center justify-between gap-2 text-slate-600 dark:text-slate-300">
+              <span><strong>Export Status:</strong> <code class="font-mono">${escHtml(expStatus)}</code></span>
+              <span><strong>Superseded Status:</strong> <code class="font-mono ${isSup ? "text-rose-700 dark:text-rose-300 font-bold" : ""}">${escHtml(supText)}</code></span>
+            </div>
+          </div>`;
+      }).join("");
+    }
+
+    async function loadW09ExportManifests() {
+      const fb = document.getElementById("w09-export-feedback");
+      if (!isLiveApiMode) {
+        updateW09ExportControlsForMode();
+        return;
+      }
+      const headers = { Accept: "application/json" };
+      const token = typeof getApproverToken === "function" ? getApproverToken() : "";
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+
+      const endpoint = "/api/canonical/downloads";
+      if (fb) {
+        fb.className = "rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-3 text-xs text-slate-600";
+        fb.innerHTML = `<i class="fa-solid fa-spinner fa-spin mr-1.5 text-cyan-600"></i>Đang tải danh sách Export Manifest từ <code class="font-mono">${endpoint}</code>...`;
+        fb.classList.remove("hidden");
+      }
+
+      try {
+        const res = await fetch(endpoint, { headers, cache: "no-store" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (fb) {
+            fb.className = "text-xs";
+            fb.innerHTML = renderW09HttpErrorBox(res.status, extractApiErrorMessage(data, res.statusText), endpoint);
+            fb.classList.remove("hidden");
+          }
+          renderW09ExportManifests([]);
+          return;
+        }
+        fb?.classList.add("hidden");
+        const items = Array.isArray(data) ? data : (Array.isArray(data.manifests) ? data.manifests : (Array.isArray(data.exports) ? data.exports : (data.export_id ? [data] : [])));
+        renderW09ExportManifests(items);
+      } catch (err) {
+        if (fb) {
+          fb.className = "text-xs";
+          fb.innerHTML = renderW09HttpErrorBox(0, err?.message || "Network error", endpoint);
+          fb.classList.remove("hidden");
+        }
+      }
+    }
+
+    async function requestW09CrosswalkExport() {
+      const fb = document.getElementById("w09-export-feedback");
+      if (!isLiveApiMode) {
+        updateW09ExportControlsForMode();
+        return;
+      }
+      const headers = { "Content-Type": "application/json", Accept: "application/json" };
+      const token = typeof getApproverToken === "function" ? getApproverToken() : "";
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+
+      const pool = val("w09-export-pool") || "ALL";
+      const audience = val("w09-export-audience") || "INTERNAL_SALES";
+      const endpoint = "/api/canonical/export";
+
+      if (fb) {
+        fb.className = "rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-3 text-xs text-slate-600";
+        fb.innerHTML = `<i class="fa-solid fa-spinner fa-spin mr-1.5 text-cyan-600"></i>Đang gửi yêu cầu Approved Crosswalk Export tới <code class="font-mono">POST ${endpoint}</code>...`;
+        fb.classList.remove("hidden");
+      }
+
+      try {
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ entity_pool: pool, permitted_audience: audience, approved_only: true, exclude_held_and_stale: true }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (fb) {
+            fb.className = "text-xs";
+            fb.innerHTML = renderW09HttpErrorBox(res.status, extractApiErrorMessage(data, res.statusText), `POST ${endpoint}`);
+            fb.classList.remove("hidden");
+          }
+          return;
+        }
+        if (fb) {
+          fb.className = "rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 p-3 text-xs text-emerald-900 dark:text-emerald-200";
+          fb.innerHTML = `<i class="fa-solid fa-circle-check mr-1.5"></i>Backend đã tạo Approved Crosswalk Export thành công (Export ID: <code class="font-mono font-bold">${escHtml(data.export_id || data.id || "—")}</code>).`;
+          fb.classList.remove("hidden");
+        }
+        const manifest = data.manifest || data;
+        const nextList = [manifest, ...W09_EXPORT_MANIFESTS.filter((x) => (x.export_id || x.id) !== (manifest.export_id || manifest.id))];
+        renderW09ExportManifests(nextList);
+      } catch (err) {
+        if (fb) {
+          fb.className = "text-xs";
+          fb.innerHTML = renderW09HttpErrorBox(0, err?.message || "Network error", `POST ${endpoint}`);
+          fb.classList.remove("hidden");
+        }
+      }
+    }
+
+    async function downloadW09ExportCsv(exportId, downloadUrl) {
+      const fb = document.getElementById("w09-export-feedback");
+      if (!isLiveApiMode || !downloadUrl) return;
+      const headers = { Accept: "text/csv, application/json" };
+      const token = typeof getApproverToken === "function" ? getApproverToken() : "";
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+
+      try {
+        const res = await fetch(downloadUrl, { headers, cache: "no-store" });
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          if (fb) {
+            fb.className = "text-xs";
+            fb.innerHTML = renderW09HttpErrorBox(res.status, extractApiErrorMessage(errBody, res.statusText), downloadUrl);
+            fb.classList.remove("hidden");
+          }
+          return;
+        }
+        const csvText = await res.text();
+        const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `approved_crosswalk_${exportId}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        showToast(`Đã tải Approved Crosswalk CSV (${exportId}) từ Backend.`);
+      } catch (err) {
+        if (fb) {
+          fb.className = "text-xs";
+          fb.innerHTML = renderW09HttpErrorBox(0, err?.message || "Network error", downloadUrl);
+          fb.classList.remove("hidden");
+        }
+      }
     }
 
     window.addEventListener("focus", () => {

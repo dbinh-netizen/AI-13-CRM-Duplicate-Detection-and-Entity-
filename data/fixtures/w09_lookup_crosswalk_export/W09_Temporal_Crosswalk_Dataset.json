@@ -1,0 +1,202 @@
+{
+  "schema_version": "w09-lookup-crosswalk-export-1.0",
+  "task_id": "KAN-96",
+  "dataset_name": "W09_Temporal_Crosswalk_Dataset",
+  "generated_at_utc": "2026-12-27T00:00:00Z",
+  "transition_count": 3,
+  "transitions": [
+    {
+      "transition_id": "XWK-W09-01",
+      "operation": "SPLIT",
+      "description": "Tach ACC-W09-203 khoi CAN-ACC-00000903 sang CAN-ACC-00000913 ma khong mat lich su",
+      "source_record_id": "sr-w09-203",
+      "source_key": "ACC-W09-203",
+      "source_system": "CRM_B",
+      "source_version": 1,
+      "before_state": {
+        "active_mapping": {
+          "membership_id": "mem-w09-03b-old",
+          "canonical_entity_id": "00000000-0000-4000-8000-000000000903",
+          "canonical_code": "CAN-ACC-00000903",
+          "mapping_version": 1,
+          "status": "USABLE",
+          "valid_from": "2026-12-20T03:00:00Z",
+          "valid_to": null,
+          "approval_reference": "DEC-W09-301",
+          "provenance": "DIRECT_SOURCE:accounts_w09_shared_fixture.csv:line_7"
+        }
+      },
+      "after_state": {
+        "historical_mappings": [
+          {
+            "membership_id": "mem-w09-03b-old",
+            "canonical_entity_id": "00000000-0000-4000-8000-000000000903",
+            "canonical_code": "CAN-ACC-00000903",
+            "mapping_version": 1,
+            "status": "SUPERSEDED",
+            "valid_from": "2026-12-20T03:00:00Z",
+            "valid_to": "2026-12-23T10:00:00Z",
+            "approval_reference": "DEC-W09-301",
+            "provenance": "DIRECT_SOURCE:accounts_w09_shared_fixture.csv:line_7"
+          }
+        ],
+        "current_mappings": [
+          {
+            "membership_id": "mem-w09-03b-new",
+            "canonical_entity_id": "00000000-0000-4000-8000-000000000913",
+            "canonical_code": "CAN-ACC-00000913",
+            "mapping_version": 2,
+            "status": "USABLE",
+            "valid_from": "2026-12-23T10:00:00Z",
+            "valid_to": null,
+            "approval_reference": "CORR-W09-SPLIT-01",
+            "provenance": "STEWARD_OVERRIDE:CORR-W09-SPLIT-01"
+          }
+        ]
+      }
+    },
+    {
+      "transition_id": "XWK-W09-02",
+      "operation": "UNLINK",
+      "description": "Go lien ket ACC-W09-106 khoi CAN-ACC-00000906 -> RETRACTED, chuyen sang HISTORICAL_ONLY",
+      "source_record_id": "sr-w09-106",
+      "source_key": "ACC-W09-106",
+      "source_system": "CRM_A",
+      "source_version": 1,
+      "before_state": {
+        "active_mapping": {
+          "membership_id": "mem-w09-06-ret",
+          "canonical_entity_id": "00000000-0000-4000-8000-000000000906",
+          "canonical_code": "CAN-ACC-00000906",
+          "mapping_version": 1,
+          "status": "USABLE",
+          "valid_from": "2026-12-20T05:00:00Z",
+          "valid_to": null,
+          "approval_reference": "DEC-W09-302",
+          "provenance": "DIRECT_SOURCE:accounts_w09_shared_fixture.csv:line_10"
+        }
+      },
+      "after_state": {
+        "historical_mappings": [
+          {
+            "membership_id": "mem-w09-06-ret",
+            "canonical_entity_id": "00000000-0000-4000-8000-000000000906",
+            "canonical_code": "CAN-ACC-00000906",
+            "mapping_version": 1,
+            "status": "RETRACTED",
+            "valid_from": "2026-12-20T05:00:00Z",
+            "valid_to": "2026-12-22T05:00:00Z",
+            "approval_reference": "CORR-W09-UNLINK-01",
+            "provenance": "STEWARD_OVERRIDE:CORR-W09-UNLINK-01"
+          }
+        ],
+        "current_mappings": []
+      }
+    },
+    {
+      "transition_id": "XWK-W09-03",
+      "operation": "CORRECTION",
+      "description": "Dieu chinh mapping ACC-W09-107 tu CAN-ACC-00000907 sang CAN-ACC-00000908 sau Correction",
+      "source_record_id": "sr-w09-107",
+      "source_key": "ACC-W09-107",
+      "source_system": "CRM_A",
+      "source_version": 1,
+      "before_state": {
+        "active_mapping": {
+          "membership_id": "mem-w09-07-v1",
+          "canonical_entity_id": "00000000-0000-4000-8000-000000000907",
+          "canonical_code": "CAN-ACC-00000907",
+          "mapping_version": 1,
+          "status": "USABLE",
+          "valid_from": "2026-12-20T00:00:00Z",
+          "valid_to": null,
+          "approval_reference": "DEC-W09-303",
+          "provenance": "DIRECT_SOURCE:accounts_w09_shared_fixture.csv:line_11"
+        }
+      },
+      "after_state": {
+        "historical_mappings": [
+          {
+            "membership_id": "mem-w09-07-v1",
+            "canonical_entity_id": "00000000-0000-4000-8000-000000000907",
+            "canonical_code": "CAN-ACC-00000907",
+            "mapping_version": 1,
+            "status": "SUPERSEDED",
+            "valid_from": "2026-12-20T00:00:00Z",
+            "valid_to": "2026-12-23T00:00:00Z",
+            "approval_reference": "DEC-W09-303",
+            "provenance": "DIRECT_SOURCE:accounts_w09_shared_fixture.csv:line_11"
+          }
+        ],
+        "current_mappings": [
+          {
+            "membership_id": "mem-w09-07-v2",
+            "canonical_entity_id": "00000000-0000-4000-8000-000000000908",
+            "canonical_code": "CAN-ACC-00000908",
+            "mapping_version": 2,
+            "status": "USABLE",
+            "valid_from": "2026-12-23T00:00:00Z",
+            "valid_to": null,
+            "approval_reference": "CORR-W09-REASSIGN-01",
+            "provenance": "STEWARD_OVERRIDE:CORR-W09-REASSIGN-01"
+          }
+        ]
+      }
+    }
+  ],
+  "approved_crosswalk_artifacts": {
+    "account_crosswalk_csv": {
+      "relative_path": "data/fixtures/w09_lookup_crosswalk_export/account_crosswalk_A_B_w09_expected.csv",
+      "headers": [
+        "canonical_account_id",
+        "source_system",
+        "source_record_key",
+        "source_record_version",
+        "entity_type",
+        "raw_account_name",
+        "tax_code_raw",
+        "phone_raw",
+        "address_raw",
+        "matching_scope",
+        "matching_decision",
+        "review_status",
+        "approval_status",
+        "evidence_reference",
+        "canonical_membership_id",
+        "valid_from",
+        "valid_to",
+        "provenance"
+      ],
+      "row_count": 5,
+      "sha256": "010ac536b5cb527e224e400f8a3b238efa370695a67b8403834ae135df5d99f8"
+    },
+    "contact_account_mapping_csv": {
+      "relative_path": "data/fixtures/w09_lookup_crosswalk_export/contact_account_mapping_w09_expected.csv",
+      "headers": [
+        "canonical_contact_id",
+        "source_contact_system",
+        "source_contact_key",
+        "source_contact_version",
+        "raw_contact_name",
+        "contact_matching_scope",
+        "contact_matching_decision",
+        "contact_review_status",
+        "canonical_account_id",
+        "account_source_system",
+        "account_source_key",
+        "relationship_type",
+        "raw_company_affiliation",
+        "relationship_evidence",
+        "relationship_resolution_status",
+        "approval_status",
+        "approver",
+        "decision_time",
+        "valid_from",
+        "valid_to",
+        "provenance"
+      ],
+      "row_count": 2,
+      "sha256": "f1f2b8a5559d75cfe69d5e42aecf03609ffedbc88a87851511dbdecbed4c4669"
+    }
+  }
+}
