@@ -8,6 +8,7 @@ reviewed_snapshot, evidence_snapshot, raw audit details_payload) are never retur
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional, Union
 from uuid import UUID
@@ -201,6 +202,17 @@ class SourceToCanonicalMappingResponse(BaseModel):
     metadata_only: bool = True
     lookup_mode: Literal["BY_SOURCE_RECORD_ID", "BY_SOURCE_TUPLE"]
     mapping_status: Literal["ACTIVE_MAPPED", "HISTORICAL_ONLY", "UNMAPPED"]
+    resolution_state: Optional[
+        Literal[
+            "USABLE_ACTIVE",
+            "HISTORICAL_USABLE",
+            "HELD_EXCLUDED",
+            "STALE_EXCLUDED",
+            "HISTORICAL_ONLY",
+            "UNMAPPED",
+        ]
+    ] = None
+    as_of: Optional[datetime] = None
     include_historical: bool
     source_record: SourceRecordSummaryMetadata
     active_canonical_entity: Optional[ActiveCanonicalTargetSummary] = None
@@ -519,3 +531,162 @@ class W08EntityHistoryResponse(BaseModel):
     changed_mapping_manifests: List[W08HistoryManifestItem] = Field(default_factory=list)
     audit_events_metadata: List[CanonicalAuditTrailItem] = Field(default_factory=list)
     consistency_warnings: List[RegistryWarning] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# W09 Operational Lookup & Temporal Crosswalk Schemas
+# ---------------------------------------------------------------------------
+
+W09ContractStatus = Literal["PROPOSED_W09"]
+
+
+class OperationalIdentityLookupResponse(BaseModel):
+    contract_status: W09ContractStatus = "PROPOSED_W09"
+    metadata_only: bool = True
+    lookup_mode: Literal[
+        "BY_SOURCE_RECORD_ID",
+        "BY_SOURCE_TUPLE",
+        "BY_CANONICAL_ID",
+        "BY_CANONICAL_CODE",
+    ]
+    as_of: Optional[datetime] = None
+    resolution_state: str
+    is_usable: bool
+    is_held: bool
+    is_stale: bool
+    source_record_id: Optional[str] = None
+    source_system_code: Optional[str] = None
+    entity_type: Optional[EntityPoolLiteral] = None
+    source_key: Optional[str] = None
+    current_source_record_version_id: Optional[str] = None
+    membership_id: Optional[str] = None
+    canonical_entity_id: Optional[str] = None
+    canonical_code: Optional[str] = None
+    canonical_status: Optional[CanonicalEntityStatusLiteral] = None
+    pinned_source_record_version_id: Optional[str] = None
+    review_decision_id: Optional[str] = None
+    valid_from: Optional[datetime] = None
+    valid_to: Optional[datetime] = None
+    redirect_to_canonical_id: Optional[str] = None
+    redirect_to_canonical_code: Optional[str] = None
+    retired_at: Optional[datetime] = None
+    retirement_reason: Optional[str] = None
+    active_usable_member_count: int = 0
+
+
+class TemporalCrosswalkRowView(BaseModel):
+    source_record_id: str
+    source_system_code: str
+    entity_type: EntityPoolLiteral
+    source_key: str
+    membership_id: str
+    canonical_entity_id: str
+    canonical_code: str
+    canonical_status: CanonicalEntityStatusLiteral
+    membership_status: MembershipStatusLiteral
+    pinned_source_record_version_id: Optional[str] = None
+    current_source_record_version_id: Optional[str] = None
+    review_decision_id: Optional[str] = None
+    valid_from: datetime
+    valid_to: Optional[datetime] = None
+
+
+class TemporalCrosswalkResponse(BaseModel):
+    contract_status: W09ContractStatus = "PROPOSED_W09"
+    metadata_only: bool = True
+    as_of: Optional[datetime] = None
+    entity_type: Optional[EntityPoolLiteral] = None
+    source_system_code: Optional[str] = None
+    total_usable_rows: int
+    authorized_unresolved_count: int
+    held_excluded_count: int = 0
+    stale_excluded_count: int = 0
+    limit: int
+    offset: int
+    rows: List[TemporalCrosswalkRowView] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# W09 Versioned Export & FE Adapter Schemas
+# ---------------------------------------------------------------------------
+
+
+_JOB_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,79}$")
+
+
+class VersionedExportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    entity_pool: Literal["ACCOUNT", "CONTACT", "ALL"] = "ALL"
+    permitted_audience: str = "INTERNAL_SALES"
+    approved_only: bool = True
+    exclude_held_and_stale: bool = True
+    supersede_previous_job_id: Optional[UUID] = None
+    job_code: Optional[str] = None
+
+    @field_validator("job_code")
+    @classmethod
+    def _validate_job_code(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if ".." in cleaned or not _JOB_CODE_RE.match(cleaned):
+            raise ValueError("job_code must match ^[A-Za-z0-9][A-Za-z0-9_.-]{2,79}$ without '..'.")
+        return cleaned
+
+
+class VersionedExportArtifactView(BaseModel):
+    file_name: str
+    row_count: int
+    file_size_bytes: int
+    file_checksum: str
+    headers: List[str] = Field(default_factory=list)
+
+
+class VersionedExportManifestResponse(BaseModel):
+    contract_status: W09ContractStatus = "PROPOSED_W09"
+    metadata_only: bool = True
+    export_id: str
+    id: str
+    export_job_id: str
+    job_code: str
+    export_type: str
+    entity_pool: Literal["ACCOUNT", "CONTACT", "ALL"]
+    export_status: str
+    status: str
+    creation_time: datetime
+    created_at: datetime
+    completed_at: Optional[datetime] = None
+    extraction_time: Optional[datetime] = None
+    extraction_at: Optional[datetime] = None
+    permitted_audience: str
+    requested_by: str
+    total_items_exported: int
+    unresolved_count: int
+    held_excluded_count: int = 0
+    stale_excluded_count: int = 0
+    is_superseded: bool = False
+    superseded_status: Literal["ACTIVE", "SUPERSEDED"] = "ACTIVE"
+    superseded_by_job_id: Optional[str] = None
+    superseded_items_count: int = 0
+    superseded_reason: Optional[str] = None
+    mapping_versions: List[str] = Field(default_factory=list)
+    source_coverage: List[str] = Field(default_factory=list)
+    mapping_version_entries: List[Dict[str, Any]] = Field(default_factory=list)
+    source_coverage_entries: List[Dict[str, Any]] = Field(default_factory=list)
+    supersession_deltas: List[Dict[str, Any]] = Field(default_factory=list)
+    artifacts: List[VersionedExportArtifactView] = Field(default_factory=list)
+    download_url: Optional[str] = None
+    artifact_download_urls: Dict[str, str] = Field(default_factory=dict)
+    file_checksum: Optional[str] = None
+
+
+class VersionedExportListResponse(BaseModel):
+    contract_status: W09ContractStatus = "PROPOSED_W09"
+    metadata_only: bool = True
+    total: int
+    limit: int
+    offset: int
+    manifests: List[VersionedExportManifestResponse] = Field(default_factory=list)

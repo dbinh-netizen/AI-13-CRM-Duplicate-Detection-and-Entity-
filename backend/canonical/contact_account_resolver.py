@@ -106,6 +106,13 @@ class ContactResolutionResult(BaseModel):
     relationship_type: Optional[str] = None
     confidence_score: float = 0.0
     evidence_reference: str = ""
+    pinned_source_record_version_id: Optional[str] = None
+    account_source_system: Optional[str] = None
+    account_source_key: Optional[str] = None
+    approver: Optional[str] = None
+    decision_time: Optional[datetime] = None
+    valid_from: Optional[datetime] = None
+    valid_to: Optional[datetime] = None
     candidate_details: List[ResolutionCandidate] = Field(default_factory=list)
 
 
