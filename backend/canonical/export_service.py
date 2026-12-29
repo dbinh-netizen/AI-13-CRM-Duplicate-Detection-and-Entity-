@@ -20,6 +20,7 @@ import io
 import json
 import logging
 import os
+import re
 import shutil
 import uuid
 from datetime import datetime, timezone
@@ -135,6 +136,7 @@ EXPORT_ALLOWED_PERMISSIONS = {
     "AUDIT_VIEW",
 }
 FORBIDDEN_AUDIENCE_TOKENS = {"", "*", "ALL", "PUBLIC", "UNVERIFIED", "ANY"}
+_SAFE_JOB_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,79}$")
 
 
 class SourceCoverageEntry(BaseModel):
@@ -197,6 +199,7 @@ class VersionedExportManifestView(BaseModel):
     source_coverage: List[SourceCoverageEntry] = Field(default_factory=list)
     mapping_versions: List[MappingVersionEntry] = Field(default_factory=list)
     supersession_deltas: List[ExportSupersessionDelta] = Field(default_factory=list)
+    artifacts: List[ExportFileResult] = Field(default_factory=list)
     file_path: Optional[str] = None
     file_checksum: Optional[str] = None
 
@@ -339,10 +342,12 @@ class CanonicalExportService:
         *,
         exclude_stale: bool = True,
         authorized_record_ids: Optional[Set[UUID]] = None,
+        output_dir: Optional[Union[str, Path]] = None,
     ) -> ExportFileResult:
         """Export File 1: `account_crosswalk_A_B.csv` (18 columns) excluding HELD, closed, and stale links."""
-        self.export_dir.mkdir(parents=True, exist_ok=True)
-        file_path = self.export_dir / "account_crosswalk_A_B.csv"
+        target_dir = Path(output_dir) if output_dir is not None else self.export_dir
+        target_dir.mkdir(parents=True, exist_ok=True)
+        file_path = target_dir / "account_crosswalk_A_B.csv"
 
         memberships, rec_map, canon_entity_map, cur_ver_map, pinned_ver_map = (
             self._select_usable_export_memberships(
@@ -454,10 +459,13 @@ class CanonicalExportService:
         session: Session,
         resolution_results: List[ContactResolutionResult],
         export_job_id: Optional[UUID] = None,
+        *,
+        output_dir: Optional[Union[str, Path]] = None,
     ) -> ExportFileResult:
         """Export File 2: `contact_account_mapping.csv` (21 columns)."""
-        self.export_dir.mkdir(parents=True, exist_ok=True)
-        file_path = self.export_dir / "contact_account_mapping.csv"
+        target_dir = Path(output_dir) if output_dir is not None else self.export_dir
+        target_dir.mkdir(parents=True, exist_ok=True)
+        file_path = target_dir / "contact_account_mapping.csv"
 
         contact_ids = [UUID(r.contact_source_record_id) for r in resolution_results if r.contact_source_record_id]
         records = session.execute(
@@ -547,10 +555,12 @@ class CanonicalExportService:
         *,
         exclude_stale: bool = True,
         authorized_record_ids: Optional[Set[UUID]] = None,
+        output_dir: Optional[Union[str, Path]] = None,
     ) -> ExportFileResult:
         """Export legacy contact crosswalk alias excluding HELD, closed, and stale memberships."""
-        self.export_dir.mkdir(parents=True, exist_ok=True)
-        file_path = self.export_dir / "contact_crosswalk.csv"
+        target_dir = Path(output_dir) if output_dir is not None else self.export_dir
+        target_dir.mkdir(parents=True, exist_ok=True)
+        file_path = target_dir / "contact_crosswalk.csv"
 
         memberships, rec_map, canon_entity_map, cur_ver_map, pinned_ver_map = (
             self._select_usable_export_memberships(
@@ -905,6 +915,243 @@ class CanonicalExportService:
         session.flush()
         return audit
 
+    def _build_contact_resolution_results_for_export(
+        self,
+        session: Session,
+        usable_export_pairs: Sequence[Tuple[CanonicalMembership, CanonicalEntity, SourceRecord]],
+        export_scopes: Sequence[UserAccessScope],
+    ) -> List[ContactResolutionResult]:
+        """Build read-only ContactResolutionResult DTOs from committed EntityRelationship & CanonicalEntity rows."""
+        contact_pairs = [
+            (mem, ce, rec) for mem, ce, rec in usable_export_pairs if rec.entity_type == "CONTACT"
+        ]
+        if not contact_pairs:
+            return []
+
+        contact_cids = list({ce.id for _, ce, _ in contact_pairs})
+        active_rels = session.execute(
+            select(EntityRelationship)
+            .where(
+                and_(
+                    EntityRelationship.from_canonical_id.in_(contact_cids),
+                    EntityRelationship.status == "ACTIVE",
+                    EntityRelationship.valid_to.is_(None),
+                )
+            )
+            .order_by(EntityRelationship.created_at.desc(), EntityRelationship.id.asc())
+            .execution_options(populate_existing=True)
+        ).scalars().all()
+
+        rel_by_contact_cid: Dict[UUID, EntityRelationship] = {}
+        target_account_ids: Set[UUID] = set()
+        for rel in active_rels:
+            if rel.from_canonical_id is not None and rel.from_canonical_id not in rel_by_contact_cid:
+                rel_by_contact_cid[rel.from_canonical_id] = rel
+            if rel.to_canonical_id is not None:
+                target_account_ids.add(rel.to_canonical_id)
+
+        account_map: Dict[UUID, CanonicalEntity] = {}
+        accessible_account_ids: Set[UUID] = set()
+        if target_account_ids:
+            accounts = session.execute(
+                select(CanonicalEntity)
+                .where(
+                    and_(
+                        CanonicalEntity.id.in_(list(target_account_ids)),
+                        CanonicalEntity.status == CanonicalStatus.ACTIVE.value,
+                    )
+                )
+                .execution_options(populate_existing=True)
+            ).scalars().all()
+            account_map = {a.id: a for a in accounts}
+            peer_rows = session.execute(
+                select(CanonicalMembership.canonical_entity_id, SourceRecord)
+                .join(SourceRecord, SourceRecord.id == CanonicalMembership.source_record_id)
+                .where(CanonicalMembership.canonical_entity_id.in_(list(account_map.keys())))
+                .execution_options(populate_existing=True)
+            ).all()
+            peers_by_acc: Dict[UUID, List[SourceRecord]] = {}
+            for cid, srec in peer_rows:
+                peers_by_acc.setdefault(cid, []).append(srec)
+            accessible_account_ids = {
+                cid
+                for cid in account_map
+                if all(self._record_matches_export_scopes(pr, export_scopes) for pr in peers_by_acc.get(cid, []))
+            }
+
+        results: List[ContactResolutionResult] = []
+        for mem, ce, rec in contact_pairs:
+            payload = rec.record_payload or {}
+            affiliation = payload.get("company_affiliation") or payload.get("company_name") or None
+            rel = rel_by_contact_cid.get(ce.id)
+            target_acc = (
+                account_map.get(rel.to_canonical_id)
+                if rel is not None and rel.to_canonical_id in accessible_account_ids
+                else None
+            )
+            if rel is not None and target_acc is not None:
+                results.append(
+                    ContactResolutionResult(
+                        contact_source_record_id=str(rec.id),
+                        contact_source_key=rec.source_key,
+                        canonical_contact_id=str(ce.id),
+                        canonical_contact_code=ce.canonical_code,
+                        affiliation_raw=str(affiliation) if affiliation is not None else None,
+                        resolution_status=ContactAccountResolutionStatus.RESOLVED.value,
+                        canonical_account_id=str(target_acc.id),
+                        canonical_account_code=target_acc.canonical_code,
+                        relationship_type=rel.relationship_type,
+                        confidence_score=1.0,
+                        evidence_reference=f"EntityRelationship({rel.id})",
+                    )
+                )
+            else:
+                results.append(
+                    ContactResolutionResult(
+                        contact_source_record_id=str(rec.id),
+                        contact_source_key=rec.source_key,
+                        canonical_contact_id=str(ce.id),
+                        canonical_contact_code=ce.canonical_code,
+                        affiliation_raw=str(affiliation) if affiliation is not None else None,
+                        resolution_status=(
+                            ContactAccountResolutionStatus.UNRESOLVED.value
+                            if affiliation
+                            else ContactAccountResolutionStatus.NO_AFFILIATION.value
+                        ),
+                        evidence_reference="Approved contact canonical identity; no active resolved account relationship.",
+                    )
+                )
+        return results
+
+    def list_export_manifests_for_actor(
+        self,
+        session: Session,
+        *,
+        actor_user_id: Union[UUID, str],
+        limit: int = 50,
+        offset: int = 0,
+    ) -> Tuple[int, List[VersionedExportManifestView]]:
+        """List ExportJob manifests strictly within caller's verified export permissions & UserAccessScope."""
+        actor_uuid = self._to_uuid(actor_user_id)
+        _, export_scopes = self._verify_export_actor_and_scopes(
+            session,
+            actor_id=actor_uuid,
+            entity_pool="ALL",
+        )
+        jobs = session.execute(
+            select(ExportJob)
+            .where(ExportJob.status.in_(["COMPLETED", "SUPERSEDED"]))
+            .order_by(ExportJob.created_at.desc(), ExportJob.id.asc())
+            .execution_options(populate_existing=True)
+        ).scalars().all()
+
+        authorized_jobs: List[ExportJob] = []
+        for job in jobs:
+            fc = job.filter_criteria if isinstance(job.filter_criteria, dict) else {}
+            pool = str(fc.get("entity_pool", "ALL")).upper()
+            if pool in {"ACCOUNT", "CONTACT"}:
+                if not any(sc.entity_type is None or sc.entity_type == pool for sc in export_scopes):
+                    continue
+            item_recs = session.execute(
+                select(SourceRecord)
+                .join(ExportManifestItem, ExportManifestItem.source_record_id == SourceRecord.id)
+                .where(ExportManifestItem.export_job_id == job.id)
+                .execution_options(populate_existing=True)
+            ).scalars().all()
+            if any(not self._record_matches_export_scopes(rec, export_scopes) for rec in item_recs):
+                continue
+            authorized_jobs.append(job)
+
+        total = len(authorized_jobs)
+        paged = authorized_jobs[offset : offset + limit]
+        return total, [self.get_export_manifest_view(session, j.id) for j in paged]
+
+    def resolve_export_download_artifact(
+        self,
+        session: Session,
+        *,
+        actor_user_id: Union[UUID, str],
+        export_job_id: Union[UUID, str],
+        artifact_kind: str = "primary",
+    ) -> Tuple[Path, str, str, bool]:
+        """Verify caller export authority, job scope, file containment, and SHA-256 integrity before download."""
+        actor_uuid = self._to_uuid(actor_user_id)
+        jid = self._to_uuid(export_job_id)
+        job = session.get(ExportJob, jid, populate_existing=True)
+        if job is None:
+            raise ReversalNotFoundError("EXPORT_JOB_NOT_FOUND", f"ExportJob '{jid}' not found.")
+        if job.status not in {"COMPLETED", "SUPERSEDED"}:
+            raise ReversalValidationError(
+                "EXPORT_JOB_NOT_READY",
+                f"ExportJob '{jid}' has status '{job.status}' and is not downloadable.",
+            )
+        if (job.permitted_audience or "").strip().upper() in FORBIDDEN_AUDIENCE_TOKENS:
+            raise ReversalAuthorizationError(
+                "INVALID_PERMITTED_AUDIENCE",
+                "ExportJob does not carry a verified permitted_audience.",
+            )
+
+        fc = job.filter_criteria if isinstance(job.filter_criteria, dict) else {}
+        pool = str(fc.get("entity_pool", "ALL")).upper()
+        _, export_scopes = self._verify_export_actor_and_scopes(
+            session,
+            actor_id=actor_uuid,
+            entity_pool=pool if pool in {"ACCOUNT", "CONTACT", "ALL"} else "ALL",
+        )
+
+        item_recs = session.execute(
+            select(SourceRecord)
+            .join(ExportManifestItem, ExportManifestItem.source_record_id == SourceRecord.id)
+            .where(ExportManifestItem.export_job_id == job.id)
+            .execution_options(populate_existing=True)
+        ).scalars().all()
+        if any(not self._record_matches_export_scopes(rec, export_scopes) for rec in item_recs):
+            raise ReversalAuthorizationError(
+                "ACCESS_LABEL_RESTRICTED",
+                f"ExportJob '{jid}' contains records outside caller's UserAccessScope.",
+            )
+
+        raw_artifacts = fc.get("artifacts") if isinstance(fc.get("artifacts"), list) else []
+        selected: Optional[Dict[str, Any]] = None
+        if raw_artifacts:
+            if artifact_kind == "account_crosswalk":
+                selected = next((a for a in raw_artifacts if a.get("file_name") == "account_crosswalk_A_B.csv"), None)
+            elif artifact_kind == "contact_account_mapping":
+                selected = next((a for a in raw_artifacts if a.get("file_name") == "contact_account_mapping.csv"), None)
+            else:
+                selected = raw_artifacts[0]
+        elif job.file_path and artifact_kind in {"primary", "account_crosswalk"}:
+            selected = {
+                "file_name": Path(job.file_path).name,
+                "file_path": job.file_path,
+                "file_checksum": job.file_checksum,
+            }
+
+        if selected is None or not selected.get("file_path"):
+            raise ReversalNotFoundError(
+                "EXPORT_ARTIFACT_NOT_FOUND",
+                f"Export artifact '{artifact_kind}' not available for ExportJob '{jid}'.",
+            )
+
+        resolved_path = Path(str(selected["file_path"])).resolve()
+        allowed_root = self.export_dir.resolve()
+        if not resolved_path.is_relative_to(allowed_root) or not resolved_path.is_file():
+            raise ReversalNotFoundError(
+                "EXPORT_ARTIFACT_NOT_FOUND",
+                f"Export artifact file for job '{jid}' does not exist inside authorized export directory.",
+            )
+
+        expected_sha = selected.get("file_checksum")
+        actual_sha = hashlib.sha256(resolved_path.read_bytes()).hexdigest()
+        if expected_sha and actual_sha != expected_sha:
+            raise ReversalConflictError(
+                "EXPORT_ARTIFACT_CHECKSUM_MISMATCH",
+                f"Stored export artifact checksum mismatch for ExportJob '{jid}'.",
+            )
+
+        view = self.get_export_manifest_view(session, jid)
+        return resolved_path, str(selected.get("file_name") or resolved_path.name), actual_sha, view.is_superseded
+
     def create_versioned_export_snapshot(
         self,
         session: Session,
@@ -1177,11 +1424,17 @@ class CanonicalExportService:
                 )
 
             now_utc = datetime.now(timezone.utc)
-            resolved_job_code = (
-                job_code.strip()
-                if job_code and job_code.strip()
-                else f"EXP-W09-{clean_pool}-{now_utc.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:8].upper()}"
-            )
+            if job_code and job_code.strip():
+                resolved_job_code = job_code.strip()
+                if ".." in resolved_job_code or not _SAFE_JOB_CODE_RE.match(resolved_job_code):
+                    raise ReversalValidationError(
+                        "INVALID_JOB_CODE",
+                        "job_code must contain 3-80 safe characters [A-Za-z0-9_.-] without '..'.",
+                    )
+            else:
+                resolved_job_code = (
+                    f"EXP-W09-{clean_pool}-{now_utc.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:8].upper()}"
+                )
 
             job = ExportJob(
                 id=uuid.uuid4(),
@@ -1233,6 +1486,7 @@ class CanonicalExportService:
                 session.flush()
 
             if write_csv_artifacts:
+                job_artifact_dir = self.export_dir / "jobs" / resolved_job_code
                 exported_files: List[ExportFileResult] = []
                 if clean_pool in {"ACCOUNT", "ALL"}:
                     exported_files.append(
@@ -1241,18 +1495,27 @@ class CanonicalExportService:
                             job.id,
                             exclude_stale=True,
                             authorized_record_ids=exported_rec_ids,
+                            output_dir=job_artifact_dir,
                         )
                     )
                 if clean_pool in {"CONTACT", "ALL"}:
+                    contact_resolutions = self._build_contact_resolution_results_for_export(
+                        session,
+                        usable_export_pairs,
+                        export_scopes,
+                    )
                     exported_files.append(
-                        self.export_contact_crosswalk_legacy(
+                        self.export_contact_account_mapping(
                             session,
-                            job.id,
-                            exclude_stale=True,
-                            authorized_record_ids=exported_rec_ids,
+                            contact_resolutions,
+                            export_job_id=job.id,
+                            output_dir=job_artifact_dir,
                         )
                     )
                 if exported_files:
+                    updated_fc = dict(job.filter_criteria or {})
+                    updated_fc["artifacts"] = [f.model_dump() for f in exported_files]
+                    job.filter_criteria = updated_fc
                     job.file_path = exported_files[0].file_path
                     combined_hash = hashlib.sha256(
                         "|".join(f.file_checksum for f in exported_files).encode("utf-8")
@@ -1388,6 +1651,12 @@ class CanonicalExportService:
             or len(deltas) > 0
         )
 
+        artifacts = [
+            ExportFileResult(**entry)
+            for entry in fc.get("artifacts", [])
+            if isinstance(entry, dict)
+        ]
+
         return VersionedExportManifestView(
             export_job_id=str(job.id),
             job_code=job.job_code,
@@ -1409,6 +1678,7 @@ class CanonicalExportService:
             source_coverage=source_coverage,
             mapping_versions=mapping_versions,
             supersession_deltas=deltas,
+            artifacts=artifacts,
             file_path=job.file_path,
             file_checksum=job.file_checksum,
         )

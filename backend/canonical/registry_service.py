@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from uuid import UUID
 
-from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy import and_, exists, func, inspect, or_, select
 from sqlalchemy.orm import Session
 
 from backend.api.canonical_schemas import (
@@ -41,6 +41,7 @@ from backend.api.canonical_schemas import (
     SourceRecordSummaryMetadata,
     SourceToCanonicalMappingResponse,
 )
+from backend.models.access_control import UserAccessScope
 from backend.models.canonical import (
     CanonicalEntity,
     CanonicalField,
@@ -102,15 +103,82 @@ def _is_access_label_permitted(label: Optional[str]) -> bool:
     return label.strip().lower() in TEMPORARY_PERMITTED_ACCESS_LABELS
 
 
-def _restricted_entity_exists_clause():
+def _load_active_access_scopes(
+    session: Session,
+    actor_user_id: Optional[UUID],
+) -> Optional[List[UserAccessScope]]:
+    """Return active non-revoked UserAccessScope rows when actor_user_id is provided and table exists."""
+    if actor_user_id is None:
+        return None
+    bind = session.get_bind()
+    if bind is None or not inspect(bind).has_table(UserAccessScope.__tablename__):
+        return None
+    return list(
+        session.execute(
+            select(UserAccessScope).where(
+                and_(
+                    UserAccessScope.user_id == actor_user_id,
+                    UserAccessScope.is_active.is_(True),
+                    UserAccessScope.revoked_at.is_(None),
+                )
+            )
+        ).scalars().all()
+    )
+
+
+def _record_matches_scopes(
+    *,
+    access_label: Optional[str],
+    source_system_id: Optional[UUID],
+    entity_type: Optional[str],
+    active_scopes: Optional[Sequence[UserAccessScope]],
+) -> bool:
+    clean_label = access_label.strip().lower() if isinstance(access_label, str) else ""
+    if active_scopes:
+        return any(
+            (sc.source_system_id is None or sc.source_system_id == source_system_id)
+            and (sc.entity_type is None or sc.entity_type == entity_type)
+            and (sc.access_label is None or sc.access_label.strip().lower() == clean_label)
+            for sc in active_scopes
+        )
+    return bool(clean_label and clean_label in TEMPORARY_PERMITTED_ACCESS_LABELS)
+
+
+def _sql_record_permitted_clause(active_scopes: Optional[Sequence[UserAccessScope]]):
+    if active_scopes:
+        scope_clauses = []
+        for sc in active_scopes:
+            preds = []
+            if sc.source_system_id is not None:
+                preds.append(SourceRecord.source_system_id == sc.source_system_id)
+            if sc.entity_type is not None:
+                preds.append(SourceRecord.entity_type == sc.entity_type)
+            if sc.access_label is not None:
+                preds.append(
+                    func.lower(func.coalesce(SourceRecord.access_label, ""))
+                    == sc.access_label.strip().lower()
+                )
+            if preds:
+                scope_clauses.append(and_(*preds))
+            else:
+                return None  # wildcard scope grants all
+        return or_(*scope_clauses)
+    return func.lower(func.coalesce(SourceRecord.access_label, "")).in_(
+        list(TEMPORARY_PERMITTED_ACCESS_LABELS)
+    )
+
+
+def _restricted_entity_exists_clause(active_scopes: Optional[Sequence[UserAccessScope]] = None):
     """Correlated EXISTS detecting any restricted/unverified SourceRecord attached to a CanonicalEntity."""
+    permitted_clause = _sql_record_permitted_clause(active_scopes)
+    if permitted_clause is None:
+        return None
     restricted_via_membership = exists(
         select(CanonicalMembership.id)
         .join(SourceRecord, CanonicalMembership.source_record_id == SourceRecord.id)
         .where(
             CanonicalMembership.canonical_entity_id == CanonicalEntity.id,
-            func.lower(func.coalesce(SourceRecord.access_label, ""))
-            .notin_(list(TEMPORARY_PERMITTED_ACCESS_LABELS)),
+            ~permitted_clause,
         )
     )
     restricted_via_provenance = exists(
@@ -119,32 +187,51 @@ def _restricted_entity_exists_clause():
         .join(SourceRecord, CanonicalFieldProvenance.source_record_id == SourceRecord.id)
         .where(
             CanonicalField.canonical_entity_id == CanonicalEntity.id,
-            func.lower(func.coalesce(SourceRecord.access_label, ""))
-            .notin_(list(TEMPORARY_PERMITTED_ACCESS_LABELS)),
+            ~permitted_clause,
         )
     )
     return or_(restricted_via_membership, restricted_via_provenance)
 
 
-def _entity_has_restricted_records(session: Session, canonical_entity_id: UUID) -> bool:
+def _entity_has_restricted_records(
+    session: Session,
+    canonical_entity_id: UUID,
+    active_scopes: Optional[Sequence[UserAccessScope]] = None,
+) -> bool:
     """Fail-closed check evaluated consistently for every role, including ADMINISTRATOR."""
-    mem_labels = session.execute(
-        select(SourceRecord.access_label)
+    mem_rows = session.execute(
+        select(SourceRecord.access_label, SourceRecord.source_system_id, SourceRecord.entity_type)
         .join(CanonicalMembership, CanonicalMembership.source_record_id == SourceRecord.id)
         .where(CanonicalMembership.canonical_entity_id == canonical_entity_id)
         .distinct()
-    ).scalars().all()
-    if any(not _is_access_label_permitted(lbl) for lbl in mem_labels):
+    ).all()
+    if any(
+        not _record_matches_scopes(
+            access_label=lbl,
+            source_system_id=sys_id,
+            entity_type=etype,
+            active_scopes=active_scopes,
+        )
+        for lbl, sys_id, etype in mem_rows
+    ):
         return True
 
-    prov_labels = session.execute(
-        select(SourceRecord.access_label)
+    prov_rows = session.execute(
+        select(SourceRecord.access_label, SourceRecord.source_system_id, SourceRecord.entity_type)
         .join(CanonicalFieldProvenance, CanonicalFieldProvenance.source_record_id == SourceRecord.id)
         .join(CanonicalField, CanonicalFieldProvenance.canonical_field_id == CanonicalField.id)
         .where(CanonicalField.canonical_entity_id == canonical_entity_id)
         .distinct()
-    ).scalars().all()
-    if any(not _is_access_label_permitted(lbl) for lbl in prov_labels):
+    ).all()
+    if any(
+        not _record_matches_scopes(
+            access_label=lbl,
+            source_system_id=sys_id,
+            entity_type=etype,
+            active_scopes=active_scopes,
+        )
+        for lbl, sys_id, etype in prov_rows
+    ):
         return True
 
     return False
@@ -181,10 +268,13 @@ class CanonicalRegistryService:
         *,
         entity_type: Optional[str] = None,
         status_filter: Optional[str] = None,
+        actor_user_id: Optional[UUID] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> CanonicalEntityListResponse:
-        conditions = [~_restricted_entity_exists_clause()]
+        active_scopes = _load_active_access_scopes(session, actor_user_id)
+        restricted_clause = _restricted_entity_exists_clause(active_scopes)
+        conditions = [~restricted_clause] if restricted_clause is not None else []
 
         if entity_type is not None:
             clean_pool = entity_type.strip().upper()
@@ -205,7 +295,7 @@ class CanonicalRegistryService:
                 )
             conditions.append(CanonicalEntity.status == clean_status)
 
-        where_clause = and_(*conditions)
+        where_clause = and_(*conditions) if conditions else True
         total = int(
             session.execute(
                 select(func.count(CanonicalEntity.id)).where(where_clause)
@@ -256,7 +346,7 @@ class CanonicalRegistryService:
                     str(e.redirect_to_canonical_id)
                     if e.redirect_to_canonical_id
                     and not _entity_has_restricted_records(
-                        session, e.redirect_to_canonical_id
+                        session, e.redirect_to_canonical_id, active_scopes
                     )
                     else None
                 ),
@@ -277,6 +367,8 @@ class CanonicalRegistryService:
         self,
         session: Session,
         canonical_id: UUID,
+        *,
+        actor_user_id: Optional[UUID] = None,
     ) -> CanonicalEntityDetailResponse:
         entity = session.get(CanonicalEntity, canonical_id)
         if entity is None:
@@ -284,12 +376,15 @@ class CanonicalRegistryService:
                 "CANONICAL_ENTITY_NOT_FOUND",
                 f"Canonical entity '{canonical_id}' not found.",
             )
-        return self._build_entity_detail(session, entity)
+        active_scopes = _load_active_access_scopes(session, actor_user_id)
+        return self._build_entity_detail(session, entity, active_scopes=active_scopes)
 
     def get_entity_by_code(
         self,
         session: Session,
         canonical_code: str,
+        *,
+        actor_user_id: Optional[UUID] = None,
     ) -> CanonicalEntityDetailResponse:
         clean_code = canonical_code.strip()
         if not clean_code:
@@ -305,7 +400,8 @@ class CanonicalRegistryService:
                 "CANONICAL_ENTITY_NOT_FOUND",
                 f"Canonical entity '{clean_code}' not found.",
             )
-        return self._build_entity_detail(session, entity)
+        active_scopes = _load_active_access_scopes(session, actor_user_id)
+        return self._build_entity_detail(session, entity, active_scopes=active_scopes)
 
     def lookup_mappings(
         self,
@@ -318,6 +414,7 @@ class CanonicalRegistryService:
         include_historical: bool = False,
         as_of: Optional[datetime] = None,
         exclude_held_and_stale: bool = False,
+        actor_user_id: Optional[UUID] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> SourceToCanonicalMappingResponse:
@@ -368,8 +465,9 @@ class CanonicalRegistryService:
             )
         src_rec, src_sys = row
 
-        # Fail-closed access_label check BEFORE counting or leaking canonical mappings.
-        self._assert_source_and_linked_entities_accessible(session, src_rec)
+        # Fail-closed access_label / UserAccessScope check BEFORE counting or leaking canonical mappings.
+        active_scopes = _load_active_access_scopes(session, actor_user_id)
+        self._assert_source_and_linked_entities_accessible(session, src_rec, active_scopes=active_scopes)
 
         all_memberships = session.execute(
             select(CanonicalMembership)
@@ -413,6 +511,7 @@ class CanonicalRegistryService:
         latest_ver, ver_warnings = self._resolve_latest_version(session, src_rec.id)
         warnings.extend(ver_warnings)
 
+        stale_excluded = False
         if as_of_utc is None and exclude_held_and_stale and effective_memberships:
             am_candidate = effective_memberships[0]
             ce_candidate = session.get(CanonicalEntity, am_candidate.canonical_entity_id)
@@ -422,6 +521,7 @@ class CanonicalRegistryService:
                 or (ce_candidate is not None and ce_candidate.status != "ACTIVE")
             )
             if is_stale_or_inactive:
+                stale_excluded = True
                 warnings.append(
                     RegistryWarning(
                         code="STALE_ACTIVE_MEMBERSHIP_EXCLUDED",
@@ -435,6 +535,42 @@ class CanonicalRegistryService:
                     )
                 )
                 effective_memberships = []
+
+        if as_of_utc is not None:
+            open_held_at_ts = [
+                m
+                for m in all_memberships
+                if _norm_utc(m.valid_from) <= as_of_utc
+                and (m.valid_to is None or _norm_utc(m.valid_to) > as_of_utc)
+                and m.status == "HELD"
+                and m.valid_to is None
+            ]
+            held_excluded = bool(open_held_at_ts)
+        else:
+            held_excluded = bool(
+                not effective_memberships
+                and not stale_excluded
+                and (
+                    any(m.status == "HELD" and m.valid_to is None for m in all_memberships)
+                    or (all_memberships and all_memberships[0].status == "HELD")
+                )
+            )
+
+        if held_excluded:
+            warnings.append(
+                RegistryWarning(
+                    code="HELD_MEMBERSHIP_EXCLUDED",
+                    message=(
+                        "Membership is currently HELD and excluded from usable canonical resolution."
+                    ),
+                    source_record_id=str(src_rec.id),
+                    membership_ids=[
+                        str(m.id)
+                        for m in all_memberships
+                        if m.status == "HELD"
+                    ],
+                )
+            )
 
         filtered_memberships = all_memberships if include_historical else effective_memberships
         total_links = len(filtered_memberships)
@@ -468,14 +604,25 @@ class CanonicalRegistryService:
                     ),
                 )
             mapping_status = "ACTIVE_MAPPED"
+            resolution_state = "HISTORICAL_USABLE" if as_of_utc is not None else "USABLE_ACTIVE"
+        elif stale_excluded:
+            mapping_status = "HISTORICAL_ONLY"
+            resolution_state = "STALE_EXCLUDED"
+        elif held_excluded:
+            mapping_status = "UNMAPPED"
+            resolution_state = "HELD_EXCLUDED"
         elif all_memberships:
             mapping_status = "HISTORICAL_ONLY"
+            resolution_state = "HISTORICAL_ONLY"
         else:
             mapping_status = "UNMAPPED"
+            resolution_state = "UNMAPPED"
 
         return SourceToCanonicalMappingResponse(
             lookup_mode=lookup_mode,
             mapping_status=mapping_status,
+            resolution_state=resolution_state,
+            as_of=as_of_utc,
             include_historical=include_historical,
             source_record=SourceRecordSummaryMetadata(
                 source_record_id=str(src_rec.id),
@@ -503,6 +650,7 @@ class CanonicalRegistryService:
         *,
         status_filter: Optional[str] = None,
         include_historical: bool = True,
+        actor_user_id: Optional[UUID] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> SourceRecordLinksResponse:
@@ -527,8 +675,9 @@ class CanonicalRegistryService:
                     "status must be one of USABLE, HELD, SUPERSEDED, RETRACTED.",
                 )
 
-        # Fail-closed access_label check BEFORE counting or paginating link history.
-        self._assert_source_and_linked_entities_accessible(session, src_rec)
+        # Fail-closed access_label / UserAccessScope check BEFORE counting or paginating link history.
+        active_scopes = _load_active_access_scopes(session, actor_user_id)
+        self._assert_source_and_linked_entities_accessible(session, src_rec, active_scopes=active_scopes)
 
         all_memberships = session.execute(
             select(CanonicalMembership)
@@ -620,6 +769,7 @@ class CanonicalRegistryService:
         *,
         field_name: Optional[str] = None,
         current_only: bool = True,
+        actor_user_id: Optional[UUID] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> CanonicalProvenanceResponse:
@@ -640,7 +790,8 @@ class CanonicalRegistryService:
                 )
 
         # Fail-closed access_label check BEFORE counting fields or returning provenance/audit.
-        if _entity_has_restricted_records(session, entity.id):
+        active_scopes = _load_active_access_scopes(session, actor_user_id)
+        if _entity_has_restricted_records(session, entity.id, active_scopes):
             raise RegistryAccessDeniedError(
                 "ACCESS_LABEL_RESTRICTED",
                 (
@@ -788,8 +939,15 @@ class CanonicalRegistryService:
         self,
         session: Session,
         src_rec: SourceRecord,
+        *,
+        active_scopes: Optional[Sequence[UserAccessScope]] = None,
     ) -> None:
-        if not _is_access_label_permitted(src_rec.access_label):
+        if not _record_matches_scopes(
+            access_label=src_rec.access_label,
+            source_system_id=src_rec.source_system_id,
+            entity_type=src_rec.entity_type,
+            active_scopes=active_scopes,
+        ):
             raise RegistryAccessDeniedError(
                 "ACCESS_LABEL_RESTRICTED",
                 (
@@ -803,7 +961,7 @@ class CanonicalRegistryService:
             .distinct()
         ).scalars().all()
         for ce_id in linked_entity_ids:
-            if _entity_has_restricted_records(session, ce_id):
+            if _entity_has_restricted_records(session, ce_id, active_scopes):
                 raise RegistryAccessDeniedError(
                     "ACCESS_LABEL_RESTRICTED",
                     (
@@ -816,8 +974,10 @@ class CanonicalRegistryService:
         self,
         session: Session,
         entity: CanonicalEntity,
+        *,
+        active_scopes: Optional[Sequence[UserAccessScope]] = None,
     ) -> CanonicalEntityDetailResponse:
-        if _entity_has_restricted_records(session, entity.id):
+        if _entity_has_restricted_records(session, entity.id, active_scopes):
             raise RegistryAccessDeniedError(
                 "ACCESS_LABEL_RESTRICTED",
                 (
@@ -827,7 +987,7 @@ class CanonicalRegistryService:
             )
 
         warnings: List[RegistryWarning] = []
-        redirect_info = self._inspect_redirect(session, entity, warnings)
+        redirect_info = self._inspect_redirect(session, entity, warnings, active_scopes=active_scopes)
 
         memberships = session.execute(
             select(CanonicalMembership)
@@ -911,6 +1071,8 @@ class CanonicalRegistryService:
         session: Session,
         entity: CanonicalEntity,
         warnings: List[RegistryWarning],
+        *,
+        active_scopes: Optional[Sequence[UserAccessScope]] = None,
     ) -> CanonicalRedirectInfo:
         if entity.redirect_to_canonical_id is None:
             return CanonicalRedirectInfo(has_redirect=False)
@@ -975,7 +1137,7 @@ class CanonicalRegistryService:
                 else:
                     depth_exceeded = True
 
-        target_restricted = _entity_has_restricted_records(session, target.id)
+        target_restricted = _entity_has_restricted_records(session, target.id, active_scopes)
         anomaly: Optional[str] = None
         is_valid = True
         if target_restricted:
