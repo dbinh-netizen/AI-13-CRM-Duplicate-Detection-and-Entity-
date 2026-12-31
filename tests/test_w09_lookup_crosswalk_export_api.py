@@ -641,10 +641,10 @@ def test_w09_http_lookup_held_stale_as_of_redirect_and_access_scope(w09_api_env)
     assert r_vip_ok.status_code == 200
     assert r_vip_ok.json()["active_canonical_entity"]["canonical_code"] == "CAN-ACC-W09-VIP"
 
-    # Immediate revocation via UserSecurityState.revoked_at
+    # Immediate revocation via UserSecurityState.revoked_at (W10 global auth guard returns 401; legacy handler 403)
     session.add(UserSecurityState(user_id=fx["auditor"].id, revoked_at=datetime.now(timezone.utc)))
     session.commit()
-    assert client.get(f"/api/canonical/mappings?source_record_id={fx['rec_a1'].id}", headers=fx["auditor_h"]).status_code == 403
+    assert client.get(f"/api/canonical/mappings?source_record_id={fx['rec_a1'].id}", headers=fx["auditor_h"]).status_code in {401, 403}
 
 
 def test_w09_http_temporal_crosswalk_current_vs_as_of_and_scope(w09_api_env):
