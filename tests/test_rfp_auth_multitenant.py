@@ -222,8 +222,176 @@ def test_rfp_02_full_hierarchy_forced_password_change_and_tenant_isolation(auth_
     assert b_cands["candidates"][0]["left_source_system_code"] == "COMP_B_CRM_A"
 
     # SEC 02: Immediate revocation invalidates steward_a live JWT
-    assert client.post(f"/api/admin/users/{sa_res['user_id']}/revoke", headers=_h(a_tok), json={"reason": "Done"}).status_code == 200
+    assert client.post(f"/api/admin/users/{sa_res['user_id']}/revoke", headers=_h(a_tok), json={"reason": "Done revoking"}).status_code == 200
     assert client.get("/api/v1/source-records", headers=_h(sa_tok)).status_code == 401
+
+    # SEC 02: Reactivate revoked user issues new temp password & forces change
+    react = client.post(
+        f"/api/admin/governance/users/{sa_res['user_id']}/reactivate",
+        headers=_h(a_tok),
+        json={"reason": "Approved reactivation"},
+    )
+    assert react.status_code == 200
+    assert react.json()["must_change_password"] is True
+
+    # SEC 05: Audit Trail viewer + hash chain verification
+    audit_resp = client.get("/api/admin/governance/audit-events", headers=_h(m_tok))
+    assert audit_resp.status_code == 200
+    assert audit_resp.json()["hash_chain_verified"] is True
+    assert len(audit_resp.json()["items"]) >= 5
+
+    # SEC 06: Retention Policies + Legal Hold blocks Deletion Ledger until released + Reapply
+    ret_list = client.get("/api/admin/governance/retention-policies", headers=_h(m_tok)).json()
+    assert len(ret_list) >= 1
+    upd_ret = client.put(
+        f"/api/admin/governance/retention-policies/{ret_list[0]['id']}",
+        headers=_h(m_tok),
+        json={"retention_days": 120, "action_on_expiry": "ARCHIVE", "is_active": True, "reason": "G1 retention update"},
+    )
+    assert upd_ret.status_code == 200 and upd_ret.json()["retention_days"] == 120
+
+    # Platform Admin CANNOT create Legal Hold or Deletion Ledger directly (403 SUB_ADMIN_REQUIRED)
+    assert client.post(
+        "/api/admin/governance/legal-holds",
+        headers=_h(m_tok),
+        json={
+            "hold_code": "HOLD-PLAT-01",
+            "target_table": "source_records",
+            "target_record_id": rb1_id,
+            "review_date": "2027-06-01",
+            "hold_reason": "Platform should not create tenant holds",
+        },
+    ).status_code == 403
+
+    # Sub-Admin A creates Legal Hold for COMP_A; Sub-Admin B MUST NOT see or release it (SEC 03!)
+    lh = client.post(
+        "/api/admin/governance/legal-holds",
+        headers=_h(a_tok),
+        json={
+            "hold_code": "HOLD-TEST-01",
+            "target_table": "source_records",
+            "target_record_id": rb1_id,
+            "review_date": "2027-06-01",
+            "hold_reason": "Audit investigation hold",
+        },
+    )
+    assert lh.status_code == 201
+    hold_id = lh.json()["id"]
+
+    assert len(client.get("/api/admin/governance/legal-holds", headers=_h(a_tok)).json()) == 1
+    assert len(client.get("/api/admin/governance/legal-holds", headers=_h(b_tok)).json()) == 0
+    assert client.post(
+        f"/api/admin/governance/legal-holds/{hold_id}/release",
+        headers=_h(b_tok),
+        json={"reason": "Cross tenant attempt"},
+    ).status_code == 404
+
+    # Active Legal Hold MUST block deletion ledger entry (HTTP 409)
+    blocked_dl = client.post(
+        "/api/admin/governance/deletion-ledger",
+        headers=_h(a_tok),
+        json={
+            "target_table": "source_records",
+            "original_record_id": rb1_id,
+            "requested_by": "Data Owner",
+            "erasure_category": "LEGAL_ERASURE",
+            "deletion_reason": "PDPL erasure request",
+        },
+    )
+    assert blocked_dl.status_code == 409
+
+    # Release Legal Hold -> Deletion Ledger succeeds -> Sub-Admin B still sees 0 -> Reapply succeeds
+    assert client.post(
+        f"/api/admin/governance/legal-holds/{hold_id}/release",
+        headers=_h(a_tok),
+        json={"reason": "Investigation completed"},
+    ).status_code == 200
+
+    dl = client.post(
+        "/api/admin/governance/deletion-ledger",
+        headers=_h(a_tok),
+        json={
+            "target_table": "source_records",
+            "original_record_id": rb1_id,
+            "requested_by": "Data Owner",
+            "erasure_category": "LEGAL_ERASURE",
+            "deletion_reason": "PDPL erasure request",
+        },
+    )
+    assert dl.status_code == 201
+    assert len(client.get("/api/admin/governance/deletion-ledger", headers=_h(b_tok)).json()) == 0
+    reapply = client.post(f"/api/admin/governance/deletion-ledger/{dl.json()['id']}/reapply", headers=_h(a_tok))
+    assert reapply.status_code == 200 and reapply.json()["reapplied_at"] is not None
+
+    # SEC 07 & DAT 08 & MAT 08: Operations overview connected to live DB
+    ops = client.get("/api/admin/governance/operations", headers=_h(m_tok))
+    assert ops.status_code == 200
+    assert len(ops.json()["sources"]) >= 2
+    assert len(ops.json()["matching_runs"]) >= 1
+
+    # DAT 01-04: Live 3-slot CSV Intake by Steward B (with valid + quarantined row, idempotent retry & tenant isolation)
+    csv_sample = (
+        "source_key,legal_name,tax_id,phone,email,address\n"
+        "CSV-B-1,Công ty Test CSV B,0319998887,02839991111,csv@b.vn,TP HCM\n"
+        ",Thiếu source_key để test quarantine,,,,\n"
+    )
+    up1 = client.post(
+        "/api/intake/upload/CRM_A",
+        headers=_h(sb_tok),
+        json={"file_name": "test_b_a.csv", "csv_text": csv_sample},
+    )
+    assert up1.status_code == 201
+    up1_j = up1.json()
+    assert up1_j["source_code"] == "COMP_B_CRM_A"
+    assert up1_j["total_rows_received"] == 2
+    assert up1_j["total_rows_valid"] == 1
+    assert up1_j["total_rows_quarantined"] == 1
+    assert up1_j["created_records"] == 1
+
+    # Idempotent retry on same checksum
+    up2 = client.post(
+        "/api/intake/upload/CRM_A",
+        headers=_h(sb_tok),
+        json={"file_name": "test_b_a.csv", "csv_text": csv_sample},
+    )
+    assert up2.status_code == 201 and up2.json()["idempotent_retry"] is True
+
+    # SEC 01: Admin cannot upload CSV
+    assert client.post(
+        "/api/intake/upload/CRM_A",
+        headers=_h(b_tok),
+        json={"file_name": "admin.csv", "csv_text": csv_sample},
+    ).status_code == 403
+
+    # Upload matching CRM_B duplicate + run explicit matching scan -> creates new candidate pair!
+    csv_sample_b = (
+        "source_key,legal_name,tax_id,phone,email,address\n"
+        "CSV-B-2,CTY TEST CSV B,0319998887,028-3999-1111,csv2@b.vn,TP Ho Chi Minh\n"
+    )
+    assert client.post(
+        "/api/intake/upload/CRM_B",
+        headers=_h(sb_tok),
+        json={"file_name": "test_b_b.csv", "csv_text": csv_sample_b, "batch_name": "Dot Test B"},
+    ).status_code == 201
+
+    scan_res = client.post("/api/intake/run-matching", headers=_h(sb_tok), json={"scan_name": "Quet Test B"})
+    assert scan_res.status_code == 201
+    assert scan_res.json()["new_account_pairs"] >= 1
+
+    # Re-running scan without new records creates 0 duplicate pairs
+    scan_res2 = client.post("/api/intake/run-matching", headers=_h(sb_tok), json={"scan_name": "Quet Lai"})
+    assert scan_res2.status_code == 201 and scan_res2.json()["new_pairs_created"] == 0
+
+    # Newly uploaded CSV record appears immediately in Steward B's live /api/v1/source-records
+    b_recs_after = client.get("/api/v1/source-records", headers=_h(sb_tok)).json()
+    assert "CSV-B-1" in {r["source_key"] for r in b_recs_after["records"]}
+    assert len(client.get("/api/intake/batches", headers=_h(sb_tok)).json()) >= 2
+
+    # Tenant-scoped scan runs list for Steward Review & Candidate List dropdown
+    b_runs = client.get("/api/intake/runs", headers=_h(sb_tok))
+    assert b_runs.status_code == 200
+    assert any(r["scan_name"] == "Quet Test B" and r["pair_count"] >= 1 for r in b_runs.json()["runs"])
+    assert client.get("/api/intake/runs", headers=_h(b_tok)).status_code == 403
 
     # SEC 05: Verify audit events
     with SessionLocal() as db:
@@ -231,4 +399,8 @@ def test_rfp_02_full_hierarchy_forced_password_change_and_tenant_isolation(auth_
         assert {
             "AUTH_LOGIN_FAILED", "AUTH_LOGIN_SUCCESS", "AUTH_PASSWORD_CHANGED",
             "MAIN_ADMIN_CREATED_SUB_ADMIN", "SUB_ADMIN_CREATED_USER", "ADMIN_USER_REVOKED",
+            "ADMIN_USER_REACTIVATED", "RETENTION_POLICY_UPDATED",
+            "LEGAL_HOLD_CREATED", "LEGAL_HOLD_RELEASED",
+            "DELETION_LEDGER_RECORDED", "DELETION_LEDGER_REAPPLIED_ON_RESTORE",
+            "CSV_BATCH_IMPORTED",
         }.issubset(ev_types)

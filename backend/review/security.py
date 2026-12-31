@@ -26,6 +26,9 @@ from uuid import UUID
 from fastapi import Depends, HTTPException, Header, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from backend.database import get_db
 
 # Secret key for JWT signing (can be overridden via environment variable)
 JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY", "songnhat-crm-maker-checker-dual-control-secret-key-2026")
@@ -216,8 +219,16 @@ bearer_scheme = HTTPBearer(
 def get_current_user(
     bearer_creds: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
     authorization: Optional[str] = Header(None, include_in_schema=False),
+    db: Session = Depends(get_db),
 ) -> UserContext:
-    """Extract and validate authenticated UserContext from Authorization Bearer header."""
+    """Extract and validate authenticated UserContext from Authorization Bearer header.
+
+    Enforces server-side token revocation (SEC 02 / W10):
+    - Rejects expired, malformed, or tampered JWTs with 401.
+    - Cross-checks UserSecurityState.token_version, revoked_at, and live User active status
+      against the database so logged-out or revoked tokens are immediately invalidated
+      across ALL protected endpoints.
+    """
     raw_auth = authorization
     if not raw_auth and bearer_creds is not None:
         raw_auth = f"{bearer_creds.scheme} {bearer_creds.credentials}"
@@ -246,6 +257,70 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    token_ver = payload.get("token_version")
+    live_roles = payload.get("roles", [])
+    live_perms = payload.get("permissions", [])
+    try:
+        uid = UUID(str(payload["sub"]))
+    except (ValueError, KeyError):
+        uid = None
+
+    if uid is not None and db is not None:
+        from sqlalchemy.exc import OperationalError, ProgrammingError
+        from backend.models.access_control import Permission, Role, RolePermission, User, UserRole, UserSecurityState
+
+        db_user = db.get(User, uid)
+        try:
+            sec = db.get(UserSecurityState, uid)
+        except (OperationalError, ProgrammingError):
+            # Pre-0015 legacy schema compatibility (user_security_states created in migration 0015)
+            sec = None
+
+        # Tokens issued by /api/auth/login carry token_version -> enforce live account status + token_version
+        if token_ver is not None:
+            if db_user is None or not db_user.is_active or db_user.status != "ACTIVE":
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Account is inactive or revoked.",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            if sec is not None:
+                if sec.revoked_at is not None:
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="Account access has been revoked.",
+                        headers={"WWW-Authenticate": "Bearer"},
+                    )
+                if int(token_ver) != int(sec.token_version):
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="Token has been revoked or logged out.",
+                        headers={"WWW-Authenticate": "Bearer"},
+                    )
+            # Refresh live roles/permissions from DB so revoked roles take effect immediately
+            if db_user is not None:
+                role_rows = (
+                    db.query(Role.role_code)
+                    .join(UserRole, UserRole.role_id == Role.id)
+                    .filter(UserRole.user_id == uid)
+                    .all()
+                )
+                live_roles = sorted({r[0] for r in role_rows})
+                perm_rows = (
+                    db.query(Permission.permission_code)
+                    .join(RolePermission, RolePermission.permission_id == Permission.id)
+                    .join(UserRole, UserRole.role_id == RolePermission.role_id)
+                    .filter(UserRole.user_id == uid)
+                    .all()
+                )
+                live_perms = sorted({p[0] for p in perm_rows})
+        elif sec is not None and (sec.revoked_at is not None or int(sec.token_version) > 1):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Token has been revoked or logged out.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
     return UserContext(
         user_id=payload["sub"],
         username=payload["username"],
@@ -253,9 +328,9 @@ def get_current_user(
         tenant_code=payload.get("tenant_code"),
         is_platform_admin=bool(payload.get("is_platform_admin", False)),
         must_change_password=bool(payload.get("must_change_password", False)),
-        token_version=payload.get("token_version"),
-        roles=payload.get("roles", []),
-        permissions=payload.get("permissions", []),
+        token_version=token_ver,
+        roles=live_roles,
+        permissions=live_perms,
     )
 
 

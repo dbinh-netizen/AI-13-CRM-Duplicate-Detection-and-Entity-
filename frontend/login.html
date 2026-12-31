@@ -5,147 +5,809 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Đăng nhập — SongNhat CRM</title>
+  <link rel="icon" type="image/png" href="/assets/songnhat-logo.png" />
   <script src="https://cdn.tailwindcss.com"></script>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Roboto+Mono:wght@500&display=swap" rel="stylesheet" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@600;700;800&family=Roboto+Mono:wght@500&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
   <style>
-    body {
-      font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
-      background-color: #050b16;
-      background-image:
-        radial-gradient(650px 420px at 50% -10%, rgba(37, 99, 235, 0.22), transparent 70%),
-        radial-gradient(450px 320px at 85% 95%, rgba(16, 185, 129, 0.10), transparent 70%);
+    :root {
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-display: "Plus Jakarta Sans", "Inter", sans-serif;
     }
-    .mono { font-family: "Roboto Mono", ui-monospace, monospace; }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background-color: #1c335e;
+      color: #ffffff;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    .font-display {
+      font-family: var(--font-display);
+    }
+
+    .mono {
+      font-family: "Roboto Mono", ui-monospace, monospace;
+    }
+
+    /* ==================== LIVE 3D LIQUID SILK SHADER CANVAS ==================== */
+    .liquid-stage {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      overflow: hidden;
+      background:
+        radial-gradient(920px 680px at 16% 18%, rgba(96, 165, 250, 0.28), transparent 65%),
+        radial-gradient(880px 660px at 84% 78%, rgba(56, 189, 248, 0.24), transparent 65%),
+        linear-gradient(145deg, #162a52 0%, #203c70 50%, #193461 100%);
+    }
+
+    #liquid-bg-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    /* ==================== BORDERLESS SMOKED LIQUID GLASS (ZERO WHITE OUTLINE) ==================== */
+    .liquid-card {
+      position: relative;
+      background: linear-gradient(
+        155deg,
+        rgba(9, 19, 44, 0.38) 0%,
+        rgba(7, 15, 36, 0.24) 50%,
+        rgba(10, 22, 48, 0.36) 100%
+      );
+      backdrop-filter: blur(16px) saturate(155%);
+      -webkit-backdrop-filter: blur(16px) saturate(155%);
+      border: 1px solid rgba(125, 185, 255, 0.09);
+      box-shadow:
+        inset 0 1px 0 rgba(147, 197, 253, 0.13),
+        inset 0 -1px 0 rgba(15, 23, 42, 0.35),
+        0 28px 65px -16px rgba(2, 6, 23, 0.72);
+      overflow: hidden;
+    }
+
+    /* Subtle cursor-tracking glass sheen */
+    .liquid-card::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: radial-gradient(
+        260px circle at var(--mx, 50%) var(--my, 12%),
+        rgba(147, 197, 253, 0.09),
+        transparent 60%
+      );
+    }
+
+    /* Clean Borderless Tinted Glass Inputs */
+    .liquid-input {
+      background: rgba(5, 12, 28, 0.42);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      border: 1px solid rgba(125, 185, 255, 0.11);
+      box-shadow: inset 0 2px 4px rgba(2, 6, 23, 0.30);
+      color: #ffffff;
+      transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+    }
+
+    .liquid-input::placeholder {
+      color: rgba(203, 213, 225, 0.55);
+    }
+
+    .liquid-input:focus {
+      outline: none;
+      background: rgba(5, 12, 28, 0.56);
+      border-color: rgba(96, 165, 250, 0.55);
+      box-shadow:
+        inset 0 2px 4px rgba(2, 6, 23, 0.30),
+        0 0 0 3px rgba(59, 130, 246, 0.20);
+    }
+
+    .liquid-input:-webkit-autofill,
+    .liquid-input:-webkit-autofill:hover,
+    .liquid-input:-webkit-autofill:focus {
+      -webkit-text-fill-color: #ffffff;
+      -webkit-box-shadow: 0 0 0 1000px rgba(15, 28, 54, 0.35) inset;
+      transition: background-color 9999s ease-in-out 0s;
+    }
+
+    .glass-text {
+      text-shadow: 0 1px 8px rgba(2, 6, 23, 0.55);
+    }
+
+    /* Luminous Liquid Glass Button (no harsh white rim) */
+    .liquid-btn {
+      position: relative;
+      background: linear-gradient(135deg, rgba(59, 130, 246, 0.88) 0%, rgba(37, 99, 235, 0.92) 52%, rgba(14, 165, 233, 0.88) 100%);
+      backdrop-filter: blur(6px);
+      border: 1px solid rgba(147, 197, 253, 0.28);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.35),
+        0 12px 28px -8px rgba(14, 165, 233, 0.45);
+      overflow: hidden;
+      transition: transform 0.16s ease, box-shadow 0.16s ease, filter 0.16s ease;
+    }
+
+    .liquid-btn::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 48%;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.30) 0%, rgba(255, 255, 255, 0) 100%);
+      pointer-events: none;
+    }
+
+    .liquid-btn:hover:not(:disabled) {
+      filter: brightness(1.08);
+      transform: translateY(-1px);
+      box-shadow:
+        inset 0 1.5px 1px rgba(255, 255, 255, 0.94),
+        0 16px 32px -8px rgba(56, 189, 248, 0.58);
+    }
+
+    .liquid-btn:active:not(:disabled) {
+      transform: translateY(0);
+    }
+
+    .liquid-btn:disabled {
+      opacity: 0.7;
+      cursor: not-allowed;
+    }
+
+    @keyframes fadeSlideUp {
+      from { opacity: 0; transform: translateY(10px) scale(0.99); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    .animate-in {
+      animation: fadeSlideUp 0.42s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
   </style>
 </head>
 
-<body class="min-h-full text-slate-100 flex items-center justify-center p-4">
-  <div class="w-full max-w-md space-y-5">
-    <!-- Brand -->
-    <div class="text-center space-y-2">
-      <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-500 to-blue-700 mx-auto flex items-center justify-center shadow-lg shadow-blue-600/35 ring-1 ring-white/15">
-        <i class="fa-solid fa-shield-halved text-white text-xl"></i>
+<body class="min-h-full relative flex flex-col justify-between">
+
+  <!-- Real Optical Snell-Bevel Displacement & Chromatic Dispersion SVG Filters -->
+  <svg width="0" height="0" style="position:fixed;pointer-events:none;" aria-hidden="true">
+    <defs>
+      <!-- Main Card Lens: optical bending + RGB chromatic dispersion at the curved edges -->
+      <filter id="ios-liquid-glass" x="0%" y="0%" width="100%" height="100%" color-interpolation-filters="sRGB">
+        <feImage id="card-lens-map" x="0%" y="0%" width="100%" height="100%" result="map" preserveAspectRatio="none" />
+        <!-- Red channel (stronger refraction) -->
+        <feDisplacementMap in="SourceGraphic" in2="map" scale="76" xChannelSelector="R" yChannelSelector="G" result="dispR" />
+        <feColorMatrix in="dispR" type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="R" />
+        <!-- Green channel (mid refraction) -->
+        <feDisplacementMap in="SourceGraphic" in2="map" scale="62" xChannelSelector="R" yChannelSelector="G" result="dispG" />
+        <feColorMatrix in="dispG" type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="G" />
+        <!-- Blue channel (softer refraction) -->
+        <feDisplacementMap in="SourceGraphic" in2="map" scale="48" xChannelSelector="R" yChannelSelector="G" result="dispB" />
+        <feColorMatrix in="dispB" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="B" />
+        <!-- Recombine dispersed RGB spectrum -->
+        <feBlend in="R" in2="G" mode="screen" result="RG" />
+        <feBlend in="RG" in2="B" mode="screen" result="RGB" />
+      </filter>
+
+      <!-- Subtle Pill Lens for left feature cards -->
+      <filter id="ios-liquid-pill" x="0%" y="0%" width="100%" height="100%" color-interpolation-filters="sRGB">
+        <feImage id="pill-lens-map" x="0%" y="0%" width="100%" height="100%" result="pmap" preserveAspectRatio="none" />
+        <feDisplacementMap in="SourceGraphic" in2="pmap" scale="38" xChannelSelector="R" yChannelSelector="G" />
+      </filter>
+    </defs>
+  </svg>
+
+  <!-- Live 3D Sculpted Liquid-Silk Shader Wallpaper (macOS/iOS Dynamic Glass Aesthetic) -->
+  <div class="liquid-stage" aria-hidden="true">
+    <canvas id="liquid-bg-canvas"></canvas>
+  </div>
+
+  <!-- Top Minimal Bar with Compact Corner Navigation (Giới thiệu · Về chúng tôi · Liên hệ) -->
+  <header class="relative z-20 w-full max-w-[1440px] mx-auto px-6 sm:px-10 lg:px-14 pt-8 flex items-center justify-between gap-4">
+    <div class="flex items-center gap-4">
+      <div class="w-14 h-12 rounded-xl bg-white/95 p-1 flex items-center justify-center shadow-lg shadow-slate-950/35 overflow-hidden shrink-0">
+        <img src="/assets/songnhat-logo.png" alt="Logo Song Nhật" class="w-full h-full object-contain" />
       </div>
-      <h1 class="text-2xl font-extrabold text-white tracking-tight">SongNhat CRM</h1>
-      <p class="text-xs text-slate-400">Đăng nhập tập trung · Phân tách vai trò &amp; dữ liệu theo Công ty (RFP SEC 01–05)</p>
-    </div>
-
-    <!-- ==================== CARD 1: LOGIN ==================== -->
-    <div id="card-login" class="bg-slate-900/90 backdrop-blur border border-slate-800 rounded-2xl p-6 shadow-2xl space-y-5">
-      <div id="err-box" class="hidden p-3 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-300 text-xs flex items-center gap-2">
-        <i class="fa-solid fa-circle-exclamation shrink-0"></i>
-        <span id="err-msg"></span>
-      </div>
-
-      <form onsubmit="handleLogin(event)" class="space-y-4">
-        <div>
-          <label class="block text-xs font-semibold text-slate-300 mb-1.5">Tên đăng nhập hoặc Email</label>
-          <input id="inp-user" type="text" required autocomplete="username" placeholder="vd: platform_admin, admin_a, steward_a..."
-            class="w-full px-3.5 py-2.5 rounded-xl bg-slate-950/90 border border-slate-700/90 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition" />
+      <div>
+        <div class="flex items-center gap-2.5">
+          <span class="font-display text-2xl font-extrabold tracking-tight text-white glass-text">SongNhat CRM</span>
+          <span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold uppercase tracking-wider bg-blue-400/15 text-sky-200">
+            Enterprise
+          </span>
         </div>
-        <div>
-          <label class="block text-xs font-semibold text-slate-300 mb-1.5">Mật khẩu</label>
-          <div class="relative">
-            <input id="inp-pass" type="password" required autocomplete="current-password" placeholder="••••••••"
-              class="w-full px-3.5 py-2.5 pr-10 rounded-xl bg-slate-950/90 border border-slate-700/90 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition" />
-            <button type="button" onclick="togglePw('inp-pass', this)" class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 text-xs">
-              <i class="fa-regular fa-eye"></i>
-            </button>
-          </div>
-        </div>
-        <button id="btn-submit" type="submit"
-          class="w-full py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-500 hover:to-blue-400 text-white font-semibold text-sm shadow-lg shadow-blue-600/25 transition">
-          <i class="fa-solid fa-right-to-bracket mr-1.5"></i>Đăng nhập
-        </button>
-      </form>
-
-      <!-- Quick Demo Fill -->
-      <div class="pt-4 border-t border-slate-800/90 space-y-2.5">
-        <div class="text-[11px] font-medium text-slate-400">Chọn nhanh tài khoản test:</div>
-        <button type="button" onclick="fillAndLogin('platform_admin', 'PlatformAdmin#2026')"
-          class="w-full py-2 px-3 rounded-xl bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/40 text-purple-200 font-semibold text-xs flex items-center justify-between transition">
-          <span><i class="fa-solid fa-crown mr-1.5 text-purple-300"></i>Admin Chính (Tạo Công ty &amp; Admin phụ)</span>
-          <span class="mono text-[10px] opacity-80">platform_admin</span>
-        </button>
-        <div class="grid grid-cols-2 gap-2 text-xs">
-          <div class="p-2.5 rounded-xl bg-blue-500/5 border border-blue-500/25 space-y-1.5">
-            <div class="text-[11px] font-bold text-blue-300">Công ty A (COMP_A)</div>
-            <button type="button" onclick="fillAndLogin('admin_a', 'AdminCompA#2026')" class="w-full py-1.5 px-2 rounded-lg bg-slate-950/80 hover:bg-slate-800 text-amber-300 font-medium text-left">Admin phụ A</button>
-            <button type="button" onclick="fillAndLogin('steward_a', 'StewardCompA#2026')" class="w-full py-1.5 px-2 rounded-lg bg-slate-950/80 hover:bg-slate-800 text-blue-300 font-medium text-left flex items-center justify-between">
-              <span>Steward A</span>
-              <span class="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">Đổi MK</span>
-            </button>
-            <button type="button" onclick="fillAndLogin('approver_a', 'ApproverCompA#2026')" class="w-full py-1.5 px-2 rounded-lg bg-slate-950/80 hover:bg-slate-800 text-emerald-300 font-medium text-left">Approver A</button>
-          </div>
-          <div class="p-2.5 rounded-xl bg-emerald-500/5 border border-emerald-500/25 space-y-1.5">
-            <div class="text-[11px] font-bold text-emerald-300">Công ty B (COMP_B)</div>
-            <button type="button" onclick="fillAndLogin('admin_b', 'AdminCompB#2026')" class="w-full py-1.5 px-2 rounded-lg bg-slate-950/80 hover:bg-slate-800 text-amber-300 font-medium text-left">Admin phụ B</button>
-            <button type="button" onclick="fillAndLogin('steward_b', 'StewardCompB#2026')" class="w-full py-1.5 px-2 rounded-lg bg-slate-950/80 hover:bg-slate-800 text-blue-300 font-medium text-left">Steward B</button>
-            <button type="button" onclick="fillAndLogin('approver_b', 'ApproverCompB#2026')" class="w-full py-1.5 px-2 rounded-lg bg-slate-950/80 hover:bg-slate-800 text-emerald-300 font-medium text-left">Approver B</button>
-          </div>
-        </div>
+        <p class="text-[13px] text-slate-300/80">Identity Resolution &amp; Deduplication Platform</p>
       </div>
     </div>
 
-    <!-- ==================== CARD 2: FORCED FIRST-LOGIN PASSWORD CHANGE ==================== -->
-    <div id="card-change-pw" class="hidden bg-slate-900/95 backdrop-blur border border-amber-500/40 rounded-2xl p-6 shadow-2xl space-y-4">
-      <div class="flex items-start gap-3">
-        <div class="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-300 flex items-center justify-center shrink-0">
-          <i class="fa-solid fa-key text-base"></i>
-        </div>
-        <div>
-          <h2 class="text-base font-bold text-white">Bắt buộc đổi mật khẩu lần đầu</h2>
-          <p class="text-xs text-slate-400 mt-0.5">
-            Tài khoản <strong id="cpw-user" class="text-amber-300"></strong> đang dùng mật khẩu tạm do Admin cấp. Hãy đặt mật khẩu riêng để kích hoạt tài khoản.
+    <!-- Compact Corner Menu: Giới thiệu · Về chúng tôi · Liên hệ -->
+    <nav aria-label="Thông tin hệ thống"
+      class="flex items-center gap-1 p-1.5 rounded-full bg-slate-950/30 backdrop-blur-md border border-sky-200/10 shadow-lg shadow-slate-950/30">
+      <button type="button" onclick="openInfoModal('intro')"
+        class="px-4 py-1.5 rounded-full text-xs sm:text-[13px] font-medium text-slate-200 hover:text-white hover:bg-white/10 transition">
+        Giới thiệu
+      </button>
+      <button type="button" onclick="openInfoModal('about')"
+        class="px-4 py-1.5 rounded-full text-xs sm:text-[13px] font-medium text-slate-200 hover:text-white hover:bg-white/10 transition">
+        Về chúng tôi
+      </button>
+      <button type="button" onclick="openInfoModal('contact')"
+        class="px-4 py-1.5 rounded-full text-xs sm:text-[13px] font-medium text-slate-200 hover:text-white hover:bg-white/10 transition">
+        Liên hệ
+      </button>
+    </nav>
+  </header>
+
+  <!-- Main Wide Balanced 2-Column Floating Stage -->
+  <main class="relative z-10 w-full max-w-[1440px] mx-auto px-6 sm:px-10 lg:px-14 py-10 my-auto">
+    <div class="grid lg:grid-cols-12 gap-10 xl:gap-16 items-center">
+
+      <!-- ==================== LEFT MINIMAL EXECUTIVE HERO ==================== -->
+      <section class="hidden lg:block lg:col-span-7 space-y-7 animate-in pr-4">
+        <div class="space-y-5">
+          <h1 class="font-display text-4xl xl:text-[54px] font-extrabold leading-[1.14] tracking-tight text-white glass-text">
+            Hợp nhất thực thể CRM <br />
+            <span class="text-transparent bg-clip-text bg-gradient-to-r from-white via-sky-100 to-cyan-200 drop-shadow-[0_2px_10px_rgba(2,6,23,0.45)]">
+              chính xác, minh bạch &amp; an toàn.
+            </span>
+          </h1>
+          <p class="text-base xl:text-[17px] leading-relaxed text-slate-200/85 max-w-xl glass-text">
+            Nền tảng phát hiện trùng lặp và quản trị định danh chuẩn tắc cho doanh nghiệp. Bảo toàn nguyên vẹn dữ liệu nguồn, tách biệt hoàn toàn giữa đề xuất và phê duyệt.
           </p>
         </div>
+
+        <!-- Subtle inline highlights (clean, no bulky boxes) -->
+        <div class="flex flex-wrap items-center gap-x-7 gap-y-3 pt-2 text-[13px] text-slate-200/85 glass-text">
+          <span class="flex items-center gap-2">
+            <i class="fa-solid fa-building-shield text-sky-300"></i>Cô lập Multi-Tenant
+          </span>
+          <span class="flex items-center gap-2">
+            <i class="fa-solid fa-user-check text-emerald-300"></i>Maker–Checker (REV 03)
+          </span>
+          <span class="flex items-center gap-2">
+            <i class="fa-solid fa-clock-rotate-left text-indigo-300"></i>Audit bất biến
+          </span>
+        </div>
+      </section>
+
+      <!-- ==================== RIGHT LIQUID GLASS AUTH CARD ==================== -->
+      <section class="lg:col-span-5 flex flex-col items-center lg:items-end justify-center animate-in">
+        <div class="w-full max-w-[500px]">
+
+          <!-- CARD 1: LOGIN -->
+          <div id="card-login" class="liquid-card rounded-[32px] p-8 sm:p-10 space-y-6">
+            <div class="relative z-10 space-y-1.5">
+              <h2 class="font-display text-2xl sm:text-[26px] font-extrabold text-white tracking-tight glass-text">
+                Đăng nhập hệ thống
+              </h2>
+              <p class="text-[13px] text-slate-200/85 leading-relaxed glass-text">
+                Nhập tài khoản được Quản trị viên cấp để vào đúng không gian làm việc theo vai trò của bạn.
+              </p>
+            </div>
+
+            <!-- Error Alert -->
+            <div id="err-box" class="hidden relative z-10 p-3.5 rounded-2xl bg-rose-500/20 border border-rose-300/45 backdrop-blur-md text-rose-100 text-xs font-medium flex items-start gap-2.5">
+              <i class="fa-solid fa-circle-exclamation text-rose-300 mt-0.5 shrink-0"></i>
+              <span id="err-msg"></span>
+            </div>
+
+            <form onsubmit="handleLogin(event)" class="relative z-10 space-y-4">
+              <div>
+                <label for="inp-user" class="block text-xs font-semibold text-white mb-1.5 glass-text">
+                  Tên đăng nhập hoặc Email
+                </label>
+                <div class="relative">
+                  <span class="absolute left-3.5 top-1/2 -translate-y-1/2 text-sky-100/85 text-sm pointer-events-none">
+                    <i class="fa-regular fa-user"></i>
+                  </span>
+                  <input id="inp-user" type="text" required autocomplete="username" placeholder="vd: steward_a hoặc email@congty.vn"
+                    class="liquid-input w-full pl-10 pr-4 py-3 rounded-2xl text-sm" />
+                </div>
+              </div>
+
+              <div>
+                <div class="flex items-center justify-between mb-1.5">
+                  <label for="inp-pass" class="block text-xs font-semibold text-white glass-text">Mật khẩu</label>
+                  <span class="text-[11px] text-slate-200/75 glass-text">Quên mật khẩu? Liên hệ Admin</span>
+                </div>
+                <div class="relative">
+                  <span class="absolute left-3.5 top-1/2 -translate-y-1/2 text-sky-100/85 text-sm pointer-events-none">
+                    <i class="fa-solid fa-lock"></i>
+                  </span>
+                  <input id="inp-pass" type="password" required autocomplete="current-password" placeholder="Nhập mật khẩu của bạn"
+                    class="liquid-input w-full pl-10 pr-11 py-3 rounded-2xl text-sm" />
+                  <button type="button" onclick="togglePw('inp-pass', this)" aria-label="Hiện/ẩn mật khẩu"
+                    class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-xl flex items-center justify-center text-sky-100/85 hover:text-white hover:bg-white/15 transition">
+                    <i class="fa-regular fa-eye text-xs"></i>
+                  </button>
+                </div>
+              </div>
+
+              <button id="btn-submit" type="submit"
+                class="liquid-btn w-full py-3.5 rounded-2xl text-white font-semibold text-sm flex items-center justify-center gap-2 mt-2">
+                <span id="btn-submit-text" class="relative z-10">Đăng nhập</span>
+                <i id="btn-submit-icon" class="fa-solid fa-arrow-right text-xs relative z-10"></i>
+              </button>
+            </form>
+
+            <!-- Security Bar -->
+            <div class="relative z-10 pt-4 border-t border-white/20 flex items-center justify-between text-[11px] text-slate-200/90 glass-text">
+              <span class="flex items-center gap-1.5">
+                <i class="fa-solid fa-shield-halved text-emerald-300"></i>
+                Phiên đăng nhập mã hóa JWT · Phân quyền RBAC
+              </span>
+              <span class="mono text-[10px] text-sky-200/80">Live API</span>
+            </div>
+          </div>
+
+          <!-- CARD 2: FORCED FIRST-LOGIN PASSWORD CHANGE -->
+          <div id="card-change-pw" class="hidden liquid-card rounded-[32px] p-7 sm:p-9 space-y-5 animate-in">
+            <div class="relative z-10 flex items-start gap-3.5">
+              <div class="w-11 h-11 rounded-2xl bg-amber-400/20 border border-amber-200/45 text-amber-200 flex items-center justify-center shrink-0">
+                <i class="fa-solid fa-key text-base"></i>
+              </div>
+              <div>
+                <span class="inline-block px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-200/40 text-amber-100 text-[10px] font-bold uppercase tracking-wider mb-1">
+                  Kích hoạt tài khoản
+                </span>
+                <h2 class="font-display text-lg font-extrabold text-white glass-text">Đổi mật khẩu lần đầu</h2>
+                <p class="text-xs text-slate-200/85 mt-1 leading-relaxed glass-text">
+                  Tài khoản <strong id="cpw-user" class="text-amber-200"></strong> đang dùng mật khẩu tạm do Admin cấp. Hãy đặt mật khẩu riêng để tiếp tục.
+                </p>
+              </div>
+            </div>
+
+            <div id="cpw-err-box" class="hidden relative z-10 p-3 rounded-2xl bg-rose-500/20 border border-rose-300/45 text-rose-100 text-xs font-medium"></div>
+
+            <form onsubmit="handleChangePassword(event)" class="relative z-10 space-y-4">
+              <div>
+                <label for="cpw-cur" class="block text-xs font-semibold text-white mb-1.5 glass-text">Mật khẩu tạm hiện tại</label>
+                <input id="cpw-cur" type="password" required
+                  class="liquid-input w-full px-4 py-3 rounded-2xl text-sm" />
+              </div>
+
+              <div>
+                <label for="cpw-new" class="block text-xs font-semibold text-white mb-1.5 glass-text">Mật khẩu mới</label>
+                <div class="relative">
+                  <input id="cpw-new" type="password" required oninput="checkStrength(this.value)" placeholder="vd: SongNhatNew#2026"
+                    class="liquid-input w-full px-4 pr-11 py-3 rounded-2xl text-sm" />
+                  <button type="button" onclick="togglePw('cpw-new', this)" aria-label="Hiện/ẩn mật khẩu mới"
+                    class="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-xl flex items-center justify-center text-sky-100/85 hover:text-white hover:bg-white/15 transition">
+                    <i class="fa-regular fa-eye text-xs"></i>
+                  </button>
+                </div>
+
+                <!-- 4-segment strength bar -->
+                <div class="grid grid-cols-4 gap-1.5 mt-3">
+                  <div id="bar-1" class="h-1.5 rounded-full bg-white/20 transition-colors"></div>
+                  <div id="bar-2" class="h-1.5 rounded-full bg-white/20 transition-colors"></div>
+                  <div id="bar-3" class="h-1.5 rounded-full bg-white/20 transition-colors"></div>
+                  <div id="bar-4" class="h-1.5 rounded-full bg-white/20 transition-colors"></div>
+                </div>
+
+                <div class="grid grid-cols-2 gap-1.5 mt-2.5 text-[11px] text-slate-200/85 glass-text">
+                  <span id="rule-len"><i class="fa-regular fa-circle mr-1"></i>Tối thiểu 10 ký tự</span>
+                  <span id="rule-up"><i class="fa-regular fa-circle mr-1"></i>Có chữ HOA (A-Z)</span>
+                  <span id="rule-lo"><i class="fa-regular fa-circle mr-1"></i>Có chữ thường (a-z)</span>
+                  <span id="rule-num"><i class="fa-regular fa-circle mr-1"></i>Có chữ số (0-9)</span>
+                </div>
+              </div>
+
+              <div class="flex gap-2.5 pt-2">
+                <button type="submit" class="liquid-btn flex-1 py-3 rounded-2xl text-white font-semibold text-sm">
+                  <span class="relative z-10">Đổi mật khẩu &amp; Vào hệ thống</span>
+                </button>
+                <button type="button" onclick="cancelChangePw()"
+                  class="px-4 py-3 rounded-2xl bg-white/10 hover:bg-white/20 border border-white/25 text-white text-xs font-semibold transition">
+                  Hủy
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <p class="text-center text-[11px] text-slate-300/75 mt-5">
+            Hệ thống nội bộ SongNhat CRM · Không hỗ trợ tự đăng ký công khai (RFP SEC 01)
+          </p>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Minimal Bottom Compliance Footer -->
+  <footer class="relative z-10 w-full max-w-[1440px] mx-auto px-6 sm:px-10 lg:px-14 pb-7 pt-2 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-300/75">
+    <span>© 2026 CÔNG TY TNHH TM DV SONG NHẬT</span>
+    <div class="flex items-center gap-5">
+      <span class="flex items-center gap-1.5"><i class="fa-solid fa-lock text-[10px] text-sky-300"></i>JWT Revocation</span>
+      <span class="flex items-center gap-1.5"><i class="fa-solid fa-shield-halved text-[10px] text-emerald-300"></i>VN PDPL 91/2025</span>
+    </div>
+  </footer>
+
+  <!-- Interactive Glass Info Modal (Giới thiệu / Về chúng tôi / Liên hệ) -->
+  <div id="info-modal" onclick="if(event.target===this) closeInfoModal()"
+    class="hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6">
+    <div class="liquid-card w-full max-w-2xl rounded-3xl p-7 sm:p-9 space-y-6 animate-in">
+      <div class="relative z-10 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-1.5 p-1 rounded-full bg-slate-950/35">
+          <button type="button" id="tab-intro" onclick="openInfoModal('intro')"
+            class="px-4 py-1.5 rounded-full text-xs sm:text-[13px] font-semibold transition">Giới thiệu</button>
+          <button type="button" id="tab-about" onclick="openInfoModal('about')"
+            class="px-4 py-1.5 rounded-full text-xs sm:text-[13px] font-semibold transition">Về chúng tôi</button>
+          <button type="button" id="tab-contact" onclick="openInfoModal('contact')"
+            class="px-4 py-1.5 rounded-full text-xs sm:text-[13px] font-semibold transition">Liên hệ</button>
+        </div>
+        <button type="button" onclick="closeInfoModal()" aria-label="Đóng"
+          class="w-9 h-9 rounded-full bg-white/5 hover:bg-white/15 text-slate-300 hover:text-white flex items-center justify-center transition">
+          <i class="fa-solid fa-xmark text-sm"></i>
+        </button>
       </div>
 
-      <div id="cpw-err-box" class="hidden p-3 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-300 text-xs"></div>
-
-      <form onsubmit="handleChangePassword(event)" class="space-y-3.5">
-        <div>
-          <label class="block text-xs font-semibold text-slate-300 mb-1">Mật khẩu tạm hiện tại</label>
-          <input id="cpw-cur" type="password" required
-            class="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-amber-500" />
-        </div>
-        <div>
-          <label class="block text-xs font-semibold text-slate-300 mb-1">Mật khẩu mới</label>
-          <div class="relative">
-            <input id="cpw-new" type="password" required oninput="checkStrength(this.value)" placeholder="vd: SongNhatNew#2026"
-              class="w-full px-3.5 py-2.5 pr-10 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-amber-500" />
-            <button type="button" onclick="togglePw('cpw-new', this)" class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 text-xs">
-              <i class="fa-regular fa-eye"></i>
-            </button>
-          </div>
-          <div class="grid grid-cols-2 gap-1.5 mt-2 text-[11px] text-slate-400">
-            <span id="rule-len"><i class="fa-regular fa-circle mr-1"></i>Tối thiểu 10 ký tự</span>
-            <span id="rule-up"><i class="fa-regular fa-circle mr-1"></i>Có chữ HOA (A-Z)</span>
-            <span id="rule-lo"><i class="fa-regular fa-circle mr-1"></i>Có chữ thường (a-z)</span>
-            <span id="rule-num"><i class="fa-regular fa-circle mr-1"></i>Có chữ số (0-9)</span>
-          </div>
-        </div>
-        <div class="flex gap-2 pt-1">
-          <button type="submit" class="flex-1 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm transition">
-            Đổi mật khẩu &amp; Vào hệ thống
-          </button>
-          <button type="button" onclick="cancelChangePw()" class="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold">
-            Hủy
-          </button>
-        </div>
-      </form>
+      <div id="info-modal-body" class="relative z-10 text-sm text-slate-200/90 leading-relaxed space-y-4"></div>
     </div>
   </div>
 
   <script>
     const TOKEN_KEY = "ai13-w06-bearer-token";
 
+    /**
+     * Real-time 3D Sculpted Liquid-Silk WebGL Wallpaper (macOS/iOS 26 dynamic aesthetic):
+     * Computes a smooth domain-warped 3D heightfield + surface normals + studio specular lighting.
+     */
+    (function initLiquidSilkWallpaper() {
+      const canvas = document.getElementById("liquid-bg-canvas");
+      if (!canvas) return;
+      const gl = canvas.getContext("webgl", { antialias: false, alpha: false, powerPreference: "low-power" });
+      if (!gl) return;
+
+      const vsSrc = `
+        attribute vec2 a_pos;
+        void main() { gl_Position = vec4(a_pos, 0.0, 1.0); }
+      `;
+
+      const fsSrc = `
+        precision mediump float;
+        uniform vec2 u_res;
+        uniform float u_time;
+        uniform vec2 u_mouse;
+
+        // Smooth 3D liquid-silk heightfield (sculpted glass folds)
+        float heightField(vec2 p, float t) {
+          vec2 q = p;
+          q.x += 0.32 * sin(p.y * 1.85 + t * 0.45) + 0.18 * cos(p.x * 1.4 - t * 0.32);
+          q.y += 0.30 * cos(p.x * 1.75 - t * 0.38) + 0.16 * sin(p.y * 1.5 + t * 0.28);
+
+          float w1 = sin(q.x * 2.1 + q.y * 1.35 + t * 0.35);
+          float w2 = cos(q.x * 1.55 - q.y * 2.25 - t * 0.28);
+          float w3 = sin((q.x + q.y) * 2.9 - t * 0.22) * 0.45;
+          float w4 = cos((q.x * 0.8 - q.y * 1.4) * 3.6 + t * 0.18) * 0.28;
+          return (w1 * 0.48 + w2 * 0.38 + w3 + w4);
+        }
+
+        void main() {
+          vec2 uv = gl_FragCoord.xy / u_res;
+          vec2 aspect = vec2(u_res.x / u_res.y, 1.0);
+          vec2 p = (uv - 0.5) * aspect * 1.75 + (u_mouse - 0.5) * 0.10;
+          float t = u_time * 0.32;
+
+          float e = 0.012;
+          float h  = heightField(p, t);
+          float hx = heightField(p + vec2(e, 0.0), t) - h;
+          float hy = heightField(p + vec2(0.0, e), t) - h;
+          vec3 N = normalize(vec3(-hx * 11.5, -hy * 11.5, 1.0));
+
+          // Balanced mid-tone twilight palette (rich 3D depth, ZERO glaring hotspots)
+          vec3 deepSapphire = vec3(0.068, 0.128, 0.275);
+          vec3 royalAzure   = vec3(0.115, 0.245, 0.485);
+          vec3 softCyan     = vec3(0.155, 0.395, 0.590);
+          vec3 mistyIris    = vec3(0.245, 0.215, 0.485);
+          vec3 pearlRim     = vec3(0.620, 0.785, 0.940);
+
+          float fold = smoothstep(-1.15, 1.15, h);
+          float crest = smoothstep(0.18, 1.10, h);
+          float diag = clamp(uv.x * 0.65 + (1.0 - uv.y) * 0.55, 0.0, 1.0);
+
+          vec3 base = mix(deepSapphire, royalAzure, fold);
+          base = mix(base, softCyan, crest * 0.36 * (0.45 + 0.55 * uv.x));
+          base = mix(base, mistyIris, smoothstep(-0.2, 0.85, -N.x * 0.6 + N.y * 0.5) * 0.34 * diag);
+
+          // Soft studio 3-point specular lighting (capped so no spot ever glares or washes out text)
+          vec3 L1 = normalize(vec3(0.55, 0.75, 0.85));
+          vec3 L2 = normalize(vec3(-0.70, -0.35, 0.75));
+          vec3 V  = vec3(0.0, 0.0, 1.0);
+
+          float diff1 = max(dot(N, L1), 0.0);
+          vec3 H1 = normalize(L1 + V);
+          float spec1 = pow(max(dot(N, H1), 0.0), 30.0);
+
+          vec3 H2 = normalize(L2 + V);
+          float spec2 = pow(max(dot(N, H2), 0.0), 22.0);
+
+          // Gentle Fresnel edge glow on folded liquid curves
+          float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.8);
+
+          vec3 col = base * (0.74 + 0.30 * diff1);
+          col += pearlRim * spec1 * 0.13;
+          col += vec3(0.45, 0.68, 0.92) * spec2 * 0.07;
+          col += vec3(0.32, 0.62, 0.84) * fresnel * 0.11;
+
+          // Smooth highlight roll-off + gentle vignette so text pops everywhere
+          col = col / (1.0 + col * 0.35);
+          float vig = 1.0 - 0.24 * length((uv - 0.5) * vec2(1.15, 1.0));
+          col *= clamp(vig, 0.74, 1.0);
+
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `;
+
+      function compile(type, src) {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        return gl.getShaderParameter(s, gl.COMPILE_STATUS) ? s : null;
+      }
+
+      const vs = compile(gl.VERTEX_SHADER, vsSrc);
+      const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+      if (!vs || !fs) return;
+
+      const prog = gl.createProgram();
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return;
+      gl.useProgram(prog);
+
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+      const posLoc = gl.getAttribLocation(prog, "a_pos");
+      gl.enableVertexAttribArray(posLoc);
+      gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
+
+      const uRes = gl.getUniformLocation(prog, "u_res");
+      const uTime = gl.getUniformLocation(prog, "u_time");
+      const uMouse = gl.getUniformLocation(prog, "u_mouse");
+
+      let mx = 0.5, my = 0.5, tmx = 0.5, tmy = 0.5;
+      window.addEventListener("pointermove", (e) => {
+        tmx = e.clientX / Math.max(1, window.innerWidth);
+        tmy = 1.0 - e.clientY / Math.max(1, window.innerHeight);
+      });
+
+      function resize() {
+        const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+        canvas.width = Math.floor(window.innerWidth * dpr);
+        canvas.height = Math.floor(window.innerHeight * dpr);
+        gl.viewport(0, 0, canvas.width, canvas.height);
+      }
+      resize();
+      window.addEventListener("resize", resize);
+
+      const start = performance.now();
+      function render(now) {
+        mx += (tmx - mx) * 0.04;
+        my += (tmy - my) * 0.04;
+        gl.uniform2f(uRes, canvas.width, canvas.height);
+        gl.uniform1f(uTime, (now - start) * 0.001);
+        gl.uniform2f(uMouse, mx, my);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        requestAnimationFrame(render);
+      }
+      requestAnimationFrame(render);
+    })();
+
+    /**
+     * Generate a mathematically accurate Snell-bevel optical displacement map (PNG)
+     * for true iOS 26 Liquid Glass curved-edge refraction & chromatic dispersion.
+     */
+    (function buildLiquidGlassLensMaps() {
+      function makeBevelMap(size, radiusRatio, bevelRatio) {
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        const img = ctx.createImageData(size, size);
+        const data = img.data;
+
+        const half = size * 0.5;
+        const r = size * radiusRatio;
+        const bevel = size * bevelRatio;
+        const bx = half - r;
+        const by = half - r;
+
+        for (let y = 0; y < size; y++) {
+          for (let x = 0; x < size; x++) {
+            const px = x + 0.5 - half;
+            const py = y + 0.5 - half;
+            const qx = Math.abs(px) - bx;
+            const qy = Math.abs(py) - by;
+            const ox = Math.max(qx, 0);
+            const oy = Math.max(qy, 0);
+            const outsideLen = Math.hypot(ox, oy);
+            const insideDist = Math.min(Math.max(qx, qy), 0);
+            // Signed distance to outer rounded-rect boundary (negative inside)
+            const sdf = outsideLen + insideDist - r;
+            const distFromEdge = -sdf; // 0 at outer edge, positive going inward
+
+            let dx = 0;
+            let dy = 0;
+
+            if (distFromEdge >= 0 && distFromEdge < bevel) {
+              // Outward surface normal on the rounded-rect bevel
+              let nx = 0;
+              let ny = 0;
+              if (ox > 0 || oy > 0) {
+                const inv = 1 / (outsideLen || 1);
+                nx = Math.sign(px) * ox * inv;
+                ny = Math.sign(py) * oy * inv;
+              } else if (qx > qy) {
+                nx = Math.sign(px);
+              } else {
+                ny = Math.sign(py);
+              }
+              // Smooth convex glass dome curve (strongest bend right at the outer rim)
+              const t = 1 - distFromEdge / bevel;
+              const strength = Math.pow(t, 1.55);
+              dx = -nx * strength;
+              dy = -ny * strength;
+            }
+
+            const idx = (y * size + x) * 4;
+            data[idx] = Math.round(128 + dx * 127);     // R -> X displacement
+            data[idx + 1] = Math.round(128 + dy * 127); // G -> Y displacement
+            data[idx + 2] = 128;
+            data[idx + 3] = 255;
+          }
+        }
+        ctx.putImageData(img, 0, 0);
+        return canvas.toDataURL("image/png");
+      }
+
+      try {
+        const cardMap = makeBevelMap(256, 0.14, 0.16);
+        const pillMap = makeBevelMap(128, 0.22, 0.20);
+        const cardEl = document.getElementById("card-lens-map");
+        const pillEl = document.getElementById("pill-lens-map");
+        if (cardEl) {
+          cardEl.setAttribute("href", cardMap);
+          cardEl.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", cardMap);
+        }
+        if (pillEl) {
+          pillEl.setAttribute("href", pillMap);
+          pillEl.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", pillMap);
+        }
+        // Apply SVG optical refraction filter AFTER feImage data-URLs are ready
+        requestAnimationFrame(() => {
+          document.querySelectorAll(".liquid-card").forEach((el) => {
+            el.style.backdropFilter = "url(#ios-liquid-glass) saturate(160%)";
+          });
+          document.querySelectorAll(".liquid-pill").forEach((el) => {
+            el.style.backdropFilter = "url(#ios-liquid-pill) saturate(150%)";
+          });
+        });
+      } catch (_) {}
+    })();
+
+    // Water-like specular sheen tracking cursor on Liquid Glass cards
+    document.querySelectorAll(".liquid-card").forEach((card) => {
+      card.addEventListener("pointermove", (e) => {
+        const rect = card.getBoundingClientRect();
+        const x = ((e.clientX - rect.left) / rect.width) * 100;
+        const y = ((e.clientY - rect.top) / rect.height) * 100;
+        card.style.setProperty("--mx", `${x.toFixed(1)}%`);
+        card.style.setProperty("--my", `${y.toFixed(1)}%`);
+      });
+    });
+
+    const INFO_CONTENT = {
+      intro: `
+        <h3 class="font-display text-xl font-bold text-white">Giới thiệu SongNhat CRM</h3>
+        <p class="text-sm text-slate-200/90 leading-relaxed">
+          <strong>SongNhat CRM — Identity Resolution Platform</strong> là nền tảng phát hiện trùng lặp và hợp nhất thực thể khách hàng (Account &amp; Contact) từ nhiều nguồn CRM độc lập, tuân thủ chặt chẽ các quy chuẩn bảo mật và kiểm toán doanh nghiệp.
+        </p>
+        <ul class="space-y-2.5 text-[13px] text-slate-200/90 pt-1">
+          <li class="flex items-start gap-2.5"><i class="fa-solid fa-check text-sky-300 mt-1"></i><span><strong>Bảo toàn dữ liệu gốc:</strong> Không bao giờ ghi đè giá trị nguyên bản (raw) từ tệp CSV nguồn.</span></li>
+          <li class="flex items-start gap-2.5"><i class="fa-solid fa-check text-emerald-300 mt-1"></i><span><strong>Quy trình Maker–Checker (REV 03):</strong> Data Steward đề xuất, Approver phê duyệt độc lập, hỗ trợ hoàn tác/tách thực thể có lịch sử thời gian (SCD2).</span></li>
+          <li class="flex items-start gap-2.5"><i class="fa-solid fa-check text-indigo-300 mt-1"></i><span><strong>Cô lập Multi-Tenant:</strong> Mỗi doanh nghiệp có không gian dữ liệu, nguồn CRM và Quản trị viên phụ tách biệt hoàn toàn.</span></li>
+        </ul>
+      `,
+      about: `
+        <h3 class="font-display text-xl font-bold text-white">CÔNG TY TNHH TM DV SONG NHẬT</h3>
+        <p class="text-sm text-slate-200/90 leading-relaxed">
+          Hệ thống quản trị định danh khách hàng chuẩn tắc được xây dựng phục vụ hoạt động vận hành dữ liệu CRM chuyên nghiệp của <strong>CÔNG TY TNHH TM DV SONG NHẬT</strong>, đảm bảo tính nhất quán, minh bạch và sẵn sàng kiểm toán.
+        </p>
+        <div class="grid sm:grid-cols-2 gap-3 pt-1 text-xs">
+          <div class="p-4 rounded-2xl bg-slate-950/35 space-y-1">
+            <div class="text-sky-300 font-bold text-[13px]">Tuân thủ pháp lý</div>
+            <div class="text-slate-300/85 leading-relaxed">Đáp ứng chuẩn bảo vệ dữ liệu cá nhân VN PDPL 91/2025/QH15 &amp; lưu vết Audit bất biến.</div>
+          </div>
+          <div class="p-4 rounded-2xl bg-slate-950/35 space-y-1">
+            <div class="text-emerald-300 font-bold text-[13px]">Kiến trúc an toàn</div>
+            <div class="text-slate-300/85 leading-relaxed">Phân quyền tối thiểu theo vai trò (SEC 01), thu hồi phiên JWT tức thì (SEC 02).</div>
+          </div>
+        </div>
+      `,
+      contact: `
+        <h3 class="font-display text-xl font-bold text-white">CÔNG TY TNHH TM DV SONG NHẬT</h3>
+        <p class="text-[13px] text-slate-300/85 leading-relaxed">
+          Hệ thống nội bộ không hỗ trợ tự đăng ký công khai. Mọi yêu cầu hỗ trợ tài khoản hoặc liên hệ doanh nghiệp vui lòng gửi qua thông tin chính thức:
+        </p>
+        <div class="space-y-2.5 text-[13px] pt-1">
+          <div class="flex items-start gap-3 p-3 rounded-2xl bg-slate-950/35">
+            <i class="fa-solid fa-building text-sky-300 mt-0.5 w-4 text-center shrink-0"></i>
+            <div>
+              <div class="text-[11px] font-semibold uppercase tracking-wider text-sky-200/80">Văn phòng</div>
+              <div class="text-white mt-0.5">Số 80 đường số 1, Cityland Park Hills, Phường Gò Vấp, TP. Hồ Chí Minh</div>
+            </div>
+          </div>
+          <div class="flex items-start gap-3 p-3 rounded-2xl bg-slate-950/35">
+            <i class="fa-solid fa-warehouse text-indigo-300 mt-0.5 w-4 text-center shrink-0"></i>
+            <div>
+              <div class="text-[11px] font-semibold uppercase tracking-wider text-indigo-200/80">Nhà xưởng &amp; Kho hàng</div>
+              <div class="text-white mt-0.5">350/33/10/42, Quốc lộ 1A (Đường T15), Khu Phố 4, Phường An Phú Đông, TP. Hồ Chí Minh</div>
+            </div>
+          </div>
+          <div class="grid sm:grid-cols-2 gap-2.5">
+            <div class="flex items-start gap-2.5 p-3 rounded-2xl bg-slate-950/35">
+              <i class="fa-solid fa-phone text-emerald-300 mt-0.5 w-4 text-center shrink-0"></i>
+              <div>
+                <div class="text-[11px] font-semibold uppercase tracking-wider text-emerald-200/80">Điện thoại (Tel.)</div>
+                <div class="text-white mt-0.5">(84-28) 2250 8470 – 2250 8471 – 2250 8472</div>
+              </div>
+            </div>
+            <div class="flex items-start gap-2.5 p-3 rounded-2xl bg-slate-950/35">
+              <i class="fa-solid fa-headset text-amber-300 mt-0.5 w-4 text-center shrink-0"></i>
+              <div>
+                <div class="text-[11px] font-semibold uppercase tracking-wider text-amber-200/80">Hotline</div>
+                <div class="text-white mt-0.5">0906 21 90 12 <span class="text-slate-300">(Ms Thanh Cúc)</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="flex items-center gap-3 p-3 rounded-2xl bg-slate-950/35">
+            <i class="fa-regular fa-envelope text-sky-300 w-4 text-center shrink-0"></i>
+            <span>Email: <a href="mailto:songnhat@songnhat.com.vn" class="text-sky-300 hover:text-sky-200 font-semibold underline decoration-sky-400/40">songnhat@songnhat.com.vn</a></span>
+          </div>
+        </div>
+      `,
+    };
+
+    function openInfoModal(tab) {
+      const modal = document.getElementById("info-modal");
+      const body = document.getElementById("info-modal-body");
+      body.innerHTML = INFO_CONTENT[tab] || INFO_CONTENT.intro;
+      ["intro", "about", "contact"].forEach((k) => {
+        const btn = document.getElementById("tab-" + k);
+        if (!btn) return;
+        btn.className = k === tab
+          ? "px-3 py-1 rounded-full text-xs font-semibold bg-blue-500/80 text-white transition"
+          : "px-3 py-1 rounded-full text-xs font-semibold text-slate-300 hover:text-white transition";
+      });
+      modal.classList.remove("hidden");
+    }
+
+    function closeInfoModal() {
+      document.getElementById("info-modal").classList.add("hidden");
+    }
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeInfoModal();
+    });
+
     function togglePw(id, btn) {
       const inp = document.getElementById(id);
       const isPw = inp.type === "password";
       inp.type = isPw ? "text" : "password";
-      btn.innerHTML = isPw ? '<i class="fa-regular fa-eye-slash"></i>' : '<i class="fa-regular fa-eye"></i>';
+      btn.innerHTML = isPw
+        ? '<i class="fa-regular fa-eye-slash text-xs"></i>'
+        : '<i class="fa-regular fa-eye text-xs"></i>';
     }
 
     function extractErr(data, fallback) {
@@ -167,11 +829,21 @@
         ["rule-lo", /[a-z]/.test(pw)],
         ["rule-num", /[0-9]/.test(pw)],
       ];
+      let score = 0;
       rules.forEach(([id, ok]) => {
+        if (ok) score++;
         const el = document.getElementById(id);
-        el.className = ok ? "text-emerald-400 font-medium" : "text-slate-400";
-        el.querySelector("i").className = ok ? "fa-solid fa-circle-check mr-1" : "fa-regular fa-circle mr-1";
+        el.className = ok ? "text-emerald-300 font-semibold" : "text-slate-200/80";
+        el.querySelector("i").className = ok
+          ? "fa-solid fa-circle-check mr-1"
+          : "fa-regular fa-circle mr-1";
       });
+      const colors = ["bg-white/20", "bg-rose-400", "bg-amber-400", "bg-sky-400", "bg-emerald-400"];
+      const activeColor = colors[score];
+      for (let i = 1; i <= 4; i++) {
+        const bar = document.getElementById(`bar-${i}`);
+        bar.className = `h-1.5 rounded-full transition-colors ${i <= score ? activeColor : "bg-white/20"}`;
+      }
     }
 
     function openChangePwCard(username, tempPw) {
@@ -193,7 +865,11 @@
     async function doLogin(username_or_email, password) {
       document.getElementById("err-box").classList.add("hidden");
       const btn = document.getElementById("btn-submit");
+      const btnText = document.getElementById("btn-submit-text");
+      const btnIcon = document.getElementById("btn-submit-icon");
       btn.disabled = true;
+      btnText.textContent = "Đang xác thực...";
+      btnIcon.className = "fa-solid fa-spinner fa-spin text-xs relative z-10";
       try {
         const res = await fetch("/api/auth/login", {
           method: "POST",
@@ -202,7 +878,7 @@
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          showErr(extractErr(data, "Đăng nhập thất bại."));
+          showErr(extractErr(data, "Đăng nhập thất bại. Vui lòng kiểm tra lại thông tin."));
           return;
         }
         localStorage.setItem(TOKEN_KEY, data.access_token);
@@ -212,9 +888,11 @@
         }
         window.location.replace(data.user.home_url || "/");
       } catch (_) {
-        showErr("Không thể kết nối máy chủ.");
+        showErr("Không thể kết nối đến máy chủ xác thực.");
       } finally {
         btn.disabled = false;
+        btnText.textContent = "Đăng nhập";
+        btnIcon.className = "fa-solid fa-arrow-right text-xs relative z-10";
       }
     }
 
@@ -252,12 +930,6 @@
         document.getElementById("inp-user").value.trim(),
         document.getElementById("inp-pass").value
       );
-    }
-
-    function fillAndLogin(u, p) {
-      document.getElementById("inp-user").value = u;
-      document.getElementById("inp-pass").value = p;
-      doLogin(u, p);
     }
 
     (async function checkExisting() {

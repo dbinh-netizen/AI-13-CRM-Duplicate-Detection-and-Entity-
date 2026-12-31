@@ -6,6 +6,8 @@ from backend.database import Base, engine
 from backend.api.routes import router as api_router
 from backend.api.source_record_routes import router as source_record_router
 from backend.api.auth_routes import router as auth_router
+from backend.api.admin_governance_routes import router as admin_governance_router
+from backend.api.intake_routes import router as intake_router
 
 Base.metadata.create_all(bind=engine)
 
@@ -33,6 +35,8 @@ app.add_middleware(
 app.include_router(api_router)
 app.include_router(source_record_router)
 app.include_router(auth_router)
+app.include_router(admin_governance_router)
+app.include_router(intake_router)
 
 @app.get("/")
 def serve_dashboard():
@@ -60,3 +64,7 @@ def serve_login_page():
 @app.get("/admin")
 def serve_admin_page():
     return FileResponse(Path("frontend/admin.html"))
+
+@app.get("/assets/songnhat-logo.png")
+def serve_songnhat_logo():
+    return FileResponse(Path("frontend/assets/songnhat-logo.png"))

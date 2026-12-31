@@ -14,7 +14,7 @@ Implements SongNhat RFP SEC 01, SEC 02, SEC 03, SEC 05, REV 03:
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import re
@@ -364,12 +364,67 @@ def _issue_jwt(user: User, sec: UserSecurityState, tm: TenantMembership, tenant:
     )
 
 
-def _user_dict(user: User, sec: UserSecurityState, tm: TenantMembership, tenant: Tenant, roles: List[str], perms: List[str]) -> Dict[str, Any]:
+LOGIN_MAX_CONSECUTIVE_FAILURES = 5
+LOGIN_LOCKOUT_MINUTES = 15
+
+
+def _get_last_login_at(db: Optional[Session], user_id: UUID) -> Optional[str]:
+    if db is None:
+        return None
+    ts = db.execute(
+        select(AuditEvent.created_at)
+        .where(
+            AuditEvent.event_type == "AUTH_LOGIN_SUCCESS",
+            AuditEvent.actor_id == user_id,
+        )
+        .order_by(desc(AuditEvent.created_at))
+        .limit(1)
+    ).scalar_one_or_none()
+    return ts.isoformat() if ts is not None else None
+
+
+def _count_consecutive_failed_logins(db: Session, ident: str, user_id: Optional[UUID]) -> int:
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=LOGIN_LOCKOUT_MINUTES)
+    match_cond = (
+        or_(AuditEvent.actor_id == user_id, AuditEvent.target_entity_id == str(user_id), AuditEvent.target_entity_id == ident[:100])
+        if user_id is not None
+        else (AuditEvent.target_entity_id == ident[:100])
+    )
+    recent_events = db.execute(
+        select(AuditEvent.event_type)
+        .where(
+            AuditEvent.event_type.in_(["AUTH_LOGIN_FAILED", "AUTH_LOGIN_SUCCESS"]),
+            AuditEvent.created_at >= cutoff,
+            match_cond,
+        )
+        .order_by(desc(AuditEvent.created_at))
+        .limit(LOGIN_MAX_CONSECUTIVE_FAILURES + 2)
+    ).scalars().all()
+    count = 0
+    for ev_type in recent_events:
+        if ev_type == "AUTH_LOGIN_SUCCESS":
+            break
+        if ev_type == "AUTH_LOGIN_FAILED":
+            count += 1
+    return count
+
+
+def _user_dict(
+    user: User,
+    sec: UserSecurityState,
+    tm: TenantMembership,
+    tenant: Tenant,
+    roles: List[str],
+    perms: List[str],
+    db: Optional[Session] = None,
+) -> Dict[str, Any]:
     return {
         "user_id": str(user.id),
         "username": user.username,
         "email": user.email,
         "full_name": user.full_name,
+        "status": user.status,
+        "is_active": bool(user.is_active),
         "tenant_id": str(tenant.id),
         "tenant_code": tenant.tenant_code,
         "tenant_name": tenant.tenant_name,
@@ -378,6 +433,7 @@ def _user_dict(user: User, sec: UserSecurityState, tm: TenantMembership, tenant:
         "roles": roles,
         "permissions": perms,
         "token_version": sec.token_version,
+        "last_login_at": _get_last_login_at(db, user.id),
         "home_url": _home_url_for_roles(roles),
     }
 
@@ -390,6 +446,28 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> Dict[str, Any
             or_(func.lower(User.username) == ident, func.lower(User.email) == ident)
         )
     ).scalar_one_or_none()
+
+    # W10 Section 3.1: Consecutive failed login control (brute-force protection)
+    recent_failures = _count_consecutive_failed_logins(db, ident, user.id if user else None)
+    if recent_failures >= LOGIN_MAX_CONSECUTIVE_FAILURES:
+        _append_audit(
+            db,
+            event_type="AUTH_LOGIN_LOCKED",
+            actor_id=user.id if user else None,
+            actor_username=user.username if user else ident[:100],
+            target_type="User",
+            target_id=str(user.id) if user else ident[:100],
+            action="LOGIN",
+            details={"reason": "TOO_MANY_FAILED_ATTEMPTS", "consecutive_failures": recent_failures},
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={
+                "code": "LOGIN_RATE_LIMITED",
+                "message": f"Đăng nhập sai quá {LOGIN_MAX_CONSECUTIVE_FAILURES} lần liên tiếp. Vui lòng thử lại sau {LOGIN_LOCKOUT_MINUTES} phút.",
+            },
+        )
 
     if user is None or not verify_password(payload.password, user.password_hash):
         _append_audit(
@@ -453,7 +531,7 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> Dict[str, Any
         "access_token": token,
         "token_type": "bearer",
         "must_change_password": bool(tm.must_change_password),
-        "user": _user_dict(user, sec, tm, tenant, roles, perms),
+        "user": _user_dict(user, sec, tm, tenant, roles, perms, db=db),
     }
 
 
@@ -502,7 +580,7 @@ def change_password(
         "access_token": fresh_token,
         "token_type": "bearer",
         "must_change_password": False,
-        "user": _user_dict(user, sec, tm, tenant, roles, perms),
+        "user": _user_dict(user, sec, tm, tenant, roles, perms, db=db),
     }
 
 
@@ -512,7 +590,7 @@ def get_me(
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     user, sec, tm, tenant, roles, perms = _verify_live_user(db, ctx, allow_temp_pw=True)
-    return _user_dict(user, sec, tm, tenant, roles, perms)
+    return _user_dict(user, sec, tm, tenant, roles, perms, db=db)
 
 
 @router.post("/api/auth/logout")

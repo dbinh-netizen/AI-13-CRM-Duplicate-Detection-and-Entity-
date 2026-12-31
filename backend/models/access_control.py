@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import Index, text, Column, Integer, String, Boolean, Text, ForeignKey, CheckConstraint, UniqueConstraint, PrimaryKeyConstraint
+from sqlalchemy import Index, text, false, true, Column, Integer, String, Boolean, Text, ForeignKey, CheckConstraint, UniqueConstraint, PrimaryKeyConstraint
 from backend.models.base import Base, GUIDType, ISOUtcDateTime
 
 class User(Base):
@@ -137,8 +137,8 @@ class TenantMembership(Base):
 
     user_id = Column(GUIDType, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     tenant_id = Column(GUIDType, ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=False, index=True)
-    is_platform_admin = Column(Boolean, nullable=False, default=False, server_default=text("0"))
-    must_change_password = Column(Boolean, nullable=False, default=True, server_default=text("1"))
+    is_platform_admin = Column(Boolean, nullable=False, default=False, server_default=false())
+    must_change_password = Column(Boolean, nullable=False, default=True, server_default=true())
     password_changed_at = Column(ISOUtcDateTime, nullable=True)
     provisioned_by = Column(GUIDType, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))

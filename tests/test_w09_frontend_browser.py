@@ -91,7 +91,27 @@ def _make_jwt(username: str, roles: list[str], perms: list[str]) -> str:
 def _open_canonical_screen(browser, url: str, jwt_token: str | None = None):
     context = browser.new_context(viewport={"width": 1440, "height": 900})
     page = context.new_page()
+    # W10 Protected Route compatibility: allow index.html bootstrap to stay on workspace
+    page.route(
+        "**/api/auth/me",
+        lambda r: r.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps({
+                "user_id": "00000000-0000-4000-8000-000000000909",
+                "username": "w09_fixture",
+                "full_name": "W09 Fixture User",
+                "tenant_code": "W09_TEST",
+                "roles": ["DATA_STEWARD", "APPROVER"],
+                "permissions": ["RECORD_VIEW", "TASK_REVIEW", "DECISION_PROPOSE", "DECISION_APPROVE"],
+                "must_change_password": False,
+            }),
+        ),
+    )
+    boot_tok = jwt_token or "w09.bootstrap.fixture"
+    page.add_init_script(f"localStorage.setItem('ai13-w06-bearer-token', {json.dumps(boot_tok)});")
     page.goto(url, wait_until="domcontentloaded")
+    page.wait_for_function("() => typeof switchScreen === 'function'", timeout=10000)
     if jwt_token:
         page.evaluate("(tok) => localStorage.setItem('ai13-w06-bearer-token', tok)", jwt_token)
     else:

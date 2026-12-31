@@ -529,6 +529,31 @@ class ProposalService:
             enforce_configured_permissions=True,
         )
 
+        # SEC 03: Tenant isolation — if approver belongs to a tenant with source bindings,
+        # restrict pending proposals strictly to pairs belonging to that tenant's sources.
+        from backend.models.access_control import TenantMembership, TenantSourceBinding
+        from backend.models.intake import SourceRecord
+
+        approver_tenant_ids = [
+            row[0]
+            for row in session.execute(
+                select(TenantMembership.tenant_id).where(
+                    TenantMembership.user_id == db_approver.id,
+                )
+            ).all()
+        ]
+        allowed_source_ids: Optional[set] = None
+        if approver_tenant_ids:
+            bound_sources = set(
+                session.execute(
+                    select(TenantSourceBinding.source_system_id).where(
+                        TenantSourceBinding.tenant_id.in_(approver_tenant_ids)
+                    )
+                ).scalars().all()
+            )
+            if bound_sources:
+                allowed_source_ids = bound_sources
+
         # Tasks not RESOLVED/CANCELLED that do not yet have a ReviewDecision row
         decided_task_ids = set(
             session.execute(select(ReviewDecision.review_task_id)).scalars().all()
@@ -573,6 +598,12 @@ class ProposalService:
                 pair = session.execute(
                     select(CandidatePair).where(CandidatePair.id == task.candidate_pair_id)
                 ).scalar_one_or_none()
+                if allowed_source_ids is not None and pair is not None:
+                    left_src_id = session.execute(
+                        select(SourceRecord.source_system_id).where(SourceRecord.id == pair.left_source_record_id)
+                    ).scalar_one_or_none()
+                    if left_src_id not in allowed_source_ids:
+                        continue
                 item_pool = pair.entity_type if pair else None
                 is_safe, _ = check_pair_duplicate_safety(session, task.candidate_pair_id)
                 has_conflict = not is_safe

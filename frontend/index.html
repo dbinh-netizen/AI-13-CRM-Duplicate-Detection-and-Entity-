@@ -717,7 +717,7 @@
           class="sb-hide px-1.5 py-0.5 text-[10px] font-mono tnum rounded bg-cyan-500/20 text-cyan-300 border border-cyan-400/30">0</span>
       </button>
 
-      <a id="nav-steward-workspace" href="#" data-tip="Trang Đối chiếu Chi tiết (S7)" style="display:none"
+      <a id="nav-steward-workspace" href="/duplicate_review.html?mode=live&return_to=pairs" onclick="event.preventDefault(); goToStewardReviewPage();" data-tip="Trang Đối chiếu Chi tiết (S7)" style="display:none"
         class="nav-item w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-[13px] font-medium text-brand-200 bg-brand-500/15 border border-brand-400/30 hover:bg-brand-500/25 hover:text-white mt-2">
         <span class="flex items-center gap-3">
           <i class="fa-solid fa-up-right-from-square w-4 text-center text-brand-400"></i>
@@ -956,11 +956,11 @@
             danh sách bản ghi nguồn và cặp nghi trùng hiện đang rỗng (<code class="font-mono">total: 0</code>).
           </p>
           <div class="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-            <button onclick="tryConnectLiveApi(false)" class="btn-primary px-4 py-2 rounded-lg text-xs font-semibold">
-              Tải lại từ API
+            <button id="btn-empty-go-intake" onclick="switchScreen('intake')" class="btn-primary px-4 py-2 rounded-lg text-xs font-semibold">
+              <i class="fa-solid fa-file-arrow-up mr-1"></i> Nạp dữ liệu CSV ngay
             </button>
-            <button onclick="activateMockAdapter()" class="btn-outline px-4 py-2 rounded-lg text-xs font-semibold">
-              Xem Dữ liệu Minh họa (Mock)
+            <button onclick="tryConnectLiveApi(false)" class="btn-outline px-4 py-2 rounded-lg text-xs font-semibold">
+              Tải lại từ API
             </button>
           </div>
         </div>
@@ -1465,7 +1465,7 @@
                     class="rounded border-slate-300 text-brand-600 focus:ring-brand-500" />
                   <span>Hiện dạng so sánh (<code class="font-mono text-[11px]">normalized</code>)</span>
                 </label>
-                <button onclick="switchScreen('pairs')"
+                <button id="btn-records-go-pairs" onclick="switchScreen('pairs')"
                   class="btn-primary px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5">
                   <i class="fa-solid fa-code-compare"></i> Xem Cặp Nghi Trùng
                 </button>
@@ -1529,11 +1529,11 @@
             </div>
 
             <div class="grid grid-cols-1 md:grid-cols-12 gap-3">
-              <div class="md:col-span-6 relative">
+              <div class="md:col-span-4 relative">
                 <i
                   class="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-xs"></i>
                 <input type="text" id="search-input" oninput="debouncedFilterTable()"
-                  placeholder="Tìm theo Source Key, Tên gốc, MST, SĐT (+84/0...), Email..."
+                  placeholder="Tìm theo Source Key, Tên gốc, MST, SĐT, Email..."
                   class="w-full pl-9 pr-8 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 focus:outline-none focus:border-brand-600 focus:ring-2 focus:ring-brand-500/20" />
                 <button onclick="resetFilters()" title="Xóa bộ lọc"
                   class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs">
@@ -1541,6 +1541,12 @@
                 </button>
               </div>
               <div class="md:col-span-3">
+                <select id="filter-batch" onchange="selectRecordBatch(this.value)"
+                  class="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 focus:outline-none focus:border-brand-600">
+                  <option value="ALL">Đợt nạp: Tất cả đợt</option>
+                </select>
+              </div>
+              <div class="md:col-span-2">
                 <select id="filter-status" onchange="
                       syncPillFromSelect();
                       filterCustomerTable();
@@ -1667,12 +1673,18 @@
                 </button>
               </div>
 
-              <div class="relative w-full lg:w-72">
-                <i
-                  class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs"></i>
-                <input type="text" id="pair-search-input" oninput="pairRecordId = null; debouncedRenderPairs()"
-                  placeholder="Tìm mã cặp, Source Key, UUID, bằng chứng..."
-                  class="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 focus:outline-none focus:border-brand-600" />
+              <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full lg:w-auto">
+                <select id="pair-run-filter" onchange="setPairRunFilter(this.value)"
+                  class="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 focus:outline-none focus:border-brand-600 max-w-[260px]">
+                  <option value="ALL">Đợt quét: Tất cả</option>
+                </select>
+                <div class="relative w-full sm:w-64">
+                  <i
+                    class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs"></i>
+                  <input type="text" id="pair-search-input" oninput="pairRecordId = null; debouncedRenderPairs()"
+                    placeholder="Tìm mã cặp, Source Key, UUID..."
+                    class="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 focus:outline-none focus:border-brand-600" />
+                </div>
               </div>
             </div>
           </div>
@@ -1827,81 +1839,164 @@
               </div>
             </div>
 
-            <!-- Real CSV Drag & Drop Intake Validator -->
-            <div class="lg:col-span-5 corp-card p-6 space-y-4">
-              <div>
-                <h3 class="text-sm font-semibold text-slate-900 dark:text-white">
-                  2. Nạp Lô CSV & Kiểm định Quarantine (S1 / S2)
-                </h3>
-                <p class="text-xs text-slate-500 mt-0.5">
-                  Kéo thả file CSV thật để kiểm tra cân bằng dòng (Received =
-                  Accepted + Quarantined)
-                </p>
+            <!-- Real 3-Slot Live CSV Intake (Connected to BE + DB: DAT 01-04) -->
+            <div class="lg:col-span-12 corp-card p-6 space-y-5">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 class="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <i class="fa-solid fa-database text-brand-600"></i>
+                    Nạp 3 Lô File CSV Chuẩn Trực Tiếp Vào Database (DAT 01–04)
+                  </h3>
+                  <p class="text-xs text-slate-500 mt-0.5">
+                    Phân tách rõ 3 nguồn độc lập theo công ty của bạn. Tự động đối soát <code>Received = Valid + Quarantined</code>, bảo toàn raw 100% và chống nạp trùng SHA-256.
+                  </p>
+                </div>
+                <button type="button" onclick="loadLiveImportBatches()"
+                  class="btn-outline px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5">
+                  <i class="fa-solid fa-rotate text-[11px] text-brand-600"></i>Tải lịch sử lô DB
+                </button>
               </div>
 
-              <!-- Dropzone -->
-              <div id="csv-dropzone" onclick="document.getElementById('csv-file-input').click()"
-                class="border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-xl p-6 text-center cursor-pointer hover:border-brand-500 hover:bg-brand-50/40 dark:hover:bg-brand-900/15 transition-all space-y-2">
-                <input id="csv-file-input" type="file" accept=".csv" class="hidden"
-                  onchange="handleCsvFile(this.files[0])" />
-                <div
-                  class="w-11 h-11 rounded-xl bg-brand-50 dark:bg-brand-900/30 text-brand-600 dark:text-brand-400 flex items-center justify-center mx-auto">
-                  <i class="fa-solid fa-cloud-arrow-up text-lg"></i>
+              <!-- Batch Name Input + Explicit Scan Button (Chạy Quét Trùng Lặp) -->
+              <div class="flex flex-col md:flex-row md:items-center gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                <div class="flex-1 flex flex-col sm:flex-row sm:items-center gap-2">
+                  <label for="intake-batch-name" class="text-xs font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap flex items-center gap-1.5">
+                    <i class="fa-solid fa-tag text-brand-600"></i>Tên đợt nạp / quét:
+                  </label>
+                  <input id="intake-batch-name" type="text" maxlength="150"
+                    placeholder="vd: Đợt nạp Tháng 12/2026 - Miền Nam (để trống hệ thống tự đặt mã)"
+                    class="flex-1 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:border-brand-600" />
                 </div>
-                <div class="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                  Kéo thả file <code class="font-mono">.csv</code> vào đây
-                  hoặc nhấn để chọn
-                </div>
-                <p class="text-[11px] text-slate-500">
-                  Giới hạn 5.000 dòng / file • 3 file chuẩn: accounts_a,
-                  accounts_b, contacts
-                </p>
+                <button id="btn-run-matching-scan" type="button" onclick="runLiveMatchingScan()"
+                  class="btn-primary px-4 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-2 whitespace-nowrap shadow-sm">
+                  <i class="fa-solid fa-magnifying-glass-chart"></i>
+                  <span>Quét Phát Hiện Trùng Lặp</span>
+                </button>
               </div>
 
-              <!-- CSV Parse Preview -->
-              <div id="csv-parse-result"
-                class="hidden p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs space-y-2">
+              <!-- Live Matching Scan Result Banner -->
+              <div id="live-scan-result" class="hidden p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs flex flex-wrap items-center justify-between gap-3"></div>
+
+              <!-- 3 Distinct Upload Slots -->
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <!-- SLOT 1: CRM_A (ACCOUNT) -->
+                <div class="rounded-2xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/35 dark:bg-blue-950/20 p-4 flex flex-col justify-between space-y-3">
+                  <div class="space-y-1.5">
+                    <div class="flex items-center justify-between">
+                      <span class="text-xs font-bold text-blue-800 dark:text-blue-200 flex items-center gap-1.5">
+                        <i class="fa-solid fa-building text-blue-600"></i>1. CRM-A (Account)
+                      </span>
+                      <span class="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 dark:bg-blue-900/70 dark:text-blue-200">ACCOUNT POOL</span>
+                    </div>
+                    <p class="text-[11px] text-slate-600 dark:text-slate-400">
+                      Nạp danh sách doanh nghiệp nguồn A (<code>accounts_a.csv</code>: source_key, legal_name, tax_id, phone, email, address).
+                    </p>
+                  </div>
+
+                  <div onclick="document.getElementById('csv-input-CRM_A').click()"
+                    class="border-2 border-dashed border-blue-300 dark:border-blue-800 rounded-xl p-4 text-center cursor-pointer hover:border-blue-500 hover:bg-white/80 dark:hover:bg-blue-900/30 transition space-y-1.5">
+                    <input id="csv-input-CRM_A" type="file" accept=".csv" class="hidden" onchange="uploadLiveCsvSlot('CRM_A', this)" />
+                    <i class="fa-solid fa-cloud-arrow-up text-blue-600 text-lg"></i>
+                    <div class="text-xs font-semibold text-slate-800 dark:text-slate-200">Chọn file CSV nguồn CRM-A</div>
+                    <div class="text-[10px] text-slate-500">UTF-8 · Tối đa 5.000 dòng</div>
+                  </div>
+
+                  <div id="slot-res-CRM_A" class="hidden p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 text-[11px] space-y-1"></div>
+
+                  <button type="button" onclick="downloadSampleCsv('CRM_A')"
+                    class="w-full py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-blue-50 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-[11px] font-semibold transition">
+                    <i class="fa-solid fa-download mr-1"></i>Tải file mẫu accounts_a.csv
+                  </button>
+                </div>
+
+                <!-- SLOT 2: CRM_B (ACCOUNT) -->
+                <div class="rounded-2xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/35 dark:bg-indigo-950/20 p-4 flex flex-col justify-between space-y-3">
+                  <div class="space-y-1.5">
+                    <div class="flex items-center justify-between">
+                      <span class="text-xs font-bold text-indigo-800 dark:text-indigo-200 flex items-center gap-1.5">
+                        <i class="fa-solid fa-city text-indigo-600"></i>2. CRM-B (Account)
+                      </span>
+                      <span class="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 dark:bg-indigo-900/70 dark:text-indigo-200">ACCOUNT POOL</span>
+                    </div>
+                    <p class="text-[11px] text-slate-600 dark:text-slate-400">
+                      Nạp danh sách doanh nghiệp nguồn B (<code>accounts_b.csv</code>) để đối chiếu nội bộ và chéo với CRM-A.
+                    </p>
+                  </div>
+
+                  <div onclick="document.getElementById('csv-input-CRM_B').click()"
+                    class="border-2 border-dashed border-indigo-300 dark:border-indigo-800 rounded-xl p-4 text-center cursor-pointer hover:border-indigo-500 hover:bg-white/80 dark:hover:bg-indigo-900/30 transition space-y-1.5">
+                    <input id="csv-input-CRM_B" type="file" accept=".csv" class="hidden" onchange="uploadLiveCsvSlot('CRM_B', this)" />
+                    <i class="fa-solid fa-cloud-arrow-up text-indigo-600 text-lg"></i>
+                    <div class="text-xs font-semibold text-slate-800 dark:text-slate-200">Chọn file CSV nguồn CRM-B</div>
+                    <div class="text-[10px] text-slate-500">UTF-8 · Tối đa 5.000 dòng</div>
+                  </div>
+
+                  <div id="slot-res-CRM_B" class="hidden p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 text-[11px] space-y-1"></div>
+
+                  <button type="button" onclick="downloadSampleCsv('CRM_B')"
+                    class="w-full py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-indigo-50 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold transition">
+                    <i class="fa-solid fa-download mr-1"></i>Tải file mẫu accounts_b.csv
+                  </button>
+                </div>
+
+                <!-- SLOT 3: CRM_C (CONTACT) -->
+                <div class="rounded-2xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/35 dark:bg-emerald-950/20 p-4 flex flex-col justify-between space-y-3">
+                  <div class="space-y-1.5">
+                    <div class="flex items-center justify-between">
+                      <span class="text-xs font-bold text-emerald-800 dark:text-emerald-200 flex items-center gap-1.5">
+                        <i class="fa-solid fa-address-book text-emerald-600"></i>3. CRM-C (Contact)
+                      </span>
+                      <span class="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-900/70 dark:text-emerald-200">CONTACT POOL</span>
+                    </div>
+                    <p class="text-[11px] text-slate-600 dark:text-slate-400">
+                      Nạp danh sách người liên hệ cá nhân (<code>contacts.csv</code>: source_key, full_name, phone, email, company_name).
+                    </p>
+                  </div>
+
+                  <div onclick="document.getElementById('csv-input-CRM_C').click()"
+                    class="border-2 border-dashed border-emerald-300 dark:border-emerald-800 rounded-xl p-4 text-center cursor-pointer hover:border-emerald-500 hover:bg-white/80 dark:hover:bg-emerald-900/30 transition space-y-1.5">
+                    <input id="csv-input-CRM_C" type="file" accept=".csv" class="hidden" onchange="uploadLiveCsvSlot('CRM_C', this)" />
+                    <i class="fa-solid fa-cloud-arrow-up text-emerald-600 text-lg"></i>
+                    <div class="text-xs font-semibold text-slate-800 dark:text-slate-200">Chọn file CSV nguồn CRM-C</div>
+                    <div class="text-[10px] text-slate-500">UTF-8 · Tối đa 5.000 dòng</div>
+                  </div>
+
+                  <div id="slot-res-CRM_C" class="hidden p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-[11px] space-y-1"></div>
+
+                  <button type="button" onclick="downloadSampleCsv('CRM_C')"
+                    class="w-full py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-emerald-50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold transition">
+                    <i class="fa-solid fa-download mr-1"></i>Tải file mẫu contacts.csv
+                  </button>
+                </div>
               </div>
 
-              <!-- 3 Standard CSV Sources -->
-              <div class="space-y-2 text-xs">
-                <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 pt-1">
-                  Cấu trúc 3 file chuẩn (Contract Mục 3.1)
+              <!-- Keep hidden legacy elements for backward test compatibility -->
+              <input id="csv-file-input" type="file" accept=".csv" class="hidden" onchange="handleCsvFile(this.files[0])" />
+              <div id="csv-parse-result" class="hidden"></div>
+
+              <!-- Live Import Batch History from Database -->
+              <div class="pt-2 space-y-2">
+                <div class="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center justify-between">
+                  <span>Lịch sử Lô CSV đã lưu trong Database (Công ty của bạn)</span>
+                  <span id="live-batches-count" class="text-[11px] font-mono text-slate-500">0 lô</span>
                 </div>
-                <div
-                  class="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 flex items-center justify-between">
-                  <span class="font-medium text-slate-800 dark:text-slate-200 flex items-center gap-2">
-                    <i class="fa-solid fa-file-csv text-brand-600"></i>accounts_a.csv (CRM-A)
-                  </span>
-                  <span
-                    class="text-[11px] font-mono text-brand-700 dark:text-brand-300 bg-brand-50 dark:bg-brand-950/60 px-2 py-0.5 rounded-full">Account
-                    Pool</span>
-                </div>
-                <div
-                  class="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 flex items-center justify-between">
-                  <span class="font-medium text-slate-800 dark:text-slate-200 flex items-center gap-2">
-                    <i class="fa-solid fa-file-csv text-brand-600"></i>accounts_b.csv (CRM-B)
-                  </span>
-                  <span
-                    class="text-[11px] font-mono text-brand-700 dark:text-brand-300 bg-brand-50 dark:bg-brand-950/60 px-2 py-0.5 rounded-full">Account
-                    Pool</span>
-                </div>
-                <div
-                  class="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 flex items-center justify-between">
-                  <span class="font-medium text-slate-800 dark:text-slate-200 flex items-center gap-2">
-                    <i class="fa-solid fa-file-csv text-sky-600"></i>contacts.csv (CRM-A)
-                  </span>
-                  <span
-                    class="text-[11px] font-mono text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 px-2 py-0.5 rounded-full">Contact
-                    Pool</span>
+                <div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
+                  <table class="w-full text-xs text-left">
+                    <thead class="text-[11px] uppercase text-slate-500 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700">
+                      <tr>
+                        <th class="py-2 px-3">Mã Lô (Batch Code)</th>
+                        <th class="py-2 px-3">Nguồn / Pool</th>
+                        <th class="py-2 px-3">File CSV</th>
+                        <th class="py-2 px-3">Đối soát (Nhận / Hợp lệ / Quarantine)</th>
+                        <th class="py-2 px-3">Trạng thái</th>
+                      </tr>
+                    </thead>
+                    <tbody id="live-batches-tbody" class="divide-y divide-slate-100 dark:divide-slate-800">
+                      <tr><td colspan="5" class="py-4 text-center text-slate-400">Nhấn "Tải lịch sử lô DB" hoặc nạp file CSV mới.</td></tr>
+                    </tbody>
+                  </table>
                 </div>
               </div>
-
-              <button onclick="runSampleCsvIntake()"
-                class="btn-outline w-full py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5">
-                <i class="fa-solid fa-vial text-brand-600"></i> Chạy thử mô
-                phỏng nạp CSV (Có dòng lỗi Quarantine)
-              </button>
             </div>
           </div>
         </section>
@@ -2013,31 +2108,37 @@
 
             <!-- Queue Filters -->
             <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
-              <div class="md:col-span-4 relative">
+              <div class="md:col-span-3 relative">
                 <i class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
                 <input id="approver-search-input" oninput="renderApproverQueueList()"
-                  placeholder="Tìm mã task, Steward, lý do, mã cặp..."
+                  placeholder="Tìm mã task, Steward, lý do..."
                   class="w-full pl-8 pr-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 focus:outline-none focus:border-brand-600" />
               </div>
               <div class="md:col-span-3">
+                <select id="approver-filter-run" onchange="renderApproverQueueList()"
+                  class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
+                  <option value="ALL">Đợt quét: Tất cả</option>
+                </select>
+              </div>
+              <div class="md:col-span-2">
                 <select id="approver-filter-pool" onchange="renderApproverQueueList()"
                   class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
-                  <option value="ALL">Nhóm thực thể: Tất cả</option>
+                  <option value="ALL">Nhóm: Tất cả</option>
                   <option value="ACCOUNT">ACCOUNT</option>
                   <option value="CONTACT">CONTACT</option>
                 </select>
               </div>
-              <div class="md:col-span-3">
+              <div class="md:col-span-2">
                 <select id="approver-filter-decision" onchange="renderApproverQueueList()"
                   class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900">
-                  <option value="ALL">Loại đề xuất: Tất cả (W06 + W08)</option>
-                  <option value="SPLIT">SPLIT Proposal (Tách thực thể — W08)</option>
-                  <option value="UNLINK">UNLINK Proposal (Gỡ liên kết — W08)</option>
-                  <option value="CORRECTION">CORRECTION Proposal (Hiệu chỉnh — W08)</option>
-                  <option value="DUPLICATE">DUPLICATE (same_entity)</option>
-                  <option value="RELATED">RELATED (related_but_distinct)</option>
-                  <option value="DISTINCT">DISTINCT (Khác biệt)</option>
-                  <option value="INSUFFICIENT_EVIDENCE">INSUFFICIENT_EVIDENCE</option>
+                  <option value="ALL">Loại: Tất cả</option>
+                  <option value="SPLIT">SPLIT (W08)</option>
+                  <option value="UNLINK">UNLINK (W08)</option>
+                  <option value="CORRECTION">CORRECTION (W08)</option>
+                  <option value="DUPLICATE">DUPLICATE</option>
+                  <option value="RELATED">RELATED</option>
+                  <option value="DISTINCT">DISTINCT</option>
+                  <option value="INSUFFICIENT_EVIDENCE">INSUFFICIENT</option>
                 </select>
               </div>
               <label class="md:col-span-2 inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 cursor-pointer select-none">
@@ -2429,7 +2530,7 @@
 
       <div
         class="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex flex-wrap items-center justify-between gap-3">
-        <div class="text-[11px] text-slate-500 dark:text-slate-400">
+        <div id="compare-modal-footer-hint" class="text-[11px] text-slate-500 dark:text-slate-400">
           <i class="fa-solid fa-shield-halved text-brand-600 mr-1"></i>
           Đề xuất nhanh chỉ lưu bản nháp trong Mock.
         </div>
@@ -3270,6 +3371,7 @@
           };
           return {
             id: r.id,
+            importBatchId: r.import_batch_id ?? null,
             sourceKey: r.source_key ?? "",
             sourceSystemId: r.source_system_id,
             source: sourceSystems.get(r.source_system_id) || payload.source_system || "Chưa rõ nguồn",
@@ -3377,6 +3479,7 @@
 
           return {
             pairId: c.id,
+            matchingRunId: c.matching_run_id ? String(c.matching_run_id) : "",
             displayCode: `PAIR-${String(idx + 1).padStart(3, "0")}`,
             pool,
             status: this.normalizeStatus(c.review_state, false),
@@ -3444,6 +3547,8 @@
     let currentScreen = "overview";
     let currentPool = "ALL";
     let currentPairPool = "ALL";
+    let currentPairRunId = "ALL";
+    let SCAN_RUNS = [];
     let currentPairStatus = "ALL";
     let pairBlockedOnly = false;
     let sortKey = null;
@@ -3514,11 +3619,12 @@
       document
         .getElementById("global-error")
         .classList.toggle("hidden", uiGlobalState !== "ERROR");
+      const allowWhenEmpty = ["intake", "approver", "canonical"].includes(currentScreen);
       document
         .getElementById("global-empty")
-        .classList.toggle("hidden", uiGlobalState !== "EMPTY");
+        .classList.toggle("hidden", uiGlobalState !== "EMPTY" || allowWhenEmpty);
 
-      const isReady = uiGlobalState === "READY";
+      const isReady = uiGlobalState === "READY" || (uiGlobalState === "EMPTY" && allowWhenEmpty);
       screens.forEach((s) => {
         document
           .getElementById("screen-" + s)
@@ -3720,6 +3826,7 @@
         lastSyncTime = new Date().toLocaleTimeString("vi-VN");
         uiGlobalState = CUSTOMERS.length || CANDIDATE_PAIRS.length ? "READY" : "EMPTY";
         populateSourceFilter();
+        refreshScanRuns();
         refreshAllViews();
         if (currentScreen === "approver") loadApproverQueue(true);
         const summary = `${CUSTOMERS.length} bản ghi • ${CANDIDATE_PAIRS.length} cặp`;
@@ -3889,11 +3996,12 @@
             : "nav-item w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-[13px] font-medium text-slate-300 hover:bg-brand-500/15 hover:text-white";
       });
       document.getElementById("header-breadcrumb").textContent = titles[id] || "SongNhat CRM";
-      if (uiGlobalState === "READY") renderGlobalState();
+      if (uiGlobalState === "READY" || uiGlobalState === "EMPTY") renderGlobalState();
       document.getElementById("main-scroll").scrollTop = 0;
       if (id === "proposals") renderProposalsTable();
       if (id === "approver") loadApproverQueue(true);
       if (id === "canonical") loadCanonicalEntities(true);
+      if ((id === "intake" || id === "records") && typeof loadLiveImportBatches === "function") loadLiveImportBatches();
     }
 
     function toggleSidebar() {
@@ -4238,6 +4346,9 @@
       document.getElementById("search-input").value = "";
       document.getElementById("filter-status").value = "ALL";
       document.getElementById("filter-source").value = "ALL";
+      const fb = document.getElementById("filter-batch");
+      if (fb) fb.value = "ALL";
+      window.ACTIVE_RECORD_BATCH_ID = "ALL";
       setPoolFilter("ALL");
       syncPillFromSelect();
       filterCustomerTable();
@@ -4272,6 +4383,20 @@
       const pk = normPhone(kw);
       const usePhone = pk.replace(/\D/g, "").length >= 3;
 
+      const selBatchForCounts = window.ACTIVE_RECORD_BATCH_ID || "ALL";
+      const batchMatcher = typeof window.matchesActiveRecordBatch === "function"
+        ? window.matchesActiveRecordBatch
+        : ((bid) => selBatchForCounts === "ALL" || String(bid || "") === String(selBatchForCounts));
+      const batchScoped = selBatchForCounts === "ALL"
+        ? CUSTOMERS
+        : CUSTOMERS.filter((it) => batchMatcher(it.importBatchId));
+      const cAll = document.getElementById("pool-cnt-ALL");
+      const cAcc = document.getElementById("pool-cnt-ACCOUNT");
+      const cCon = document.getElementById("pool-cnt-CONTACT");
+      if (cAll) cAll.textContent = batchScoped.length;
+      if (cAcc) cAcc.textContent = batchScoped.filter((x) => x.pool === "ACCOUNT").length;
+      if (cCon) cCon.textContent = batchScoped.filter((x) => x.pool === "CONTACT").length;
+
       const list = CUSTOMERS.filter((it) => {
         const mPool = currentPool === "ALL" || it.pool === currentPool;
         const mKw =
@@ -4287,7 +4412,9 @@
               ? Boolean(it.sameEntityBlocked)
               : it.status === status;
         const mSrc = source === "ALL" || (it.sourceSystemId ?? it.source) === source;
-        return mPool && mKw && mSt && mSrc;
+        const selBatch = window.ACTIVE_RECORD_BATCH_ID || "ALL";
+        const mBatch = selBatch === "ALL" || batchMatcher(it.importBatchId);
+        return mPool && mKw && mSt && mSrc && mBatch;
       });
 
       if (sortKey) {
@@ -4439,8 +4566,77 @@
         : "px-3 py-1.5 rounded-lg text-xs font-medium border border-rose-200 dark:border-rose-800 bg-rose-50/70 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300";
     }
 
+    function setPairRunFilter(runId) {
+      currentPairRunId = runId || "ALL";
+      const sel = document.getElementById("pair-run-filter");
+      if (sel && sel.value !== currentPairRunId) sel.value = currentPairRunId;
+      renderCandidatePairs();
+    }
+
+    function populatePairRunFilter() {
+      const sel = document.getElementById("pair-run-filter");
+      if (!sel) return;
+      const prev = currentPairRunId || "ALL";
+      const runMap = {};
+      (SCAN_RUNS || []).forEach((r) => { runMap[String(r.id)] = r; });
+      const counts = {};
+      CANDIDATE_PAIRS.forEach((p) => {
+        const rid = p.matchingRunId || "";
+        if (!rid) return;
+        counts[rid] = (counts[rid] || 0) + 1;
+        if (!runMap[rid]) {
+          runMap[rid] = { id: rid, scan_name: `Đợt quét #${rid.slice(0, 8)}`, entity_pool: p.pool || "" };
+        }
+      });
+      const orderedIds = [
+        ...(SCAN_RUNS || []).map((r) => String(r.id)),
+        ...Object.keys(counts).filter((id) => !(SCAN_RUNS || []).some((r) => String(r.id) === id)),
+      ];
+      let html = `<option value="ALL">Đợt quét: Tất cả (${CANDIDATE_PAIRS.length} cặp)</option>`;
+      orderedIds.forEach((rid) => {
+        const r = runMap[rid];
+        if (!r) return;
+        const cnt = counts[rid] ?? r.pair_count ?? 0;
+        const poolTag = r.entity_pool ? ` [${r.entity_pool}]` : "";
+        html += `<option value="${escHtml(rid)}">${escHtml((r.scan_name || r.run_code || rid.slice(0, 8)) + poolTag)} (${cnt} cặp)</option>`;
+      });
+      sel.innerHTML = html;
+      if (prev !== "ALL" && orderedIds.includes(prev)) {
+        sel.value = prev;
+      } else {
+        sel.value = "ALL";
+        currentPairRunId = "ALL";
+      }
+      if (typeof populateApproverRunFilter === "function") populateApproverRunFilter();
+    }
+
+    async function refreshScanRuns() {
+      const token = (() => { try { return localStorage.getItem("ai13-w06-bearer-token") || ""; } catch (_) { return ""; } })();
+      if (!isLiveApiMode || !token) {
+        SCAN_RUNS = [];
+        populatePairRunFilter();
+        return;
+      }
+      try {
+        const res = await fetch("/api/intake/runs", {
+          headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
+          cache: "no-store",
+        });
+        if (res.ok) {
+          const data = await res.json();
+          SCAN_RUNS = Array.isArray(data.runs) ? data.runs : [];
+        }
+      } catch (_) {
+        // ignore optional run list failure
+      }
+      populatePairRunFilter();
+    }
+
     function resetPairFilters() {
       pairRecordId = null;
+      currentPairRunId = "ALL";
+      const runSel = document.getElementById("pair-run-filter");
+      if (runSel) runSel.value = "ALL";
       document.getElementById("pair-search-input").value = "";
       pairBlockedOnly = false;
       syncBlockedBtn();
@@ -4462,47 +4658,24 @@
         }[ev.polarity] || "bg-slate-50 border-slate-200 text-slate-700";
 
       const dirLabel = ev.polarity === "supporting"
-        ? `<span class="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 font-mono text-[10px] font-semibold">POSITIVE (+)</span>`
+        ? `<span class="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 text-[10px] font-semibold">Hỗ trợ khớp</span>`
         : ev.polarity === "conflicting" || ev.isConflict
-          ? `<span class="px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200 font-mono text-[10px] font-semibold">NEGATIVE • CONFLICT</span>`
-          : `<span class="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-mono text-[10px] font-semibold">NEUTRAL</span>`;
-      const isNameMissingEv =
-        String(ev.field_name || ev.kind || "").toLowerCase().includes("name") &&
-        (
-          ev.polarity === "neutral" ||
-          String(ev.method || "").toUpperCase().includes("MISSING") ||
-          (ev.left_raw_value !== undefined && !String(ev.left_raw_value ?? "").trim()) ||
-          (ev.right_raw_value !== undefined && !String(ev.right_raw_value ?? "").trim())
-        );
-      const nameMissingTag = isNameMissingEv
-        ? `<span class="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700 font-mono text-[10px] font-semibold">NAME_MISSING (NEUTRAL)</span>`
-        : "";
+          ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200 text-[10px] font-semibold">Xung đột</span>`
+          : `<span class="px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-[10px] font-semibold">Trung tính</span>`;
       const blockFlagTag = ev.blocks_same_entity
-        ? `<span class="px-1.5 py-0.5 rounded bg-rose-600 text-white font-mono text-[10px] font-semibold">BLOCKS_SAME_ENTITY</span>`
+        ? `<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white font-semibold text-[10px]">Chặn gộp</span>`
         : "";
-      const sharingTag = [
-        dirLabel,
-        nameMissingTag,
-        blockFlagTag,
-        ev.sharing
-          ? `<span class="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200 font-mono text-[10px]">Bằng chứng yếu: ${escHtml(ev.sharing)}</span>`
-          : "",
-      ].filter(Boolean).join(" ");
-      const genTag =
-        ev.explanation_source === "generated"
-          ? `<span class="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/60 text-indigo-800 dark:text-indigo-200 text-[10px]">Diễn giải sinh tự động (tham khảo)</span>`
-          : "";
+      const weakTag = ev.sharing && ev.sharing !== "UNIQUE"
+        ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200 text-[10px] font-medium">${escHtml(ev.sharing)}</span>`
+        : "";
 
       return `
-          <div class="p-2.5 rounded-xl border text-[11px] space-y-1 ${polCls}">
+          <div class="p-3 rounded-xl border text-[11px] space-y-1.5 ${polCls}">
             <div class="flex flex-wrap items-center gap-1.5">
-              <span class="font-mono font-semibold">${escHtml(ev.kind)}</span>
-              <span class="px-1.5 py-0.5 rounded bg-white/75 dark:bg-black/25 font-mono text-[10px]">${escHtml(ev.evidence_direction ?? ev.polarity)} • ${escHtml(ev.strength ?? "—")}</span>
-              ${sharingTag}
-              ${genTag}
-              ${ev.isConflict ? '<span class="font-semibold">Xung đột</span>' : ""}
-              ${isLiveApiMode ? `<span class="font-mono">sufficient_alone: ${escHtml(ev.sufficient_alone ?? "—")}</span>` : ""}
-              ${ev.blocks_same_entity ? '<span class="px-1.5 py-0.5 rounded bg-rose-600 text-white font-semibold text-[10px]">Chặn same_entity</span>' : ""}
+              <span class="font-mono font-semibold text-[11px]">${escHtml(ev.kind)}</span>
+              ${dirLabel}
+              ${blockFlagTag}
+              ${weakTag}
             </div>
             <p class="leading-relaxed opacity-95">${highlightText(ev.explanation, kw)}</p>
           </div>`;
@@ -4515,7 +4688,18 @@
       const emptyEl = document.getElementById("pairs-empty-box");
       listEl.innerHTML = "";
 
-      const filtered = CANDIDATE_PAIRS.filter((p) => {
+      const runScopedPairs = CANDIDATE_PAIRS.filter((p) => {
+        if (currentPairRunId !== "ALL" && (p.matchingRunId || "") !== currentPairRunId) return false;
+        return true;
+      });
+      const ppAll = document.getElementById("pp-cnt-ALL");
+      const ppAcc = document.getElementById("pp-cnt-ACCOUNT");
+      const ppCon = document.getElementById("pp-cnt-CONTACT");
+      if (ppAll) ppAll.textContent = String(runScopedPairs.length);
+      if (ppAcc) ppAcc.textContent = String(runScopedPairs.filter((p) => p.pool === "ACCOUNT").length);
+      if (ppCon) ppCon.textContent = String(runScopedPairs.filter((p) => p.pool === "CONTACT").length);
+
+      const filtered = runScopedPairs.filter((p) => {
         if (pairRecordId && p.recA.id !== pairRecordId && p.recB.id !== pairRecordId) return false;
         if (currentPairPool !== "ALL" && p.pool !== currentPairPool)
           return false;
@@ -4576,29 +4760,26 @@
                 <span class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs text-slate-600 dark:text-slate-300" title="ranking_value • calibrated: false (không phải xác suất)">
                   ${isLiveApiMode ? "Điểm tương đồng (0–100)" : "Giá trị xếp hạng"}: <strong class="font-mono tnum text-brand-700 dark:text-brand-400">${formatRanking(p.ranking)}</strong>
                 </span>
-                ${isLiveApiMode
-                  ? '<button disabled title="Chưa xác minh được snapshot của Matching" class="btn-outline px-3 py-1.5 rounded-lg text-xs font-semibold">So sánh A/B</button>'
-                  : `<button onclick="openCompareModal('${escHtml(p.recA.id)}', '${escHtml(p.pairId)}')" class="btn-outline px-3 py-1.5 rounded-lg text-xs font-semibold">Đề xuất nhanh</button>`}
-                <button disabled title="Mở đúng cặp trong Steward Review đang chờ KAN-53" class="btn-primary px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5">
+                <button onclick="openCompareModal('${escHtml(p.recA.id)}', '${escHtml(p.pairId)}')" class="btn-outline px-3 py-1.5 rounded-lg text-xs font-semibold">So sánh A/B</button>
+                <button onclick="goToStewardReviewPage('${escHtml(p.pairId)}')" title="Mở cặp này trong trang Steward Review chi tiết" class="btn-primary px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5">
                   <i class="fa-solid fa-up-right-from-square text-[11px]"></i> Mở Steward Review
                 </button>
               </div>
             </div>
 
-            ${isLiveApiMode ? '<p class="text-xs text-amber-700 dark:text-amber-300">Chưa thể truy xuất đúng snapshot của cặp. Bản ghi nguồn cung cấp raw gốc. So sánh A/B đang tạm khóa để tránh đối chiếu nhầm dữ liệu với bằng chứng Matching.</p>' : ""}
             <div class="grid grid-cols-1 lg:grid-cols-11 gap-3 items-center text-xs">
               <div class="lg:col-span-5 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 space-y-1">
                 <div class="flex items-center justify-between text-[11px]">
                   <span class="font-mono font-semibold text-brand-700 dark:text-brand-400">Bản ghi A • #${highlightText(getRecordSourceKey(p.recA) || "—", kw)}</span>
-                  <span class="font-mono text-slate-400">${escHtml(p.recA.source)}${isLiveApiMode ? "" : ` • ${escHtml(p.recA.entityLevel ?? "—")}`}</span>
+                  <span class="font-mono text-slate-400">${escHtml(p.recA.source)}</span>
                 </div>
-                ${isLiveApiMode ? "" : `<div class="font-semibold text-slate-900 dark:text-white text-[13px]">${highlightText(p.recA.name, kw)}</div>
-                <div class="font-mono tnum text-[11px] text-slate-600 dark:text-slate-300">MST: <strong>${highlightText(p.recA.taxId, kw)}</strong> • SĐT: ${highlightText(p.recA.phone, kw)}</div>
-                <div class="text-[11px] text-slate-500 truncate">${highlightText(p.recA.email, kw)} • ${highlightText(p.recA.address, kw)}</div>`}
+                <div class="font-semibold text-slate-900 dark:text-white text-[13px]">${highlightText(p.recA.name || "—", kw)}</div>
+                <div class="font-mono tnum text-[11px] text-slate-600 dark:text-slate-300">MST: <strong>${highlightText(p.recA.taxId || "—", kw)}</strong> • SĐT: ${highlightText(p.recA.phone || "—", kw)}</div>
+                <div class="text-[11px] text-slate-500 truncate">${highlightText(p.recA.email || "—", kw)} • ${highlightText(p.recA.address || "—", kw)}</div>
               </div>
 
               <div class="lg:col-span-1 flex flex-col items-center justify-center py-1">
-                <div class="w-11 h-11 rounded-full bg-brand-50 dark:bg-brand-900/40 border border-brand-200 dark:border-brand-700 text-brand-700 dark:text-brand-300 flex items-center justify-center font-mono tnum font-bold text-[11px]" title="Giá trị xếp hạng (không hiệu chỉnh)">
+                <div class="w-11 h-11 rounded-full bg-brand-50 dark:bg-brand-900/40 border border-brand-200 dark:border-brand-700 text-brand-700 dark:text-brand-300 flex items-center justify-center font-mono tnum font-bold text-[11px]" title="Điểm tương đồng">
                   ${p.ranking?.value == null ? "N/A" : formatRanking(p.ranking)}
                 </div>
               </div>
@@ -4606,11 +4787,11 @@
               <div class="lg:col-span-5 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 space-y-1">
                 <div class="flex items-center justify-between text-[11px]">
                   <span class="font-mono font-semibold text-brand-700 dark:text-brand-400">Bản ghi B • #${highlightText(getRecordSourceKey(p.recB) || "—", kw)}</span>
-                  <span class="font-mono text-slate-400">${escHtml(p.recB.source)}${isLiveApiMode ? "" : ` • ${escHtml(p.recB.entityLevel ?? "—")}`}</span>
+                  <span class="font-mono text-slate-400">${escHtml(p.recB.source)}</span>
                 </div>
-                ${isLiveApiMode ? "" : `<div class="font-semibold text-slate-900 dark:text-white text-[13px]">${highlightText(p.recB.name, kw)}</div>
-                <div class="font-mono tnum text-[11px] text-slate-600 dark:text-slate-300">MST: <strong>${highlightText(p.recB.taxId, kw)}</strong> • SĐT: ${highlightText(p.recB.phone, kw)}</div>
-                <div class="text-[11px] text-slate-500 truncate">${highlightText(p.recB.email, kw)} • ${highlightText(p.recB.address, kw)}</div>`}
+                <div class="font-semibold text-slate-900 dark:text-white text-[13px]">${highlightText(p.recB.name || "—", kw)}</div>
+                <div class="font-mono tnum text-[11px] text-slate-600 dark:text-slate-300">MST: <strong>${highlightText(p.recB.taxId || "—", kw)}</strong> • SĐT: ${highlightText(p.recB.phone || "—", kw)}</div>
+                <div class="text-[11px] text-slate-500 truncate">${highlightText(p.recB.email || "—", kw)} • ${highlightText(p.recB.address || "—", kw)}</div>
               </div>
             </div>
 
@@ -5038,10 +5219,14 @@
       const btnSubmit = document.getElementById("btn-modal-submit-proposal");
       const btnOpenReview = document.getElementById("btn-modal-open-review");
 
+      const isApproverOnly = Boolean(window.__AI13_IS_APPROVER_ONLY);
+      btnOpenReview.classList.toggle("hidden", isApproverOnly);
       btnOpenReview.disabled = !requestedPair;
       btnOpenReview.title = requestedPair
         ? "Mở đúng cặp này trong Steward Review."
         : "Mở Steward Review từ một cặp ứng viên cụ thể.";
+      const drawerFooterHint = document.getElementById("compare-modal-footer-hint");
+      if (drawerFooterHint) drawerFooterHint.classList.toggle("hidden", isApproverOnly);
       const fields = [
         ["Tên gốc (Raw)", "legal_name"],
         ["Mã số thuế / ID", "tax_id"],
@@ -5062,7 +5247,7 @@
               ${isLiveApiMode
                 ? '<p class="text-slate-500">Raw gốc của bản ghi nguồn. Không dùng phần này để đối chiếu bằng chứng Matching.</p>'
                 : ""}
-              ${(rec.candidateIds?.length ?? 0) > (isLiveApiMode ? 0 : 1)
+              ${!isApproverOnly && (rec.candidateIds?.length ?? 0) > (isLiveApiMode ? 0 : 1)
                 ? `<button class="btn-outline px-3 py-1.5 rounded-lg" onclick="showCandidatesForRecord('${escHtml(rec.id)}')">Xem ${rec.candidateIds.length} cặp ứng viên</button>`
                 : ""}
               ${fields
@@ -5738,24 +5923,26 @@
         hover.classList.remove("visible"),
       );
 
-      // Drag & Drop CSV Dropzone
+      // Drag & Drop CSV Dropzone (guard if replaced by 3-slot live uploader)
       const dz = document.getElementById("csv-dropzone");
-      ["dragenter", "dragover"].forEach((ev) =>
-        dz.addEventListener(ev, (e) => {
-          e.preventDefault();
-          dz.classList.add("dropzone-active");
-        }),
-      );
-      ["dragleave", "drop"].forEach((ev) =>
-        dz.addEventListener(ev, (e) => {
-          e.preventDefault();
-          dz.classList.remove("dropzone-active");
-        }),
-      );
-      dz.addEventListener("drop", (e) => {
-        const f = e.dataTransfer.files?.[0];
-        if (f) handleCsvFile(f);
-      });
+      if (dz) {
+        ["dragenter", "dragover"].forEach((ev) =>
+          dz.addEventListener(ev, (e) => {
+            e.preventDefault();
+            dz.classList.add("dropzone-active");
+          }),
+        );
+        ["dragleave", "drop"].forEach((ev) =>
+          dz.addEventListener(ev, (e) => {
+            e.preventDefault();
+            dz.classList.remove("dropzone-active");
+          }),
+        );
+        dz.addEventListener("drop", (e) => {
+          const f = e.dataTransfer.files?.[0];
+          if (f) handleCsvFile(f);
+        });
+      }
 
       // Command Palette Keyboard Navigation
       const cmdInp = document.getElementById("cmd-input");
@@ -6110,6 +6297,7 @@
         document.getElementById("nav-count-approver").textContent = APPROVER_QUEUE.length;
         document.getElementById("approver-total-badge").textContent = `${APPROVER_QUEUE.length} chờ duyệt`;
         approverState = APPROVER_QUEUE.length ? "READY" : "EMPTY";
+        populateApproverRunFilter();
         renderApproverStates();
         if (approverState === "READY") renderApproverQueueList();
         return;
@@ -6165,6 +6353,7 @@
         document.getElementById("approver-total-badge").textContent = `${APPROVER_QUEUE.length} chờ duyệt`;
 
         approverState = APPROVER_QUEUE.length ? "READY" : "EMPTY";
+        populateApproverRunFilter();
         renderApproverStates();
         if (approverState === "READY") renderApproverQueueList();
         if (!silent) {
@@ -6211,15 +6400,55 @@
       return { canApprove: true, reason: "" };
     }
 
+    function getRunIdForApproverItem(item) {
+      const pid = String(item?.candidate_pair_id || "");
+      if (!pid) return "";
+      const match = CANDIDATE_PAIRS.find((p) => String(p.pairId) === pid);
+      return match?.matchingRunId ? String(match.matchingRunId) : "";
+    }
+
+    function populateApproverRunFilter() {
+      const sel = document.getElementById("approver-filter-run");
+      if (!sel) return;
+      const prev = sel.value || "ALL";
+      const runMap = {};
+      (SCAN_RUNS || []).forEach((r) => { runMap[String(r.id)] = r; });
+      const counts = {};
+      APPROVER_QUEUE.forEach((item) => {
+        const rid = getRunIdForApproverItem(item);
+        if (!rid) return;
+        counts[rid] = (counts[rid] || 0) + 1;
+        if (!runMap[rid]) {
+          runMap[rid] = { id: rid, scan_name: `Đợt quét #${rid.slice(0, 8)}`, entity_pool: item.entity_pool || "" };
+        }
+      });
+      const orderedIds = [
+        ...(SCAN_RUNS || []).map((r) => String(r.id)),
+        ...Object.keys(counts).filter((id) => !(SCAN_RUNS || []).some((r) => String(r.id) === id)),
+      ];
+      let html = `<option value="ALL">Đợt quét: Tất cả (${APPROVER_QUEUE.length} đề xuất)</option>`;
+      orderedIds.forEach((rid) => {
+        const r = runMap[rid];
+        if (!r) return;
+        const cnt = counts[rid] || 0;
+        const poolTag = r.entity_pool ? ` [${r.entity_pool}]` : "";
+        html += `<option value="${escHtml(rid)}">${escHtml((r.scan_name || r.run_code || rid.slice(0, 8)) + poolTag)} (${cnt} đề xuất)</option>`;
+      });
+      sel.innerHTML = html;
+      sel.value = prev !== "ALL" && orderedIds.includes(prev) ? prev : "ALL";
+    }
+
     function renderApproverQueueList() {
       const wrap = document.getElementById("approver-queue-list");
       if (!wrap) return;
       const kw = norm(val("approver-search-input"));
+      const runF = val("approver-filter-run") || "ALL";
       const poolF = val("approver-filter-pool");
       const decF = val("approver-filter-decision");
       const warnOnly = document.getElementById("approver-filter-warnings")?.checked;
 
       const list = APPROVER_QUEUE.filter((item) => {
+        if (runF !== "ALL" && getRunIdForApproverItem(item) !== runF) return false;
         if (poolF !== "ALL" && String(item.entity_pool || "").toUpperCase() !== poolF) return false;
         const itemType = String(item.proposal_category || item.decision_type || "").toUpperCase();
         if (decF !== "ALL" && itemType !== decF && String(item.decision_type || "").toUpperCase() !== decF) return false;
@@ -8349,7 +8578,13 @@
             const hdrs = new Headers(opts.headers || {});
             if (!hdrs.has("Authorization")) hdrs.set("Authorization", `Bearer ${tok}`);
             opts.headers = hdrs;
-            return origFetch(input, opts);
+            return origFetch(input, opts).then((res) => {
+              if (res && res.status === 401 && url.includes("/api/auth/me")) {
+                localStorage.removeItem(TOKEN_KEY);
+                window.location.replace("/login");
+              }
+              return res;
+            });
           }
         }
         return origFetch(input, init);
@@ -8416,26 +8651,33 @@
 
           const urlScreen = new URLSearchParams(window.location.search).get("screen");
 
+          window.__AI13_IS_APPROVER_ONLY = roles.includes("APPROVER") && !roles.includes("DATA_STEWARD");
+
           if (roles.includes("DATA_STEWARD") && !roles.includes("APPROVER")) {
-            // Steward workspace: NEVER show Approver Queue; keep Steward Review side-by-side link visible
+            // Steward workspace: hide Approver Queue & redundant sidebar Steward Review button (use per-pair button in Cặp Nghi Trùng)
             hideHard("nav-approver");
-            const stwBtn = document.getElementById("nav-steward-workspace");
-            if (stwBtn) stwBtn.style.removeProperty("display");
+            hideHard("nav-steward-workspace");
             const target = (urlScreen && urlScreen !== "approver") ? urlScreen : "records";
             if (typeof switchScreen === "function") switchScreen(target);
           } else if (roles.includes("APPROVER")) {
-            // Approver workspace: NEVER show Steward Intake / Candidate Pair Review / Steward Review!
+            // Approver workspace: NEVER show Steward Intake / Candidate Pair Review / Steward Review / Draft Proposed!
             hideHard("nav-intake");
             hideHard("nav-pairs");
+            hideHard("nav-proposed");
             hideHard("nav-steward-workspace");
-            const target = (urlScreen && urlScreen !== "intake" && urlScreen !== "pairs") ? urlScreen : "approver";
+            hideHard("btn-records-go-pairs");
+            hideHard("btn-empty-go-intake");
+            const target = (urlScreen && !["intake", "pairs", "proposed"].includes(urlScreen)) ? urlScreen : "approver";
             if (typeof switchScreen === "function") switchScreen(target);
           } else {
             // Auditor (read-only)
             hideHard("nav-intake");
             hideHard("nav-pairs");
+            hideHard("nav-proposed");
             hideHard("nav-approver");
             hideHard("nav-steward-workspace");
+            hideHard("btn-records-go-pairs");
+            hideHard("btn-empty-go-intake");
             if (typeof switchScreen === "function") switchScreen(urlScreen || "overview");
           }
         } catch (_) {
@@ -8445,6 +8687,259 @@
       }
 
       window.addEventListener("DOMContentLoaded", applyRoleWorkspace);
+
+      // ==================== LIVE 3-SLOT CSV INTAKE (BE + DB) ====================
+      window.downloadSampleCsv = function (slot) {
+        const samples = {
+          CRM_A: {
+            name: "accounts_a_sample.csv",
+            text: "\uFEFFsource_key,legal_name,tax_id,phone,email,address\n"
+              + "ACC-A-901,Công ty TNHH Bao Bì Minh Long,0308877665,+84 28 3899 1122,sales@minhlongpack.vn,Số 15 KCN Tân Tạo Bình Tân TP.HCM\n"
+              + "ACC-A-902,Công ty CP Cơ Điện An Phát,0307766554,02837112233,info@anphat-me.vn,Số 22 Quốc lộ 13 Thủ Đức TP.HCM\n"
+              + ",Dòng lỗi thiếu source_key để test Quarantine,,,,\n",
+          },
+          CRM_B: {
+            name: "accounts_b_sample.csv",
+            text: "\uFEFFsource_key,legal_name,tax_id,phone,email,address\n"
+              + "ACC-B-901,CTY TNHH BAO BI MINH LONG,0308877665,028-3899-1122,muahang@minhlongpack.vn,Lô C2 KCN Tân Tạo TP. Hồ Chí Minh\n"
+              + "ACC-B-902,Chi nhánh Bình Dương - Cơ Điện An Phát,0307766554-001,02837112233,bd@anphat-me.vn,KCN Sóng Thần Dĩ An Bình Dương\n",
+          },
+          CRM_C: {
+            name: "contacts_sample.csv",
+            text: "\uFEFFsource_key,full_name,phone,email,company_name,job_title\n"
+              + "CON-C-901,Phạm Quốc Bảo,0903112233,bao.pham@minhlongpack.vn,Công ty TNHH Bao Bì Minh Long,Giám đốc Mua hàng\n"
+              + "CON-C-902,Pham Quoc Bao,+84903112233,quocbao@minhlongpack.vn,CTY TNHH BAO BI MINH LONG,Purchasing Director\n",
+          },
+        };
+        const item = samples[slot];
+        if (!item) return;
+        const blob = new Blob([item.text], { type: "text/csv;charset=utf-8;" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = item.name;
+        a.click();
+        URL.revokeObjectURL(a.href);
+      };
+
+      window.ACTIVE_RECORD_BATCH_ID = "ALL";
+      window.LIVE_IMPORT_BATCHES = [];
+
+      window.selectRecordBatch = function (batchId) {
+        window.ACTIVE_RECORD_BATCH_ID = batchId || "ALL";
+        const sel = document.getElementById("filter-batch");
+        if (sel && sel.value !== window.ACTIVE_RECORD_BATCH_ID) {
+          sel.value = window.ACTIVE_RECORD_BATCH_ID;
+        }
+        if (typeof filterCustomerTable === "function") filterCustomerTable();
+      };
+
+      window.RECORD_BATCH_GROUPS = {};
+
+      window.matchesActiveRecordBatch = function (importBatchId) {
+        const active = window.ACTIVE_RECORD_BATCH_ID || "ALL";
+        if (active === "ALL") return true;
+        const bid = String(importBatchId || "");
+        if (!bid) return false;
+        if (active.startsWith("wave:")) {
+          const ids = window.RECORD_BATCH_GROUPS[active] || [];
+          return ids.includes(bid);
+        }
+        return bid === String(active);
+      };
+
+      window.viewBatchRecords = function (batchId) {
+        if (typeof switchScreen === "function") switchScreen("records");
+        // Resolve individual batchId to its grouped wave if present
+        const bid = String(batchId || "");
+        let targetVal = bid || "ALL";
+        for (const [waveKey, ids] of Object.entries(window.RECORD_BATCH_GROUPS || {})) {
+          if (ids.includes(bid)) {
+            targetVal = waveKey;
+            break;
+          }
+        }
+        window.selectRecordBatch(targetVal);
+      };
+
+      function renderRecordBatchPills() {
+        const sel = document.getElementById("filter-batch");
+        if (!sel) return;
+        const active = window.ACTIVE_RECORD_BATCH_ID || "ALL";
+        const batches = window.LIVE_IMPORT_BATCHES || [];
+        // Group individual CSV file batches (CRM-A, CRM-B, CRM-C) that share the same Tên đợt nạp into 1 wave
+        const groups = [];
+        const groupByKey = {};
+        window.RECORD_BATCH_GROUPS = {};
+        batches.forEach((b) => {
+          const rawName = (b.batch_name || b.batch_code || "").trim();
+          const key = `wave:${rawName.toLowerCase()}`;
+          if (!groupByKey[key]) {
+            const g = {
+              key,
+              label: rawName || b.batch_code,
+              ids: [],
+              fileCount: 0,
+              totalRows: 0,
+              latestAt: b.imported_at || null,
+            };
+            groupByKey[key] = g;
+            groups.push(g);
+          }
+          const g = groupByKey[key];
+          g.ids.push(String(b.id));
+          g.fileCount += 1;
+          g.totalRows += Number(b.total_rows_valid || 0);
+          if (b.imported_at && (!g.latestAt || new Date(b.imported_at) > new Date(g.latestAt))) {
+            g.latestAt = b.imported_at;
+          }
+        });
+        groups.forEach((g) => {
+          window.RECORD_BATCH_GROUPS[g.key] = g.ids;
+        });
+        const opts = groups.map((g) => {
+          const dt = g.latestAt ? new Date(g.latestAt).toLocaleDateString("vi-VN") : "";
+          const fileTag = `${g.fileCount} file`;
+          const suffix = dt ? ` · ${dt}` : "";
+          return `<option value="${escHtml(g.key)}">${escHtml(g.label)} (${g.totalRows} dòng · ${fileTag}${suffix})</option>`;
+        }).join("");
+        sel.innerHTML = `<option value="ALL">Đợt nạp: Tất cả (${groups.length} đợt)</option>${opts}`;
+        if (active === "ALL" || groupByKey[active]) {
+          sel.value = active;
+        } else {
+          sel.value = "ALL";
+          window.ACTIVE_RECORD_BATCH_ID = "ALL";
+        }
+      }
+
+      window.loadLiveImportBatches = async function () {
+        const tbody = document.getElementById("live-batches-tbody");
+        const cntEl = document.getElementById("live-batches-count");
+        try {
+          const res = await window.fetch("/api/intake/batches");
+          if (!res.ok) return;
+          const items = await res.json();
+          window.LIVE_IMPORT_BATCHES = items;
+          renderRecordBatchPills();
+          if (cntEl) cntEl.textContent = `${items.length} lô`;
+          if (!tbody) return;
+          if (!items.length) {
+            tbody.innerHTML = `<tr><td colspan="5" class="py-4 text-center text-slate-400">Chưa có lô CSV nào được nạp cho công ty của bạn.</td></tr>`;
+            return;
+          }
+          tbody.innerHTML = items.map((b) => `
+            <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+              <td class="py-2.5 px-3">
+                <div class="font-bold text-slate-900 dark:text-white">${escHtml(b.batch_name || b.batch_code)}</div>
+                <div class="font-mono text-[10px] text-slate-400">${escHtml(b.batch_code)}</div>
+              </td>
+              <td class="py-2.5 px-3 font-mono text-[11px]">${escHtml(b.source_code)} <span class="text-slate-400">(${escHtml(b.entity_type)})</span></td>
+              <td class="py-2.5 px-3 text-slate-600 dark:text-slate-300">${escHtml(b.file_name)}</td>
+              <td class="py-2.5 px-3 font-mono">${b.total_rows_received} / <span class="text-emerald-600 font-semibold">${b.total_rows_valid}</span> / <span class="text-amber-600 font-semibold">${b.total_rows_quarantined}</span></td>
+              <td class="py-2.5 px-3 flex items-center gap-2">
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${b.status === "COMPLETED" ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-800"}">${escHtml(b.status)}</span>
+                <button type="button" onclick="viewBatchRecords('${escHtml(b.id)}')" class="px-2 py-0.5 rounded-lg bg-brand-50 hover:bg-brand-100 text-brand-700 border border-brand-200 text-[11px] font-semibold transition">
+                  Xem dòng
+                </button>
+              </td>
+            </tr>
+          `).join("");
+        } catch (_) {}
+      };
+
+      window.uploadLiveCsvSlot = async function (slot, inputEl) {
+        const file = inputEl && inputEl.files && inputEl.files[0];
+        if (!file) return;
+        const batchName = (document.getElementById("intake-batch-name")?.value || "").trim() || null;
+        const box = document.getElementById(`slot-res-${slot}`);
+        if (box) {
+          box.classList.remove("hidden");
+          box.innerHTML = `<div class="text-blue-600 font-medium"><i class="fa-solid fa-spinner fa-spin mr-1"></i>Đang nạp <strong>${escHtml(file.name)}</strong> vào Database...</div>`;
+        }
+        try {
+          const csv_text = await file.text();
+          const res = await window.fetch(`/api/intake/upload/${slot}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ file_name: file.name, csv_text, batch_name: batchName }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            const msg = (typeof data.detail === "string" ? data.detail : data.detail?.message) || `HTTP ${res.status}`;
+            if (box) box.innerHTML = `<div class="text-rose-600 font-semibold"><i class="fa-solid fa-circle-exclamation mr-1"></i>${escHtml(msg)}</div>`;
+            if (typeof showToast === "function") showToast(msg, "error");
+            return;
+          }
+          const qHtml = (data.quarantine_samples || []).length
+            ? `<div class="text-amber-700 text-[10px] pt-1 border-t border-slate-100">Quarantine: ${data.quarantine_samples.map((q) => `Dòng ${q.row_number} (${escHtml(q.reason)})`).join("; ")}</div>`
+            : "";
+          if (box) {
+            box.innerHTML = `
+              <div class="font-bold text-emerald-700"><i class="fa-solid fa-circle-check mr-1"></i>${data.idempotent_retry ? "File đã nạp trước đó (Idempotent)" : "Đã lưu vào Database!"}</div>
+              <div class="text-slate-800 font-semibold text-[11px]">Đợt: ${escHtml(data.batch_name || data.batch_code)}</div>
+              <div class="text-slate-700">Nhận: <strong>${data.total_rows_received}</strong> · Hợp lệ: <strong class="text-emerald-700">${data.total_rows_valid}</strong> · Quarantine: <strong class="text-amber-700">${data.total_rows_quarantined}</strong></div>
+              ${qHtml}
+              <button type="button" onclick="viewBatchRecords('${escHtml(data.batch_id)}')" class="mt-1 px-2.5 py-1 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-[10px] font-semibold">
+                Xem các dòng của đợt này →
+              </button>
+            `;
+          }
+          if (typeof showToast === "function") showToast(data.message || "Đã nạp file CSV vào Database.", "success");
+          await loadLiveImportBatches();
+          if (typeof tryConnectLiveApi === "function") await tryConnectLiveApi(true);
+        } catch (err) {
+          if (box) box.innerHTML = `<div class="text-rose-600 font-semibold">Lỗi kết nối: ${escHtml(err.message)}</div>`;
+        } finally {
+          inputEl.value = "";
+        }
+      };
+
+      window.runLiveMatchingScan = async function () {
+        const btn = document.getElementById("btn-run-matching-scan");
+        const banner = document.getElementById("live-scan-result");
+        const scanName = (document.getElementById("intake-batch-name")?.value || "").trim() || null;
+        if (btn) {
+          btn.disabled = true;
+          btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span>Đang quét trùng lặp...</span>`;
+        }
+        try {
+          const res = await window.fetch("/api/intake/run-matching", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ scan_name: scanName }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            const msg = (typeof data.detail === "string" ? data.detail : data.detail?.message) || `HTTP ${res.status}`;
+            if (typeof showToast === "function") showToast(msg, "error");
+            return;
+          }
+          if (banner) {
+            banner.classList.remove("hidden");
+            banner.innerHTML = `
+              <div class="space-y-0.5 text-emerald-900 dark:text-emerald-200">
+                <div class="font-bold"><i class="fa-solid fa-circle-check text-emerald-600 mr-1.5"></i>${escHtml(data.message)}</div>
+                <div class="text-[11px] opacity-85">Đợt quét: <strong>${escHtml(data.scan_name)}</strong> · Account mới: <strong>${data.new_account_pairs}</strong> · Contact mới: <strong>${data.new_contact_pairs}</strong> · Chặn xung đột: <strong>${data.blocked_conflict_pairs}</strong></div>
+              </div>
+              <button type="button" onclick="switchScreen('pairs')" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition">
+                Xem Cặp Nghi Trùng →
+              </button>
+            `;
+          }
+          if (typeof showToast === "function") showToast(data.message, "success");
+          if (typeof tryConnectLiveApi === "function") await tryConnectLiveApi(true);
+        } catch (err) {
+          if (typeof showToast === "function") showToast("Lỗi quét trùng lặp: " + err.message, "error");
+        } finally {
+          if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = `<i class="fa-solid fa-magnifying-glass-chart"></i><span>Quét Phát Hiện Trùng Lặp</span>`;
+          }
+        }
+      };
+
+      window.addEventListener("DOMContentLoaded", () => {
+        setTimeout(() => { if (typeof loadLiveImportBatches === "function") loadLiveImportBatches(); }, 400);
+      });
     })();
   </script>
 </body>
