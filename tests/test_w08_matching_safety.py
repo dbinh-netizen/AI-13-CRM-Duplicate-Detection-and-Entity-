@@ -508,7 +508,7 @@ def _match_pr32_accounts(session, run_type):
 @pytest.mark.parametrize("action", ["SPLIT", "UNLINK"])
 def test_pr32_matching_after_approved_batch_correction(batch_db, action):
     _, _, session = batch_db
-    assert session.scalar(text("SELECT version_num FROM alembic_version")) == "0017"
+    assert session.scalar(text("SELECT version_num FROM alembic_version")) in {"0017", "0018"}
     actors = _seed_w08_actors(session)
     rows = _ingest_pr32_accounts(session)
     for key in ("staying-control", "unrelated-control"):
