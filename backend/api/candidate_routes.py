@@ -3,7 +3,7 @@ from collections import defaultdict
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy import and_, func, select, tuple_
 from sqlalchemy.orm import Session, aliased
 
@@ -672,9 +672,13 @@ def get_duplicate_candidates(
     ] | None = None,
     same_entity_blocked: bool | None = None,
     has_conflicts: bool | None = None,
+    authorization: str | None = Header(default=None, include_in_schema=False),
     db: Session = Depends(get_db),
     include_history: bool = False,
 ):
+    from backend.api.auth_routes import resolve_optional_tenant_source_ids
+
+    tenant_source_ids = resolve_optional_tenant_source_ids(db, authorization)
     filtered_items = _query_filtered_candidates(
         db,
         entity_type=entity_type,
@@ -684,6 +688,18 @@ def get_duplicate_candidates(
         same_entity_blocked=same_entity_blocked,
         has_conflicts=has_conflicts,
     )
+    if tenant_source_ids is not None:
+        allowed_codes = {
+            row[0]
+            for row in db.execute(
+                select(SourceSystem.source_code).where(SourceSystem.id.in_(tenant_source_ids))
+            ).all()
+        } if tenant_source_ids else set()
+        filtered_items = [
+            c for c in filtered_items
+            if c.get("left_source_system_code") in allowed_codes
+            and c.get("right_source_system_code") in allowed_codes
+        ]
     total = len(filtered_items)
     page_items = filtered_items[offset : offset + limit]
     for candidate in page_items:

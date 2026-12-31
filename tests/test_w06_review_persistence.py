@@ -161,9 +161,10 @@ def test_w06_01_alembic_fresh_migration_to_head(migrated_db):
     insp = inspect(eng)
     tables = set(insp.get_table_names())
 
-    # 40 core (incl. 0015, 0016 & 0017 tables) + 3 legacy + 1 alembic_version = 44
-    assert len(tables) == 44
+    # 43 core (incl. 0015, 0016, 0017 & 0018 multi-tenant tables) + 3 legacy + 1 alembic_version = 47
+    assert len(tables) == 47
     assert "alembic_version" in tables
+    assert {"tenants", "tenant_memberships", "tenant_source_bindings"}.issubset(tables)
     assert {"legacy_source_records", "legacy_candidate_pairs", "legacy_audit_logs"}.issubset(tables)
 
     rev = session.execute(text("SELECT version_num FROM alembic_version")).scalar()

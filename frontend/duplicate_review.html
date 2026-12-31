@@ -390,13 +390,18 @@
         </button>
 
         <div class="hidden sm:flex items-center gap-2 pl-2 border-l border-slate-200 dark:border-slate-800">
-          <div class="w-8 h-8 rounded-xl btn-glow flex items-center justify-center text-white text-xs font-extrabold">
+          <div id="review-user-avatar" class="w-8 h-8 rounded-xl btn-glow flex items-center justify-center text-white text-xs font-extrabold">
             DS
           </div>
           <div class="text-left leading-tight">
-            <div class="text-xs font-bold">Data Steward</div>
-            <div class="text-[10px] text-slate-500">Phiên đề xuất · W04</div>
+            <div id="review-user-name" class="text-xs font-bold">Data Steward</div>
+            <div id="review-user-role" class="text-[10px] text-slate-500">Phiên đề xuất · Live</div>
           </div>
+          <button type="button" id="btn-review-logout" onclick="reviewLogout()"
+            class="ml-1 w-8 h-8 rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-300 hover:bg-rose-100 flex items-center justify-center transition"
+            title="Đăng xuất">
+            <i class="fa-solid fa-right-from-bracket text-xs"></i>
+          </button>
         </div>
       </div>
     </header>
@@ -513,6 +518,14 @@
                 class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-[11px]"></i>
               <input id="queue-search" type="text" placeholder="Lọc mã cặp, tên, MST..."
                 class="w-full pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+            </div>
+
+            <!-- Lọc theo Đợt quét (Matching Run) -->
+            <div>
+              <select id="queue-run-filter" aria-label="Lọc theo đợt quét"
+                class="w-full px-2.5 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                <option value="ALL">Đợt quét: Tất cả</option>
+              </select>
             </div>
 
             <!-- Lọc Pool nhanh -->
@@ -1295,6 +1308,9 @@
       detailLoaded: false,
       selectionError: "",
       queuePool: "ALL",
+      queueRunId: "ALL",
+      scanRuns: [],
+      runLabelById: {},
       queueQuery: "",
     };
 
@@ -1594,8 +1610,14 @@
       }
     }
 
+    function isLiveSubmitted(item) {
+      if (!item) return false;
+      const st = String(item.review_state || "").toUpperCase();
+      return Boolean(item._submittedInSession) || ["IN_PROGRESS", "ESCALATED", "RESOLVED", "PROPOSED"].includes(st);
+    }
+
     function updateSidebarProgress() {
-      const savedCount = pairs.filter((p) => !!savedFor(p)).length;
+      const savedCount = pairs.filter((p) => (REVIEW_MODE === "mock" ? !!savedFor(p) : isLiveSubmitted(p))).length;
       const pct = pairs.length
         ? Math.round((savedCount / pairs.length) * 100)
         : 0;
@@ -1604,10 +1626,60 @@
       document.getElementById("sidebar-progress-bar").style.width = `${pct}%`;
     }
 
+    function populateRunFilter() {
+      const sel = document.getElementById("queue-run-filter");
+      if (!sel) return;
+      const prev = state.queueRunId || "ALL";
+      const runMap = {};
+      (state.scanRuns || []).forEach((r) => {
+        runMap[String(r.id)] = r;
+      });
+      // Fallback: include any matching_run_id present on loaded pairs even if /api/intake/runs wasn't fetched
+      const pairCounts = {};
+      pairs.forEach((p) => {
+        const rid = p.matching_run_id || "";
+        if (!rid) return;
+        pairCounts[rid] = (pairCounts[rid] || 0) + 1;
+        if (!runMap[rid]) {
+          runMap[rid] = {
+            id: rid,
+            scan_name: `Đợt quét #${rid.slice(0, 8)}`,
+            entity_pool: p.entity_pool || "",
+            pair_count: 0,
+          };
+        }
+      });
+      state.runLabelById = {};
+      const orderedIds = [
+        ...(state.scanRuns || []).map((r) => String(r.id)),
+        ...Object.keys(pairCounts).filter((id) => !(state.scanRuns || []).some((r) => String(r.id) === id)),
+      ];
+      let html = `<option value="ALL">Đợt quét: Tất cả (${pairs.length} cặp)</option>`;
+      orderedIds.forEach((rid) => {
+        const r = runMap[rid];
+        if (!r) return;
+        const cnt = pairCounts[rid] ?? r.pair_count ?? 0;
+        const poolTag = r.entity_pool ? ` [${r.entity_pool}]` : "";
+        const label = `${r.scan_name || r.run_code || rid.slice(0, 8)}${poolTag}`;
+        state.runLabelById[rid] = label;
+        html += `<option value="${esc(rid)}">${esc(label)} (${cnt} cặp)</option>`;
+      });
+      sel.innerHTML = html;
+      if (prev !== "ALL" && orderedIds.includes(prev)) {
+        sel.value = prev;
+        state.queueRunId = prev;
+      } else {
+        sel.value = "ALL";
+        state.queueRunId = "ALL";
+      }
+    }
+
     function renderQueue() {
       const host = document.getElementById("pair-queue");
       const q = removeAccents(state.queueQuery);
       const filtered = pairs.filter((item) => {
+        const matchRun =
+          state.queueRunId === "ALL" || (item.matching_run_id || "") === state.queueRunId;
         const matchPool =
           state.queuePool === "ALL" || item.entity_pool === state.queuePool;
         const matchQuery =
@@ -1620,8 +1692,9 @@
             displayName(item.right),
             item.left.tax_code,
             item.right.tax_code,
+            state.runLabelById[item.matching_run_id || ""] || "",
           ].some((v) => removeAccents(v).includes(q));
-        return matchPool && matchQuery;
+        return matchRun && matchPool && matchQuery;
       });
 
       document.getElementById("queue-count").textContent =
@@ -1648,19 +1721,30 @@
             item.entity_pool === "CONTACT"
               ? "fa-address-card"
               : "fa-building";
+          const runLabel = state.runLabelById[item.matching_run_id || ""] || "";
           return `
               <button type="button" data-pair="${esc(item.pair_id)}" class="queue-item w-full text-left px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700/80 hover:border-indigo-400 hover:bg-indigo-50/70 dark:hover:bg-slate-800/80 ${active ? "active" : "bg-white/60 dark:bg-slate-900/40 text-slate-800 dark:text-slate-100"}">
                 <div class="flex items-center justify-between gap-2">
-                  <span class="font-mono text-[11px] font-extrabold">${esc(item.pair_id)}</span>
-                  <span class="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded ${active ? "bg-white/20 text-white" : "bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-300"}">${esc(item.similarity_score)}%</span>
+                  <span class="font-mono text-[11px] font-extrabold truncate">${esc(item.pair_id)}</span>
+                  <span class="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${active ? "bg-white/20 text-white" : "bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-300"}">${esc(item.similarity_score)}%</span>
                 </div>
                 <div class="text-[11px] font-semibold mt-1 leading-snug truncate ${active ? "text-indigo-50" : "text-slate-700 dark:text-slate-200"}">${esc(displayName(item.left))}</div>
+                ${runLabel ? `<div class="text-[10px] mt-1 truncate ${active ? "text-indigo-200" : "text-slate-400 dark:text-slate-500"}"><i class="fa-solid fa-layer-group mr-1"></i>${esc(runLabel)}</div>` : ""}
                 <div class="text-[10px] mt-1.5 flex items-center justify-between gap-1.5 ${active ? "text-indigo-100" : "text-slate-500"}">
                   <span class="inline-flex items-center gap-1"><i class="fa-solid ${poolIcon}"></i>${esc(item.entity_pool)}</span>
-                  ${saved
-              ? `<span class="px-1.5 py-0.5 rounded font-bold ${active ? "bg-emerald-400/30 text-white" : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"}"><i class="fa-solid fa-check mr-0.5"></i>${esc(saved.decision_category)}</span>`
-              : `<span class="px-1.5 py-0.5 rounded font-bold ${active ? "bg-black/25 text-indigo-100" : "bg-slate-200/70 dark:bg-slate-800 text-slate-500"}">PENDING</span>`
-            }
+                  ${(() => {
+              if (REVIEW_MODE === "mock" && saved) {
+                return `<span class="px-1.5 py-0.5 rounded font-bold ${active ? "bg-emerald-400/30 text-white" : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"}"><i class="fa-solid fa-check mr-0.5"></i>${esc(saved.decision_category)}</span>`;
+              }
+              const st = String(item.review_state || "").toUpperCase();
+              if (st === "RESOLVED") {
+                return `<span class="px-1.5 py-0.5 rounded font-bold ${active ? "bg-emerald-400/30 text-white" : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"}"><i class="fa-solid fa-circle-check mr-0.5"></i>ĐÃ DUYỆT</span>`;
+              }
+              if (isLiveSubmitted(item)) {
+                return `<span class="px-1.5 py-0.5 rounded font-bold ${active ? "bg-emerald-400/30 text-white" : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"}"><i class="fa-solid fa-check mr-0.5"></i>ĐÃ GỬI ĐỀ XUẤT</span>`;
+              }
+              return `<span class="px-1.5 py-0.5 rounded font-bold ${active ? "bg-black/25 text-indigo-100" : "bg-slate-200/70 dark:bg-slate-800 text-slate-500"}">CHƯA ĐỀ XUẤT</span>`;
+            })()}
                 </div>
               </button>`;
         })
@@ -2101,8 +2185,11 @@
         const rawCandidates = [];
         let offset = 0;
         let total = null;
+        const listToken = (() => { try { return localStorage.getItem("ai13-w06-bearer-token") || ""; } catch (_) { return ""; } })();
+        const listHeaders = { Accept: "application/json" };
+        if (listToken) listHeaders.Authorization = `Bearer ${listToken}`;
         do {
-          const response = await fetch(`/api/candidates?limit=200&offset=${offset}`, { headers: { Accept: "application/json" }, cache: "no-store" });
+          const response = await fetch(`/api/candidates?limit=200&offset=${offset}`, { headers: listHeaders, cache: "no-store" });
           if (!response.ok) throw new Error(`Candidate list API trả HTTP ${response.status}.`);
           const page = await response.json();
           if (page.data_source !== "DATABASE" || !Array.isArray(page.candidates) || !Number.isInteger(page.total_candidates)) throw new Error("Candidate list API trả sai schema hoặc không xác nhận nguồn DATABASE.");
@@ -2124,6 +2211,7 @@
             pair_id: `API-${candidate.id}`,
             id: candidate.id,
             candidate_id: String(candidate.id),
+            matching_run_id: candidate.matching_run_id ? String(candidate.matching_run_id) : "",
             aliases: [candidate.left_source_key, candidate.right_source_key],
             left_source_key: candidate.left_source_key,
             right_source_key: candidate.right_source_key,
@@ -2147,6 +2235,18 @@
         state.apiLoaded = true;
         state.apiError = "";
         state.apiLoading = false;
+        // Best-effort load human-friendly scan run names for dropdown filter
+        state.scanRuns = [];
+        if (listToken) {
+          try {
+            const runsRes = await fetch("/api/intake/runs", { headers: listHeaders, cache: "no-store" });
+            if (runsRes.ok) {
+              const runsData = await runsRes.json();
+              state.scanRuns = Array.isArray(runsData.runs) ? runsData.runs : [];
+            }
+          } catch (_) { /* ignore optional run metadata failure */ }
+        }
+        populateRunFilter();
         renderQueue();
         if (rawCandidates.length === 0) setRuntime("API DATABASE trả về hàng đợi rỗng.", "empty");
         applyQuery();
@@ -2195,6 +2295,14 @@
       state.queueQuery = e.target.value;
       renderQueue();
     });
+
+    const queueRunEl = document.getElementById("queue-run-filter");
+    if (queueRunEl) {
+      queueRunEl.addEventListener("change", (e) => {
+        state.queueRunId = e.target.value || "ALL";
+        renderQueue();
+      });
+    }
 
     document.querySelectorAll(".qpool-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -2295,6 +2403,10 @@
             document.getElementById("proposal-result-title").textContent = "API xác nhận đã gửi đề xuất.";
             document.getElementById("proposal-result-detail").textContent = `API xác nhận proposal ${responseBody.proposal_id || "đã tạo"}, task ${responseBody.task_code || responseBody.task_id || "đã liên kết"}. Chưa có phê duyệt hoặc kích hoạt canonical.`;
             document.getElementById("proposal-json").textContent = JSON.stringify(responseBody, null, 2);
+            item.review_state = "IN_PROGRESS";
+            item._submittedInSession = true;
+            renderQueue();
+            document.getElementById("pair-state").textContent = "IN_PROGRESS";
             showToast("API xác nhận đã gửi đề xuất; chưa có phê duyệt.");
           } catch (submitError) {
             error.textContent = submitError.message || "Không thể gửi đề xuất tới API.";
@@ -2354,6 +2466,65 @@
           ? "/review"
           : "duplicate_review.html";
       });
+    async function reviewLogout() {
+      const tok = (() => { try { return localStorage.getItem("ai13-w06-bearer-token") || ""; } catch (_) { return ""; } })();
+      if (tok) {
+        try {
+          await fetch("/api/auth/logout", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${tok}` },
+          });
+        } catch (_) {}
+      }
+      try { localStorage.removeItem("ai13-w06-bearer-token"); } catch (_) {}
+      window.location.replace("/login");
+    }
+
+    async function enforceReviewAuthGuard() {
+      if (REVIEW_MODE !== "live" || modeError) return true;
+      const tok = (() => { try { return localStorage.getItem("ai13-w06-bearer-token") || ""; } catch (_) { return ""; } })();
+      if (!tok) {
+        window.location.replace("/login");
+        return false;
+      }
+      try {
+        const res = await fetch("/api/auth/me", {
+          headers: { Accept: "application/json", Authorization: `Bearer ${tok}` },
+          cache: "no-store",
+        });
+        if (res.status === 401) {
+          try { localStorage.removeItem("ai13-w06-bearer-token"); } catch (_) {}
+          window.location.replace("/login");
+          return false;
+        }
+        if (res.ok) {
+          const me = await res.json();
+          if (me.must_change_password) {
+            window.location.replace("/login");
+            return false;
+          }
+          const roles = Array.isArray(me.roles) ? me.roles : [];
+          if (roles.includes("ADMINISTRATOR")) {
+            window.location.replace("/admin");
+            return false;
+          }
+          if (roles.includes("APPROVER") && !roles.includes("DATA_STEWARD")) {
+            window.location.replace("/?screen=approver");
+            return false;
+          }
+          const nameEl = document.getElementById("review-user-name");
+          const roleEl = document.getElementById("review-user-role");
+          const avEl = document.getElementById("review-user-avatar");
+          if (nameEl) nameEl.textContent = me.full_name || me.username || "Data Steward";
+          if (roleEl) roleEl.textContent = `${me.tenant_code || "LIVE"} · ${roles.join(", ") || "USER"}`;
+          if (avEl) avEl.textContent = String(me.username || "DS").slice(0, 2).toUpperCase();
+        }
+      } catch (_) {
+        // Network error — allow loadApi to show explicit Backend Unavailable error without Mock fallback
+      }
+      return true;
+    }
+
     if (modeError) {
       pairs = [];
       state.activeId = "";
@@ -2364,11 +2535,15 @@
     } else if (REVIEW_MODE === "mock") {
       pairs = mockPairs;
       document.getElementById("btn-sync-api").classList.add("hidden");
+      const logoutBtn = document.getElementById("btn-review-logout");
+      if (logoutBtn) logoutBtn.classList.add("hidden");
       applyQuery();
     } else {
       pairs = [];
       applyQuery();
-      loadApi(false);
+      enforceReviewAuthGuard().then((ok) => {
+        if (ok) loadApi(false);
+      });
     }
   </script>
 </body>

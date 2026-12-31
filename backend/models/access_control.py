@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import Index, text, Column, Integer, String, Boolean, Text, ForeignKey, CheckConstraint, UniqueConstraint, PrimaryKeyConstraint
+from sqlalchemy import Index, text, false, true, Column, Integer, String, Boolean, Text, ForeignKey, CheckConstraint, UniqueConstraint, PrimaryKeyConstraint
 from backend.models.base import Base, GUIDType, ISOUtcDateTime
 
 class User(Base):
@@ -113,3 +113,47 @@ class UserSecurityState(Base):
     revoked_at = Column(ISOUtcDateTime, nullable=True)
     revocation_reason = Column(Text, nullable=True)
     updated_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class Tenant(Base):
+    """Company/organization isolation root managed by Platform Main Admin."""
+    __tablename__ = "tenants"
+    __table_args__ = (
+        CheckConstraint("status IN ('ACTIVE', 'SUSPENDED', 'ARCHIVED')", name="chk_tenant_status"),
+    )
+
+    id = Column(GUIDType, primary_key=True, default=uuid.uuid4)
+    tenant_code = Column(String(50), unique=True, nullable=False, index=True)
+    tenant_name = Column(String(255), nullable=False)
+    status = Column(String(50), nullable=False, default="ACTIVE", index=True)
+    created_by = Column(GUIDType, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class TenantMembership(Base):
+    """1:1 binding of a User to strictly one Tenant, distinguishing Main Admin vs Company Sub-Admin."""
+    __tablename__ = "tenant_memberships"
+
+    user_id = Column(GUIDType, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    tenant_id = Column(GUIDType, ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=False, index=True)
+    is_platform_admin = Column(Boolean, nullable=False, default=False, server_default=false())
+    must_change_password = Column(Boolean, nullable=False, default=True, server_default=true())
+    password_changed_at = Column(ISOUtcDateTime, nullable=True)
+    provisioned_by = Column(GUIDType, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class TenantSourceBinding(Base):
+    """Binds each SourceSystem exclusively to one Tenant."""
+    __tablename__ = "tenant_source_bindings"
+    __table_args__ = (
+        UniqueConstraint("source_system_id", name="uq_tenant_source_system_exclusive"),
+    )
+
+    id = Column(GUIDType, primary_key=True, default=uuid.uuid4)
+    tenant_id = Column(GUIDType, ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=False, index=True)
+    source_system_id = Column(GUIDType, ForeignKey("source_systems.id", ondelete="RESTRICT"), nullable=False, unique=True, index=True)
+    created_by = Column(GUIDType, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(ISOUtcDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))

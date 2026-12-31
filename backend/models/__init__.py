@@ -1,6 +1,6 @@
 from backend.models.base import Base, GUIDType, ISOUtcDateTime
 
-# Domain 1: User & Access Control (7 tables)
+# Domain 1: User & Access Control (10 tables)
 from backend.models.access_control import (
     User,
     Role,
@@ -9,6 +9,9 @@ from backend.models.access_control import (
     RolePermission,
     UserAccessScope,
     UserSecurityState,
+    Tenant,
+    TenantMembership,
+    TenantSourceBinding,
 )
 
 # Domain 2: Source & Intake Management (8 tables)

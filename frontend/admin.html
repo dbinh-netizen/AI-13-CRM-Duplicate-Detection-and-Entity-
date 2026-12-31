@@ -1,0 +1,1392 @@
+<!doctype html>
+<html lang="vi" class="h-full">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quản trị Hệ thống — SongNhat CRM</title>
+  <link rel="icon" type="image/png" href="/assets/songnhat-logo.png" />
+  <script>
+    if (!localStorage.getItem("ai13-w06-bearer-token")) {
+      window.location.replace("/login");
+    }
+  </script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@600;700;800&family=Roboto+Mono:wght@500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+  <style>
+    :root {
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-display: "Plus Jakarta Sans", "Inter", sans-serif;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background:
+        radial-gradient(900px 420px at 90% -10%, rgba(59, 130, 246, 0.08), transparent 60%),
+        radial-gradient(700px 380px at 20% 100%, rgba(99, 102, 241, 0.06), transparent 60%),
+        #f4f7fb;
+      color: #0f172a;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .font-display { font-family: var(--font-display); }
+    .mono { font-family: "Roboto Mono", ui-monospace, monospace; }
+    .tnum { font-variant-numeric: tabular-nums; }
+
+    /* Executive Sapphire Sidebar */
+    .sidebar-bg {
+      background:
+        radial-gradient(320px 260px at 0% 0%, rgba(59, 130, 246, 0.22), transparent 70%),
+        linear-gradient(180deg, #091226 0%, #0d1a36 55%, #0a142a 100%);
+    }
+
+    .nav-btn {
+      transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .nav-btn.active {
+      background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 55%, #0284c7 100%);
+      color: #ffffff;
+      box-shadow: 0 10px 22px -8px rgba(37, 99, 235, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+    }
+
+    /* Elevated Executive Cards */
+    .card {
+      background: rgba(255, 255, 255, 0.96);
+      border: 1px solid rgba(226, 232, 240, 0.95);
+      box-shadow:
+        0 1px 2px rgba(15, 23, 42, 0.03),
+        0 10px 28px -14px rgba(15, 23, 42, 0.09);
+      transition: box-shadow 0.2s ease, transform 0.2s ease;
+    }
+
+    .kpi-card {
+      position: relative;
+      overflow: hidden;
+      background: #ffffff;
+      border: 1px solid rgba(226, 232, 240, 0.95);
+      box-shadow:
+        0 1px 2px rgba(15, 23, 42, 0.03),
+        0 10px 24px -14px rgba(15, 23, 42, 0.10);
+      transition: transform 0.18s ease, box-shadow 0.18s ease;
+    }
+    .kpi-card:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 16px 32px -14px rgba(15, 23, 42, 0.14);
+    }
+
+    /* Refined Inputs */
+    .inp {
+      width: 100%;
+      padding: 0.625rem 0.875rem;
+      border-radius: 0.75rem;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      font-size: 0.8125rem;
+      color: #0f172a;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+    }
+    .inp-icon { padding-left: 2.35rem; }
+    .inp:focus {
+      outline: none;
+      background: #ffffff;
+      border-color: #2563eb;
+      box-shadow: 0 0 0 3.5px rgba(37, 99, 235, 0.14);
+    }
+    .inp::placeholder { color: #94a3b8; }
+
+    .btn-primary {
+      background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 60%, #4f46e5 100%);
+      box-shadow: 0 8px 20px -6px rgba(37, 99, 235, 0.52);
+      transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
+    }
+    .btn-primary:hover {
+      filter: brightness(1.06);
+      transform: translateY(-1px);
+      box-shadow: 0 12px 24px -6px rgba(37, 99, 235, 0.60);
+    }
+
+    .tenant-card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      transition: border-color 0.18s ease, box-shadow 0.18s ease;
+    }
+    .tenant-card:hover {
+      border-color: #bfdbfe;
+      box-shadow: 0 10px 24px -14px rgba(37, 99, 235, 0.22);
+    }
+
+    /* Custom subtle scrollbar */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.4); border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(100, 116, 139, 0.6); }
+  </style>
+</head>
+
+<body class="h-full overflow-hidden">
+  <div class="h-screen flex">
+
+    <!-- ==================== LEFT EXECUTIVE SIDEBAR ==================== -->
+    <aside class="w-64 lg:w-72 shrink-0 sidebar-bg text-slate-200 flex flex-col justify-between border-r border-slate-800/80">
+      <div class="p-5 space-y-6 overflow-y-auto">
+        <!-- Brand Lockup -->
+        <div class="flex items-center gap-3.5 pb-5 border-b border-white/10">
+          <div class="w-12 h-11 rounded-xl bg-white/95 p-1 flex items-center justify-center shadow-lg shadow-slate-950/40 shrink-0 overflow-hidden">
+            <img src="/assets/songnhat-logo.png" alt="Song Nhật" class="w-full h-full object-contain" />
+          </div>
+          <div class="min-w-0">
+            <div class="font-display font-extrabold text-[17px] text-white tracking-tight truncate">SongNhat CRM</div>
+            <div id="sb-role-tag" class="text-[11px] text-sky-300 font-semibold truncate mt-0.5">Cổng Quản trị</div>
+          </div>
+        </div>
+
+        <!-- Navigation -->
+        <nav class="space-y-1.5">
+          <div class="px-3 pb-1.5 text-[10px] font-bold uppercase tracking-widest text-slate-400/90">Quản trị &amp; Tuân thủ RFP</div>
+
+          <button type="button" id="nav-org" onclick="switchTab('org')"
+            class="nav-btn active w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-[13px] font-semibold text-left">
+            <span class="flex items-center gap-3">
+              <i class="fa-solid fa-users-gear w-4 text-center"></i>
+              <span id="nav-org-label">Công ty &amp; Tài khoản</span>
+            </span>
+            <span id="badge-org" class="text-[10px] px-2 py-0.5 rounded-full bg-white/20 font-mono tnum">0</span>
+          </button>
+
+          <button type="button" id="nav-audit" onclick="switchTab('audit')"
+            class="nav-btn w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-[13px] font-medium text-slate-300 hover:bg-white/10 hover:text-white text-left">
+            <span class="flex items-center gap-3">
+              <i class="fa-solid fa-clipboard-list w-4 text-center"></i>
+              <span>Nhật ký Audit (SEC 05)</span>
+            </span>
+            <span id="badge-audit" class="text-[10px] px-2 py-0.5 rounded-full bg-white/10 font-mono tnum">—</span>
+          </button>
+
+          <button type="button" id="nav-retention" onclick="switchTab('retention')"
+            class="nav-btn w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-[13px] font-medium text-slate-300 hover:bg-white/10 hover:text-white text-left">
+            <span class="flex items-center gap-3">
+              <i class="fa-solid fa-scale-balanced w-4 text-center"></i>
+              <span>Lưu trữ &amp; Legal Hold</span>
+            </span>
+            <span id="badge-holds" class="text-[10px] px-2 py-0.5 rounded-full bg-white/10 font-mono tnum">0</span>
+          </button>
+
+          <button type="button" id="nav-ops" onclick="switchTab('ops')"
+            class="nav-btn w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-[13px] font-medium text-slate-300 hover:bg-white/10 hover:text-white text-left">
+            <span class="flex items-center gap-3">
+              <i class="fa-solid fa-heart-pulse w-4 text-center"></i>
+              <span>Vận hành &amp; Chính sách</span>
+            </span>
+          </button>
+        </nav>
+
+        <!-- SEC 01 Isolation Card -->
+        <div class="p-4 rounded-2xl bg-gradient-to-br from-emerald-500/10 to-sky-500/5 border border-emerald-400/20 text-[11px] leading-relaxed space-y-1.5">
+          <div class="font-bold text-emerald-300 flex items-center gap-1.5">
+            <i class="fa-solid fa-shield-halved"></i>Bảo mật RFP SEC 01
+          </div>
+          <p class="text-slate-300/85">
+            Tài khoản Quản trị viên được cách ly hoàn toàn khỏi dữ liệu khách hàng CRM và quyền duyệt gộp/tách thực thể.
+          </p>
+        </div>
+      </div>
+
+      <!-- Bottom Profile Card -->
+      <div class="p-4 border-t border-white/10 bg-slate-950/35">
+        <div class="flex items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <div id="sb-avatar" class="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 text-white font-display font-bold text-xs flex items-center justify-center shadow shrink-0">
+              AD
+            </div>
+            <div class="min-w-0">
+              <div id="sb-user-name" class="text-xs font-bold text-white truncate">Đang tải...</div>
+              <div id="sb-user-meta" class="text-[11px] text-slate-400 truncate">ADMINISTRATOR</div>
+            </div>
+          </div>
+          <button type="button" onclick="logout()" title="Đăng xuất"
+            class="w-9 h-9 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/30 text-rose-300 flex items-center justify-center transition shrink-0">
+            <i class="fa-solid fa-right-from-bracket text-xs"></i>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ==================== MAIN CONTENT AREA ==================== -->
+    <div class="flex-1 flex flex-col min-w-0 overflow-hidden">
+
+      <!-- Crisp Top Header -->
+      <header class="bg-white/90 backdrop-blur-md border-b border-slate-200/90 px-6 lg:px-8 py-4 flex flex-wrap items-center justify-between gap-3 shrink-0 z-10">
+        <div>
+          <div class="flex items-center gap-2.5">
+            <h1 id="page-title" class="font-display text-xl font-extrabold text-slate-900 tracking-tight">Quản lý Công ty &amp; Tài khoản</h1>
+            <span class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>Live DB
+            </span>
+          </div>
+          <p id="page-subtitle" class="text-xs text-slate-500 mt-0.5">Phân quyền tối thiểu, cấp phát tài khoản &amp; thu hồi JWT tức thì (RFP SEC 01–02)</p>
+        </div>
+        <div class="flex items-center gap-2.5">
+          <span id="hdr-scope-pill" class="px-3.5 py-1.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200/80">
+            PLATFORM
+          </span>
+          <button type="button" onclick="refreshCurrentTab()"
+            class="px-3.5 py-1.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold flex items-center gap-1.5 shadow-sm transition">
+            <i class="fa-solid fa-rotate text-[11px] text-blue-600"></i>Làm mới
+          </button>
+        </div>
+      </header>
+
+      <!-- Scrollable Workspace -->
+      <main class="flex-1 overflow-y-auto p-6 lg:p-8 space-y-6">
+
+        <!-- Toast / Alert -->
+        <div id="alert-box" class="hidden p-3.5 rounded-2xl text-xs font-medium flex items-center justify-between gap-3 shadow-sm"></div>
+
+        <!-- One-time Temp Password Banner -->
+        <div id="temp-pw-banner" class="hidden p-4 rounded-2xl bg-gradient-to-r from-amber-50 to-orange-50/70 border border-amber-300 text-amber-950 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+          <div class="flex items-start gap-3 text-xs">
+            <div class="w-9 h-9 rounded-xl bg-amber-400/25 text-amber-700 flex items-center justify-center shrink-0">
+              <i class="fa-solid fa-key text-sm"></i>
+            </div>
+            <div class="space-y-1">
+              <div class="font-bold text-amber-900">Mật khẩu tạm (chỉ hiển thị 1 lần — bắt buộc đổi ngay lần đăng nhập đầu)</div>
+              <div>
+                Tài khoản: <strong id="tpw-user" class="mono text-slate-900"></strong> ·
+                Mật khẩu tạm: <code id="tpw-val" class="mono px-2.5 py-0.5 rounded-lg bg-white border border-amber-300 text-amber-900 font-bold select-all"></code>
+              </div>
+            </div>
+          </div>
+          <div class="flex items-center gap-2">
+            <button type="button" onclick="copyTempPw()" class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-semibold text-xs shadow-sm transition">
+              <i class="fa-regular fa-copy mr-1.5"></i>Copy mật khẩu
+            </button>
+            <button type="button" onclick="document.getElementById('temp-pw-banner').classList.add('hidden')" class="px-3 py-2 rounded-xl bg-white hover:bg-amber-100 text-amber-900 text-xs font-semibold border border-amber-200 transition">
+              Đóng
+            </button>
+          </div>
+        </div>
+
+        <!-- ================================================================ -->
+        <!-- TAB 1: ORGANIZATION & ACCOUNTS (SEC 01 - SEC 02)                 -->
+        <!-- ================================================================ -->
+        <section id="tab-org" class="space-y-6">
+          <!-- Premium KPI Row -->
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-5">
+            <div class="kpi-card rounded-2xl p-5">
+              <div class="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-blue-500 to-cyan-400"></div>
+              <div class="flex items-center justify-between">
+                <div>
+                  <div id="kpi-1-label" class="text-xs font-semibold text-slate-500 uppercase tracking-wide">Công ty (Tenant)</div>
+                  <div id="kpi-1-val" class="font-display text-3xl font-extrabold text-slate-900 tnum mt-1.5">0</div>
+                </div>
+                <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-500/15 to-cyan-500/10 text-blue-600 flex items-center justify-center">
+                  <i class="fa-solid fa-building text-lg"></i>
+                </div>
+              </div>
+            </div>
+
+            <div class="kpi-card rounded-2xl p-5">
+              <div class="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-emerald-500 to-teal-400"></div>
+              <div class="flex items-center justify-between">
+                <div>
+                  <div id="kpi-2-label" class="text-xs font-semibold text-slate-500 uppercase tracking-wide">Admin phụ hoạt động</div>
+                  <div id="kpi-2-val" class="font-display text-3xl font-extrabold text-emerald-600 tnum mt-1.5">0</div>
+                </div>
+                <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-500/15 to-teal-500/10 text-emerald-600 flex items-center justify-center">
+                  <i class="fa-solid fa-user-shield text-lg"></i>
+                </div>
+              </div>
+            </div>
+
+            <div class="kpi-card rounded-2xl p-5">
+              <div class="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-indigo-500 to-violet-400"></div>
+              <div class="flex items-center justify-between">
+                <div>
+                  <div id="kpi-3-label" class="text-xs font-semibold text-slate-500 uppercase tracking-wide">Tổng nhân sự hệ thống</div>
+                  <div id="kpi-3-val" class="font-display text-3xl font-extrabold text-indigo-600 tnum mt-1.5">0</div>
+                </div>
+                <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-indigo-500/15 to-violet-500/10 text-indigo-600 flex items-center justify-center">
+                  <i class="fa-solid fa-users text-lg"></i>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- MAIN ADMIN PANEL -->
+          <div id="main-admin-panel" class="hidden grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+            <!-- Form Card -->
+            <div class="xl:col-span-4 card rounded-2xl p-6 space-y-5">
+              <div class="flex items-start gap-3">
+                <div class="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                  <i class="fa-solid fa-crown text-base"></i>
+                </div>
+                <div>
+                  <h2 class="font-display text-base font-bold text-slate-900">Tạo Công ty &amp; Admin phụ</h2>
+                  <p class="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                    Tự cấp 3 nguồn CRM độc lập (<code class="mono text-blue-600">CRM_A/B/C</code>) và sinh mật khẩu tạm bắt buộc đổi lần đầu.
+                  </p>
+                </div>
+              </div>
+
+              <form onsubmit="createTenant(event)" autocomplete="off" class="space-y-3.5">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Mã công ty *</label>
+                  <div class="relative">
+                    <i class="fa-solid fa-hashtag text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+                    <input id="t-code" required placeholder="VD: COMP_C" class="inp inp-icon mono uppercase" />
+                  </div>
+                </div>
+
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Tên công ty *</label>
+                  <div class="relative">
+                    <i class="fa-regular fa-building text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+                    <input id="t-name" required placeholder="VD: Công ty TNHH Song Nhật C" class="inp inp-icon" />
+                  </div>
+                </div>
+
+                <div class="pt-3 border-t border-slate-100 space-y-3">
+                  <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Thông tin Admin phụ</div>
+                  <div class="relative">
+                    <i class="fa-regular fa-user text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+                    <input id="t-admin-user" required autocomplete="off" placeholder="Username Admin phụ (vd: admin_c)" class="inp inp-icon" />
+                  </div>
+                  <div class="relative">
+                    <i class="fa-regular fa-envelope text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+                    <input id="t-admin-email" type="email" required autocomplete="off" placeholder="Email riêng của Admin phụ (vd: admin@songnhat.com.vn)" class="inp inp-icon" />
+                  </div>
+                  <div class="relative">
+                    <i class="fa-regular fa-id-card text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+                    <input id="t-admin-name" required autocomplete="off" placeholder="Họ tên Admin phụ" class="inp inp-icon" />
+                  </div>
+                  <div class="relative">
+                    <i class="fa-solid fa-key text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+                    <input id="t-admin-pw" type="password" autocomplete="new-password" placeholder="Mật khẩu tạm (để trống tự sinh)" class="inp inp-icon" />
+                  </div>
+                </div>
+
+                <button type="submit" class="btn-primary w-full py-2.5 rounded-xl text-white font-semibold text-sm flex items-center justify-center gap-2">
+                  <i class="fa-solid fa-plus text-xs"></i>Tạo Công ty &amp; Cấp Admin phụ
+                </button>
+              </form>
+            </div>
+
+            <!-- List Card -->
+            <div class="xl:col-span-8 card rounded-2xl p-6 space-y-4">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 class="font-display text-base font-bold text-slate-900">Danh sách Công ty (Tenants) &amp; Admin phụ</h2>
+                  <p class="text-xs text-slate-500 mt-0.5">Mỗi công ty sở hữu kho bản ghi &amp; nguồn CRM tách biệt hoàn toàn (SEC 03)</p>
+                </div>
+                <div class="relative w-full sm:w-60">
+                  <i class="fa-solid fa-magnifying-glass text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+                  <input id="tenant-search" type="text" oninput="renderTenantsList()" placeholder="Tìm công ty, admin..."
+                    class="inp inp-icon !py-1.5 text-xs" />
+                </div>
+              </div>
+              <div id="tenants-list" class="space-y-3.5"></div>
+            </div>
+          </div>
+
+          <!-- SUB-ADMIN PANEL -->
+          <div id="sub-admin-panel" class="hidden grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+            <div class="xl:col-span-4 card rounded-2xl p-6 space-y-5">
+              <div class="flex items-start gap-3">
+                <div class="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+                  <i class="fa-solid fa-user-plus text-base"></i>
+                </div>
+                <div>
+                  <h2 class="font-display text-base font-bold text-slate-900">Cấp tài khoản nhân sự</h2>
+                  <p class="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                    Tự động gắn vào nguồn CRM riêng của công ty bạn (SEC 01 &amp; SEC 03).
+                  </p>
+                </div>
+              </div>
+
+              <form onsubmit="createCompanyUser(event)" autocomplete="off" class="space-y-3.5">
+                <div class="relative">
+                  <i class="fa-regular fa-user text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+                  <input id="u-user" required autocomplete="off" placeholder="Tên đăng nhập (vd: steward_02)" class="inp inp-icon" />
+                </div>
+                <div class="relative">
+                  <i class="fa-regular fa-envelope text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+                  <input id="u-email" type="email" required autocomplete="off" placeholder="Email làm việc riêng của nhân sự (vd: an.nguyen@songnhat.com.vn)" class="inp inp-icon" />
+                </div>
+                <div class="relative">
+                  <i class="fa-regular fa-id-card text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+                  <input id="u-name" required autocomplete="off" placeholder="Họ và tên nhân sự" class="inp inp-icon" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Vai trò (Role)</label>
+                  <select id="u-role" class="inp">
+                    <option value="DATA_STEWARD">DATA_STEWARD — Rà soát &amp; Đề xuất (Maker)</option>
+                    <option value="APPROVER">APPROVER — Phê duyệt Độc lập (Checker)</option>
+                    <option value="AUDITOR">AUDITOR — Kiểm toán (Chỉ xem)</option>
+                  </select>
+                </div>
+                <label class="flex items-center gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs text-slate-700 cursor-pointer hover:bg-blue-50/40 transition">
+                  <input id="u-can-export" type="checkbox" class="rounded border-slate-300 text-blue-600" />
+                  <span>Cho phép xuất Crosswalk CSV/PDF (<code class="mono text-blue-700">can_export</code>)</span>
+                </label>
+                <div class="relative">
+                  <i class="fa-solid fa-key text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+                  <input id="u-pw" type="password" autocomplete="new-password" placeholder="Mật khẩu tạm (để trống tự sinh)" class="inp inp-icon" />
+                </div>
+                <button type="submit" class="btn-primary w-full py-2.5 rounded-xl text-white font-semibold text-sm flex items-center justify-center gap-2">
+                  <i class="fa-solid fa-user-check text-xs"></i>Tạo tài khoản nhân sự
+                </button>
+              </form>
+            </div>
+
+            <div class="xl:col-span-8 card rounded-2xl p-6 space-y-4">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 class="font-display text-base font-bold text-slate-900">Nhân sự thuộc Công ty bạn</h2>
+                  <p class="text-xs text-slate-500 mt-0.5">Thu hồi quyền có hiệu lực tức thì trên toàn bộ phiên JWT (SEC 02)</p>
+                </div>
+                <div class="relative w-full sm:w-56">
+                  <i class="fa-solid fa-magnifying-glass text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+                  <input id="user-search" type="text" oninput="renderCompanyUsersTable()" placeholder="Tìm nhân sự, email..."
+                    class="inp inp-icon !py-1.5 text-xs" />
+                </div>
+              </div>
+              <div class="overflow-x-auto rounded-xl border border-slate-200/80">
+                <table class="w-full text-xs text-left">
+                  <thead class="text-[11px] uppercase text-slate-500 border-b border-slate-200 bg-slate-50/90">
+                    <tr>
+                      <th class="py-3 px-4">Nhân sự</th>
+                      <th class="py-3 px-3">Vai trò</th>
+                      <th class="py-3 px-3">Trạng thái</th>
+                      <th class="py-3 px-4 text-right">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody id="company-users-tbody" class="divide-y divide-slate-100 bg-white"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================================================================ -->
+        <!-- TAB 2: IMMUTABLE AUDIT TRAIL (SEC 05)                            -->
+        <!-- ================================================================ -->
+        <section id="tab-audit" class="hidden space-y-5">
+          <div class="card rounded-2xl p-5 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-2.5">
+              <select id="audit-action-filter" onchange="loadAuditEvents()" class="inp !w-auto text-xs font-semibold">
+                <option value="ALL">Tất cả hành động</option>
+                <option value="LOGIN">LOGIN</option>
+                <option value="CREATE">CREATE</option>
+                <option value="UPDATE">UPDATE</option>
+                <option value="REVOKE">REVOKE</option>
+                <option value="HOLD">HOLD</option>
+                <option value="DELETE">DELETE</option>
+                <option value="APPROVE">APPROVE</option>
+                <option value="EXPORT">EXPORT</option>
+              </select>
+              <div class="relative">
+                <i class="fa-solid fa-magnifying-glass text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+                <input id="audit-search" type="text" placeholder="Tìm actor, loại sự kiện, target..."
+                  onkeydown="if(event.key==='Enter') loadAuditEvents()" class="inp inp-icon !w-64 text-xs" />
+              </div>
+              <button type="button" onclick="loadAuditEvents()" class="btn-primary px-4 py-2 rounded-xl text-white text-xs font-semibold">
+                Lọc
+              </button>
+            </div>
+            <div class="flex items-center gap-2.5">
+              <span id="audit-chain-badge" class="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                <i class="fa-solid fa-link mr-1"></i>SHA-256 Chain Verified
+              </span>
+              <span id="audit-total-pill" class="text-xs text-slate-500 font-mono">0 events</span>
+            </div>
+          </div>
+
+          <div class="card rounded-2xl overflow-hidden">
+            <div class="overflow-x-auto">
+              <table class="w-full text-xs text-left">
+                <thead class="text-[11px] uppercase text-slate-500 bg-slate-50 border-b border-slate-200">
+                  <tr>
+                    <th class="py-3 px-4">Thời gian (UTC)</th>
+                    <th class="py-3 px-3">Action</th>
+                    <th class="py-3 px-3">Actor</th>
+                    <th class="py-3 px-3">Sự kiện &amp; Đối tượng</th>
+                    <th class="py-3 px-4">Hash (SHA-256)</th>
+                  </tr>
+                </thead>
+                <tbody id="audit-tbody" class="divide-y divide-slate-100"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================================================================ -->
+        <!-- TAB 3: RETENTION, LEGAL HOLDS & DELETION LEDGER (SEC 06)         -->
+        <!-- ================================================================ -->
+        <section id="tab-retention" class="hidden space-y-6">
+          <div class="card rounded-2xl p-6 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 class="font-display text-base font-bold text-slate-900">Chính sách Lưu trữ Dữ liệu (SEC 06 &amp; Annex C)</h2>
+                <p class="text-xs text-slate-500 mt-0.5">Mặc định Annex C: 90 ngày cho raw batches/undecided features, 365 ngày cho approved mappings &amp; audit.</p>
+              </div>
+              <span class="mono text-[11px] px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 font-medium">retention_policies</span>
+            </div>
+            <div class="overflow-x-auto rounded-xl border border-slate-200/80">
+              <table class="w-full text-xs text-left">
+                <thead class="text-[11px] uppercase text-slate-500 bg-slate-50 border-b border-slate-200">
+                  <tr>
+                    <th class="py-2.5 px-4">Tên chính sách</th>
+                    <th class="py-2.5 px-3">Bảng mục tiêu</th>
+                    <th class="py-2.5 px-3">Thời hạn (ngày)</th>
+                    <th class="py-2.5 px-3">Hành động hết hạn</th>
+                    <th class="py-2.5 px-3">Trạng thái</th>
+                    <th class="py-2.5 px-4 text-right">Cập nhật</th>
+                  </tr>
+                </thead>
+                <tbody id="retention-tbody" class="divide-y divide-slate-100 bg-white"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Main Admin Read-only Notice for Legal Hold & Deletion Ledger -->
+          <div id="platform-retention-note" class="hidden p-4 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs flex items-center gap-2.5">
+            <i class="fa-solid fa-circle-info text-indigo-600 shrink-0"></i>
+            <span><strong>Phân tách quyền (SEC 01 / SEC 03):</strong> Admin Chính chỉ cấu hình <strong>Chính sách Lưu trữ hệ thống</strong> và giám sát tuân thủ (chỉ xem). Việc tạo/giải phóng <strong>Legal Hold</strong> và ghi <strong>Sổ cái Xóa</strong> thuộc thẩm quyền <strong>Admin phụ</strong> của từng công ty.</span>
+          </div>
+
+          <div class="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+            <div id="lh-form-card" class="xl:col-span-4 card rounded-2xl p-6 space-y-4">
+              <div>
+                <h2 class="font-display text-base font-bold text-slate-900">Tạo Legal Hold (SEC 06)</h2>
+                <p class="text-xs text-slate-500 mt-0.5">Bắt buộc có Owner và ngày rà soát (Review Date). Tự động chặn xóa trên bản ghi bị hold.</p>
+              </div>
+              <form onsubmit="createLegalHold(event)" class="space-y-3">
+                <input id="lh-code" required placeholder="Mã Hold (vd: HOLD-2026-001)" class="inp mono uppercase" />
+                <select id="lh-table" class="inp">
+                  <option value="canonical_entities">canonical_entities</option>
+                  <option value="source_records">source_records</option>
+                  <option value="import_batches">import_batches</option>
+                  <option value="export_jobs">export_jobs</option>
+                </select>
+                <input id="lh-record-id" required placeholder="ID bản ghi mục tiêu" class="inp mono" />
+                <div>
+                  <label class="block text-xs font-semibold text-slate-700 mb-1">Ngày rà soát (Review Date) *</label>
+                  <input id="lh-review-date" type="date" required class="inp" />
+                </div>
+                <textarea id="lh-reason" rows="2" required minlength="5" placeholder="Lý do tạm giữ pháp lý / kiểm toán (tối thiểu 5 ký tự)..." class="inp"></textarea>
+                <button type="submit" class="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-semibold text-xs shadow-sm transition">
+                  <i class="fa-solid fa-gavel mr-1.5"></i>Kích hoạt Legal Hold
+                </button>
+              </form>
+            </div>
+
+            <div id="lh-table-card" class="xl:col-span-8 card rounded-2xl p-6 space-y-4">
+              <h2 class="font-display text-base font-bold text-slate-900">Danh sách Legal Holds</h2>
+              <div class="overflow-x-auto rounded-xl border border-slate-200/80">
+                <table class="w-full text-xs text-left">
+                  <thead class="text-[11px] uppercase text-slate-500 bg-slate-50 border-b border-slate-200">
+                    <tr>
+                      <th class="py-2.5 px-4">Mã Hold</th>
+                      <th class="py-2.5 px-3">Phạm vi</th>
+                      <th class="py-2.5 px-3">Owner &amp; Review Date</th>
+                      <th class="py-2.5 px-3">Trạng thái</th>
+                      <th class="py-2.5 px-4 text-right">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody id="holds-tbody" class="divide-y divide-slate-100 bg-white"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+            <div id="dl-form-card" class="xl:col-span-4 card rounded-2xl p-6 space-y-4">
+              <div>
+                <h2 class="font-display text-base font-bold text-slate-900">Ghi nhận Sổ cái Xóa (VN PDPL)</h2>
+                <p class="text-xs text-slate-500 mt-0.5">Phân biệt Correction / Legal Erasure / Business Decision để áp dụng lại khi Restore (SEC 06).</p>
+              </div>
+              <form onsubmit="createDeletionEntry(event)" class="space-y-3">
+                <select id="dl-table" class="inp">
+                  <option value="source_records">source_records</option>
+                  <option value="canonical_entities">canonical_entities</option>
+                  <option value="import_batches">import_batches</option>
+                </select>
+                <input id="dl-record-id" required placeholder="ID bản ghi cần xóa" class="inp mono" />
+                <input id="dl-requested-by" required placeholder="Người yêu cầu (vd: Data Owner / Khách hàng)" class="inp" />
+                <select id="dl-category" class="inp">
+                  <option value="LEGAL_ERASURE">LEGAL_ERASURE (Xóa theo VN PDPL)</option>
+                  <option value="CORRECTION">CORRECTION (Hiệu chỉnh dữ liệu)</option>
+                  <option value="BUSINESS_DECISION">BUSINESS_DECISION (Quyết định nghiệp vụ)</option>
+                </select>
+                <textarea id="dl-reason" rows="2" required minlength="5" placeholder="Căn cứ pháp lý / lý do xóa (tối thiểu 5 ký tự)..." class="inp"></textarea>
+                <button type="submit" class="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs shadow-sm transition">
+                  <i class="fa-solid fa-book-skull mr-1.5"></i>Ghi vào Deletion Ledger
+                </button>
+              </form>
+            </div>
+
+            <div id="dl-table-card" class="xl:col-span-8 card rounded-2xl p-6 space-y-4">
+              <h2 class="font-display text-base font-bold text-slate-900">Deletion Ledger (VN_PDPL_91_2025_QH15)</h2>
+              <div class="overflow-x-auto rounded-xl border border-slate-200/80">
+                <table class="w-full text-xs text-left">
+                  <thead class="text-[11px] uppercase text-slate-500 bg-slate-50 border-b border-slate-200">
+                    <tr>
+                      <th class="py-2.5 px-4">Bảng &amp; Bản ghi</th>
+                      <th class="py-2.5 px-3">Phân loại &amp; Quy định</th>
+                      <th class="py-2.5 px-3">Người duyệt / Lý do</th>
+                      <th class="py-2.5 px-4">Reapply sau Restore</th>
+                    </tr>
+                  </thead>
+                  <tbody id="deletion-tbody" class="divide-y divide-slate-100 bg-white"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================================================================ -->
+        <!-- TAB 4: OPERATIONS, FRESHNESS & POLICY VERSIONS (SEC 07 / DAT 08) -->
+        <!-- ================================================================ -->
+        <section id="tab-ops" class="hidden space-y-6">
+          <div class="card rounded-2xl p-6 space-y-4">
+            <div>
+              <h2 class="font-display text-base font-bold text-slate-900">Độ tươi Dữ liệu Nguồn CRM (DAT 08)</h2>
+              <p class="text-xs text-slate-500 mt-0.5">Tự động cảnh báo <strong class="text-amber-600">STALE</strong> khi thời điểm trích xuất vượt quá 2 ngày làm việc.</p>
+            </div>
+            <div class="overflow-x-auto rounded-xl border border-slate-200/80">
+              <table class="w-full text-xs text-left">
+                <thead class="text-[11px] uppercase text-slate-500 bg-slate-50 border-b border-slate-200">
+                  <tr>
+                    <th class="py-2.5 px-4">Nguồn CRM</th>
+                    <th class="py-2.5 px-3">Entity Pool</th>
+                    <th class="py-2.5 px-3">Batch gần nhất</th>
+                    <th class="py-2.5 px-3">Hợp lệ / Quarantine</th>
+                    <th class="py-2.5 px-4">Độ tươi (DAT 08)</th>
+                  </tr>
+                </thead>
+                <tbody id="ops-sources-tbody" class="divide-y divide-slate-100 bg-white"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 xl:grid-cols-2 gap-6">
+            <div class="card rounded-2xl p-6 space-y-4">
+              <div>
+                <h2 class="font-display text-base font-bold text-slate-900">Phiên chạy Đối chiếu &amp; Trần 200k (MAT 08)</h2>
+                <p class="text-xs text-slate-500 mt-0.5">Phát hiện các run bị HELD hoặc vượt trần candidate pairs.</p>
+              </div>
+              <div class="overflow-x-auto rounded-xl border border-slate-200/80">
+                <table class="w-full text-xs text-left">
+                  <thead class="text-[11px] uppercase text-slate-500 bg-slate-50 border-b border-slate-200">
+                    <tr>
+                      <th class="py-2.5 px-3">Run Code</th>
+                      <th class="py-2.5 px-3">Pool</th>
+                      <th class="py-2.5 px-3">Trạng thái</th>
+                      <th class="py-2.5 px-3">Ceiling</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ops-runs-tbody" class="divide-y divide-slate-100 bg-white"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="space-y-6">
+              <div class="card rounded-2xl p-6 space-y-3">
+                <h2 class="font-display text-base font-bold text-slate-900">Phiên bản Chính sách Chuẩn hóa (SEC 07)</h2>
+                <div id="ops-policies-list" class="space-y-2 text-xs"></div>
+              </div>
+              <div class="card rounded-2xl p-6 space-y-3">
+                <h2 class="font-display text-base font-bold text-slate-900">Giám sát Export Jobs (REV 07 — Metadata)</h2>
+                <div id="ops-exports-list" class="space-y-2 text-xs"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+      </main>
+    </div>
+  </div>
+
+  <script>
+    const TOKEN_KEY = "ai13-w06-bearer-token";
+    let CURRENT_ME = null;
+    let CURRENT_TAB = "org";
+    let TENANTS_CACHE = [];
+    let USERS_CACHE = [];
+
+    function token() { return localStorage.getItem(TOKEN_KEY) || ""; }
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+    }
+
+    function initials(text) {
+      const parts = String(text || "?").trim().split(/[\s_-]+/).filter(Boolean);
+      return ((parts[0]?.[0] || "") + (parts[1]?.[0] || parts[0]?.[1] || "")).toUpperCase() || "?";
+    }
+
+    function fmtDate(iso) {
+      if (!iso) return "—";
+      try { return new Date(iso).toLocaleString("vi-VN", { hour12: false }); }
+      catch (_) { return iso; }
+    }
+
+    function showAlert(msg, type = "ok") {
+      const el = document.getElementById("alert-box");
+      el.className = type === "err"
+        ? "p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-center justify-between gap-3 shadow-sm"
+        : "p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium flex items-center justify-between gap-3 shadow-sm";
+      el.innerHTML = `<span><i class="fa-solid ${type === "err" ? "fa-circle-exclamation" : "fa-circle-check"} mr-1.5"></i>${esc(msg)}</span>
+        <button onclick="this.parentElement.classList.add('hidden')" class="opacity-60 hover:opacity-100"><i class="fa-solid fa-xmark"></i></button>`;
+      el.classList.remove("hidden");
+    }
+
+    function showTempPw(username, pw) {
+      document.getElementById("tpw-user").textContent = username;
+      document.getElementById("tpw-val").textContent = pw;
+      document.getElementById("temp-pw-banner").classList.remove("hidden");
+    }
+
+    function copyTempPw() {
+      navigator.clipboard.writeText(document.getElementById("tpw-val").textContent);
+      showAlert("Đã copy mật khẩu tạm vào clipboard.");
+    }
+
+    async function api(path, opts = {}) {
+      const headers = Object.assign({ Authorization: `Bearer ${token()}` }, opts.headers || {});
+      if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+      const res = await fetch(path, { ...opts, headers });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        localStorage.removeItem(TOKEN_KEY);
+        window.location.replace("/login");
+        throw new Error("Phiên đăng nhập hết hạn.");
+      }
+      if (!res.ok) {
+        let msg = "";
+        if (typeof data.detail === "string") {
+          msg = data.detail;
+        } else if (Array.isArray(data.detail) && data.detail.length) {
+          msg = data.detail.map((d) => {
+            const field = Array.isArray(d.loc) ? d.loc[d.loc.length - 1] : "";
+            return field ? `${field}: ${d.msg}` : d.msg;
+          }).join(" · ");
+        } else if (data.detail && data.detail.message) {
+          msg = data.detail.message;
+        }
+        throw new Error(msg || `HTTP ${res.status}`);
+      }
+      return data;
+    }
+
+    async function logout() {
+      try { await fetch("/api/auth/logout", { method: "POST", headers: { Authorization: `Bearer ${token()}` } }); } catch (_) {}
+      localStorage.removeItem(TOKEN_KEY);
+      window.location.replace("/login");
+    }
+
+    const TAB_META = {
+      org: ["Quản lý Công ty & Tài khoản", "Phân quyền tối thiểu, cấp phát tài khoản & thu hồi JWT tức thì (RFP SEC 01–02)"],
+      audit: ["Nhật ký Kiểm toán Bất biến (Audit Trail)", "Bản ghi append-only có chuỗi băm SHA-256 phục vụ kiểm toán (RFP SEC 05)"],
+      retention: ["Chính sách Lưu trữ, Legal Holds & Deletion Ledger", "Quản trị vòng đời dữ liệu, lệnh tạm giữ pháp lý và sổ cái xóa VN PDPL 91/2025/QH15 (SEC 06)"],
+      ops: ["Giám sát Vận hành & Phiên bản Chính sách", "Độ tươi nguồn CRM (DAT 08), trần 200k cặp đối chiếu (MAT 08) & Change Control (SEC 07)"],
+    };
+
+    function switchTab(tab) {
+      CURRENT_TAB = tab;
+      ["org", "audit", "retention", "ops"].forEach((t) => {
+        document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== tab);
+        const btn = document.getElementById(`nav-${t}`);
+        btn.className = t === tab
+          ? "nav-btn active w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-[13px] font-semibold text-left"
+          : "nav-btn w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-[13px] font-medium text-slate-300 hover:bg-white/10 hover:text-white text-left";
+      });
+      document.getElementById("page-title").textContent = TAB_META[tab][0];
+      document.getElementById("page-subtitle").textContent = TAB_META[tab][1];
+      refreshCurrentTab();
+    }
+
+    async function refreshCurrentTab() {
+      try {
+        if (CURRENT_TAB === "org") {
+          if (CURRENT_ME.is_platform_admin) await loadTenants();
+          else await loadCompanyUsers();
+        } else if (CURRENT_TAB === "audit") {
+          await loadAuditEvents();
+        } else if (CURRENT_TAB === "retention") {
+          await loadGovernanceRetention();
+        } else if (CURRENT_TAB === "ops") {
+          await loadOperations();
+        }
+      } catch (err) {
+        showAlert(err.message, "err");
+      }
+    }
+
+    // ==================== TAB 1: ORG & USERS ====================
+    async function loadTenants() {
+      TENANTS_CACHE = await api("/api/admin/tenants");
+      document.getElementById("kpi-1-val").textContent = TENANTS_CACHE.length;
+      document.getElementById("badge-org").textContent = TENANTS_CACHE.length;
+      let activeAdmins = 0, totalUsers = 0;
+      TENANTS_CACHE.forEach((t) => {
+        totalUsers += Number(t.total_users ?? t.user_count ?? 0);
+        (t.sub_admins || []).forEach((a) => { if (!a.is_revoked && a.status === "ACTIVE") activeAdmins++; });
+      });
+      document.getElementById("kpi-2-val").textContent = activeAdmins;
+      document.getElementById("kpi-3-val").textContent = totalUsers;
+      renderTenantsList();
+    }
+
+    function renderTenantsList() {
+      const q = (document.getElementById("tenant-search")?.value || "").trim().toLowerCase();
+      const filtered = q
+        ? TENANTS_CACHE.filter((t) =>
+            t.tenant_code.toLowerCase().includes(q) ||
+            t.tenant_name.toLowerCase().includes(q) ||
+            (t.sub_admins || []).some((a) => a.username.toLowerCase().includes(q) || a.email.toLowerCase().includes(q))
+          )
+        : TENANTS_CACHE;
+
+      const wrap = document.getElementById("tenants-list");
+      if (!filtered.length) {
+        wrap.innerHTML = `<div class="p-8 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-2xl">Không tìm thấy công ty nào.</div>`;
+        return;
+      }
+
+      const chipColor = (code) =>
+        code.endsWith("CRM_A") ? "bg-blue-50 text-blue-700 border-blue-200/80"
+        : code.endsWith("CRM_B") ? "bg-indigo-50 text-indigo-700 border-indigo-200/80"
+        : "bg-emerald-50 text-emerald-700 border-emerald-200/80";
+
+      wrap.innerHTML = filtered.map((t) => {
+        const count = Number(t.total_users ?? t.user_count ?? 0);
+        const adminsHtml = (t.sub_admins || []).map((a) => `
+          <div class="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-slate-50/90 border border-slate-200/70 text-xs">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-slate-700 to-slate-900 text-white font-bold text-[11px] flex items-center justify-center shrink-0">
+                ${esc(initials(a.full_name || a.username))}
+              </div>
+              <div class="min-w-0">
+                <div class="font-bold text-slate-900 truncate">${esc(a.username)} <span class="font-normal text-slate-500">· ${esc(a.full_name)}</span></div>
+                <div class="text-[11px] text-slate-500 truncate">${esc(a.email)}</div>
+              </div>
+            </div>
+            <div class="flex items-center gap-1.5">
+              ${a.is_revoked
+                ? `<span class="px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-700 font-bold text-[10px]">REVOKED</span>
+                   <button onclick="reactivateUser('${a.user_id}', '${esc(a.username)}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] transition">Khôi phục</button>`
+                : (a.must_change_password
+                    ? `<span class="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold text-[10px]">ĐỢI ĐỔI MK</span>`
+                    : `<span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-bold text-[10px]">ACTIVE</span>`) +
+                  `<button onclick="resetPw('${a.user_id}', '${esc(a.username)}')" class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-semibold text-[11px] transition">Reset MK</button>
+                   <button onclick="revokeUser('${a.user_id}', '${esc(a.username)}')" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-semibold text-[11px] transition">Thu hồi</button>`
+              }
+            </div>
+          </div>
+        `).join("");
+
+        return `
+          <div class="tenant-card p-4 sm:p-5 rounded-2xl space-y-3.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white font-display font-bold text-xs flex items-center justify-center shadow-sm">
+                  ${esc(initials(t.tenant_code))}
+                </div>
+                <div>
+                  <div class="flex items-center gap-2">
+                    <span class="font-display font-bold text-slate-900 text-sm">${esc(t.tenant_name)}</span>
+                    <span class="mono px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200/80 text-[10px] font-bold">${esc(t.tenant_code)}</span>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-1.5 mt-1">
+                    ${(t.source_systems || []).map((s) => `<span class="mono px-2 py-0.5 rounded-md border text-[10px] font-medium ${chipColor(s)}">${esc(s)}</span>`).join("")}
+                  </div>
+                </div>
+              </div>
+              <span class="px-3 py-1 rounded-full bg-slate-100 text-slate-700 text-xs font-semibold tnum">
+                <i class="fa-solid fa-users text-slate-400 mr-1.5 text-[10px]"></i>${count} nhân sự
+              </span>
+            </div>
+            <div class="space-y-2">${adminsHtml}</div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    async function createTenant(e) {
+      e.preventDefault();
+      try {
+        const res = await api("/api/admin/tenants", {
+          method: "POST",
+          body: JSON.stringify({
+            tenant_code: document.getElementById("t-code").value.trim().toUpperCase(),
+            tenant_name: document.getElementById("t-name").value.trim(),
+            admin_username: document.getElementById("t-admin-user").value.trim(),
+            admin_email: document.getElementById("t-admin-email").value.trim(),
+            admin_full_name: document.getElementById("t-admin-name").value.trim(),
+            admin_password: document.getElementById("t-admin-pw").value || null,
+          }),
+        });
+        e.target.reset();
+        showTempPw(res.sub_admin.username, res.sub_admin.temporary_password);
+        showAlert(`Đã tạo công ty ${res.tenant_code} và cấp Admin phụ '${res.sub_admin.username}'.`);
+        await loadTenants();
+      } catch (err) { showAlert(err.message, "err"); }
+    }
+
+    async function loadCompanyUsers() {
+      USERS_CACHE = await api("/api/admin/users");
+      document.getElementById("kpi-1-label").textContent = "Nhân sự trong công ty";
+      document.getElementById("kpi-2-label").textContent = "Data Steward (Maker)";
+      document.getElementById("kpi-3-label").textContent = "Approver (Checker)";
+      document.getElementById("kpi-1-val").textContent = USERS_CACHE.length;
+      document.getElementById("badge-org").textContent = USERS_CACHE.length;
+      document.getElementById("kpi-2-val").textContent = USERS_CACHE.filter((u) => (u.roles || []).includes("DATA_STEWARD")).length;
+      document.getElementById("kpi-3-val").textContent = USERS_CACHE.filter((u) => (u.roles || []).includes("APPROVER")).length;
+      renderCompanyUsersTable();
+    }
+
+    function renderCompanyUsersTable() {
+      const q = (document.getElementById("user-search")?.value || "").trim().toLowerCase();
+      const filtered = q
+        ? USERS_CACHE.filter((u) =>
+            u.username.toLowerCase().includes(q) ||
+            (u.full_name || "").toLowerCase().includes(q) ||
+            (u.email || "").toLowerCase().includes(q)
+          )
+        : USERS_CACHE;
+
+      const tbody = document.getElementById("company-users-tbody");
+      if (!filtered.length) {
+        tbody.innerHTML = `<tr><td colspan="4" class="py-8 text-center text-slate-400">Không tìm thấy nhân sự nào.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = filtered.map((u) => {
+        const isSelf = u.user_id === CURRENT_ME.user_id;
+        const role = (u.roles || [])[0] || "—";
+        const roleBadge = role === "ADMINISTRATOR"
+          ? "bg-indigo-50 text-indigo-700 border border-indigo-200"
+          : role === "APPROVER"
+            ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+            : role === "DATA_STEWARD"
+              ? "bg-blue-50 text-blue-700 border border-blue-200"
+              : "bg-slate-100 text-slate-700 border border-slate-200";
+        const stBadge = u.is_revoked
+          ? `<span class="px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-700 font-bold text-[10px]">REVOKED</span>`
+          : u.must_change_password
+            ? `<span class="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold text-[10px]">ĐỢI ĐỔI MK</span>`
+            : `<span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-bold text-[10px]">ACTIVE</span>`;
+        return `
+          <tr class="hover:bg-slate-50/80 transition">
+            <td class="py-3 px-4">
+              <div class="flex items-center gap-2.5">
+                <div class="w-8 h-8 rounded-lg bg-slate-800 text-white font-bold text-[11px] flex items-center justify-center shrink-0">
+                  ${esc(initials(u.full_name || u.username))}
+                </div>
+                <div>
+                  <div class="font-bold text-slate-900">${esc(u.full_name)} <span class="mono font-normal text-slate-500">(${esc(u.username)})</span></div>
+                  <div class="text-[11px] text-slate-500">${esc(u.email)}</div>
+                </div>
+              </div>
+            </td>
+            <td class="py-3 px-3"><span class="px-2.5 py-0.5 rounded-full font-bold text-[10px] ${roleBadge}">${esc(role)}</span></td>
+            <td class="py-3 px-3">${stBadge}</td>
+            <td class="py-3 px-4 text-right space-x-1.5">
+              ${isSelf ? `<span class="text-slate-400 italic text-[11px]">Tài khoản hiện tại</span>` : (
+                u.is_revoked
+                  ? `<button onclick="reactivateUser('${u.user_id}', '${esc(u.username)}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] transition">Khôi phục</button>`
+                  : `<button onclick="resetPw('${u.user_id}', '${esc(u.username)}')" class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-semibold text-[11px] transition">Reset MK</button>
+                     <button onclick="revokeUser('${u.user_id}', '${esc(u.username)}')" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-semibold text-[11px] transition">Thu hồi</button>`
+              )}
+            </td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    async function createCompanyUser(e) {
+      e.preventDefault();
+      try {
+        const res = await api("/api/admin/users", {
+          method: "POST",
+          body: JSON.stringify({
+            username: document.getElementById("u-user").value.trim(),
+            email: document.getElementById("u-email").value.trim(),
+            full_name: document.getElementById("u-name").value.trim(),
+            role_code: document.getElementById("u-role").value,
+            can_export: document.getElementById("u-can-export").checked,
+            password: document.getElementById("u-pw").value || null,
+          }),
+        });
+        e.target.reset();
+        showTempPw(res.username, res.temporary_password);
+        showAlert(`Đã tạo tài khoản '${res.username}' (${res.roles[0]}).`);
+        await loadCompanyUsers();
+      } catch (err) { showAlert(err.message, "err"); }
+    }
+
+    async function resetPw(uid, uname) {
+      if (!confirm(`Đặt lại mật khẩu tạm cho '${uname}' và vô hiệu hóa toàn bộ phiên đăng nhập cũ?`)) return;
+      try {
+        const res = await api(`/api/admin/users/${uid}/reset-password`, { method: "POST", body: JSON.stringify({}) });
+        showTempPw(res.username, res.temporary_password);
+        showAlert(`Đã đặt lại mật khẩu tạm cho '${uname}'.`);
+        await refreshCurrentTab();
+      } catch (err) { showAlert(err.message, "err"); }
+    }
+
+    async function revokeUser(uid, uname) {
+      const reason = prompt(`Nhập lý do thu hồi quyền ngay lập tức cho '${uname}' (SEC 02):`, "Thu hồi quyền truy cập theo yêu cầu quản trị");
+      if (!reason || reason.trim().length < 5) return;
+      try {
+        await api(`/api/admin/users/${uid}/revoke`, { method: "POST", body: JSON.stringify({ reason: reason.trim() }) });
+        showAlert(`Đã thu hồi quyền tức thì của '${uname}'. Mọi JWT cũ đã bị chặn (SEC 02).`);
+        await refreshCurrentTab();
+      } catch (err) { showAlert(err.message, "err"); }
+    }
+
+    async function reactivateUser(uid, uname) {
+      const reason = prompt(`Nhập lý do khôi phục tài khoản '${uname}':`, "Phê duyệt cấp lại quyền truy cập");
+      if (!reason || reason.trim().length < 5) return;
+      try {
+        const res = await api(`/api/admin/governance/users/${uid}/reactivate`, { method: "POST", body: JSON.stringify({ reason: reason.trim() }) });
+        showTempPw(res.username, res.temporary_password);
+        showAlert(`Đã khôi phục tài khoản '${uname}' kèm mật khẩu tạm mới.`);
+        await refreshCurrentTab();
+      } catch (err) { showAlert(err.message, "err"); }
+    }
+
+    // ==================== TAB 2: AUDIT EVENTS (SEC 05) ====================
+    async function loadAuditEvents() {
+      const action = document.getElementById("audit-action-filter").value;
+      const q = document.getElementById("audit-search").value.trim();
+      const qs = new URLSearchParams({ limit: "60" });
+      if (action && action !== "ALL") qs.set("action", action);
+      if (q) qs.set("q", q);
+
+      const data = await api(`/api/admin/governance/audit-events?${qs.toString()}`);
+      document.getElementById("badge-audit").textContent = data.total_events_in_db;
+      document.getElementById("audit-total-pill").textContent = `${data.items.length} / ${data.total_events_in_db} sự kiện`;
+
+      const badge = document.getElementById("audit-chain-badge");
+      if (data.hash_chain_verified) {
+        badge.className = "px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200";
+        badge.innerHTML = `<i class="fa-solid fa-link mr-1"></i>SHA-256 Chain Verified`;
+      } else {
+        badge.className = "px-3 py-1 rounded-full text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200";
+        badge.innerHTML = `<i class="fa-solid fa-triangle-exclamation mr-1"></i>Hash Chain Warning`;
+      }
+
+      const tbody = document.getElementById("audit-tbody");
+      if (!data.items.length) {
+        tbody.innerHTML = `<tr><td colspan="5" class="py-8 text-center text-slate-400">Không có sự kiện Audit khớp bộ lọc.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = data.items.map((ev) => {
+        const actColor = ev.action === "REVOKE" || ev.action === "DELETE"
+          ? "bg-rose-100 text-rose-700"
+          : ev.action === "HOLD"
+            ? "bg-amber-100 text-amber-800"
+            : ev.action === "CREATE" || ev.action === "APPROVE"
+              ? "bg-emerald-100 text-emerald-700"
+              : "bg-blue-100 text-blue-700";
+        return `
+          <tr class="hover:bg-slate-50 align-top">
+            <td class="py-3 px-4 mono text-[11px] text-slate-500 whitespace-nowrap">${esc(fmtDate(ev.created_at))}</td>
+            <td class="py-3 px-3"><span class="px-2 py-0.5 rounded-full font-bold text-[10px] ${actColor}">${esc(ev.action)}</span></td>
+            <td class="py-3 px-3 font-semibold text-slate-800">${esc(ev.actor_username)}</td>
+            <td class="py-3 px-3">
+              <div class="font-semibold text-slate-900">${esc(ev.event_type)}</div>
+              <div class="text-[11px] text-slate-500 mono">${esc(ev.target_entity_type)}: ${esc(ev.target_entity_id)}</div>
+              <div class="text-[11px] text-slate-400 mt-0.5 break-all">${esc(JSON.stringify(ev.details_payload || {}))}</div>
+            </td>
+            <td class="py-3 px-4 mono text-[10px] text-slate-500">${esc((ev.event_hash || "").slice(0, 14))}…</td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    // ==================== TAB 3: RETENTION, LEGAL HOLDS & DELETION LEDGER ====================
+    async function loadGovernanceRetention() {
+      const [policies, holds, deletions] = await Promise.all([
+        api("/api/admin/governance/retention-policies"),
+        api("/api/admin/governance/legal-holds"),
+        api("/api/admin/governance/deletion-ledger"),
+      ]);
+
+      document.getElementById("badge-holds").textContent = holds.filter((h) => h.status === "ACTIVE").length;
+
+      document.getElementById("retention-tbody").innerHTML = policies.map((p) => `
+        <tr class="hover:bg-slate-50">
+          <td class="py-3 px-4 font-semibold text-slate-900">${esc(p.policy_name)}</td>
+          <td class="py-3 px-3 mono text-slate-700">${esc(p.target_table)}</td>
+          <td class="py-3 px-3 font-mono font-bold text-blue-700">${p.retention_days} ngày</td>
+          <td class="py-3 px-3 mono text-[11px] text-slate-600">${esc(p.action_on_expiry)}</td>
+          <td class="py-3 px-3">
+            ${p.is_active
+              ? `<span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-bold text-[10px]">ACTIVE</span>`
+              : `<span class="px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-600 font-bold text-[10px]">INACTIVE</span>`}
+          </td>
+          <td class="py-3 px-4 text-right">
+            ${CURRENT_ME.is_platform_admin
+              ? `<button onclick="editRetention('${p.id}', '${esc(p.target_table)}', ${p.retention_days}, '${esc(p.action_on_expiry)}')" class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-semibold text-[11px]">Sửa thời hạn</button>`
+              : `<span class="text-slate-400 text-[11px]">Chỉ xem</span>`}
+          </td>
+        </tr>
+      `).join("");
+
+      document.getElementById("holds-tbody").innerHTML = !holds.length
+        ? `<tr><td colspan="5" class="py-6 text-center text-slate-400">Chưa có Legal Hold nào.</td></tr>`
+        : holds.map((h) => `
+          <tr class="hover:bg-slate-50 align-top">
+            <td class="py-3 px-4 font-bold mono text-slate-900">${esc(h.hold_code)}</td>
+            <td class="py-3 px-3">
+              <div class="mono text-slate-700">${esc(h.target_table)}</div>
+              <div class="mono text-[11px] text-slate-500">${esc(h.target_record_id)}</div>
+              <div class="text-[11px] text-slate-600 mt-0.5">${esc(h.hold_reason)}</div>
+            </td>
+            <td class="py-3 px-3">
+              <div class="font-semibold text-slate-800">${esc(h.hold_owner_username)}</div>
+              <div class="text-[11px] text-amber-700 font-medium">Review: ${esc((h.review_date || "").slice(0, 10))}</div>
+            </td>
+            <td class="py-3 px-3">
+              ${h.status === "ACTIVE"
+                ? `<span class="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold text-[10px]">ACTIVE HOLD</span>`
+                : `<span class="px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-600 font-bold text-[10px]">${esc(h.status)}</span>`}
+            </td>
+            <td class="py-3 px-4 text-right">
+              ${h.status === "ACTIVE" && !CURRENT_ME.is_platform_admin
+                ? `<button onclick="releaseLegalHold('${h.id}', '${esc(h.hold_code)}')" class="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-semibold text-[11px]">Giải phóng</button>`
+                : `<span class="text-[11px] text-slate-400">${h.status === "ACTIVE" ? "Chỉ xem" : esc(fmtDate(h.released_at))}</span>`}
+            </td>
+          </tr>
+        `).join("");
+
+      document.getElementById("deletion-tbody").innerHTML = !deletions.length
+        ? `<tr><td colspan="4" class="py-6 text-center text-slate-400">Chưa có bản ghi nào trong Deletion Ledger.</td></tr>`
+        : deletions.map((d) => `
+          <tr class="hover:bg-slate-50 align-top">
+            <td class="py-3 px-4">
+              <div class="mono font-semibold text-slate-900">${esc(d.target_table)}</div>
+              <div class="mono text-[11px] text-slate-500">${esc(d.original_record_id)}</div>
+            </td>
+            <td class="py-3 px-3">
+              <span class="px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-700 font-bold text-[10px]">${esc(d.erasure_category)}</span>
+              <div class="mono text-[10px] text-slate-500 mt-1">${esc(d.compliance_regulation)}</div>
+            </td>
+            <td class="py-3 px-3">
+              <div class="text-slate-800">Duyệt: <strong>${esc(d.authorized_by_username)}</strong> · YC: ${esc(d.requested_by)}</div>
+              <div class="text-[11px] text-slate-500 mt-0.5">${esc(d.deletion_reason)}</div>
+            </td>
+            <td class="py-3 px-4">
+              ${d.reapplied_at
+                ? `<span class="text-emerald-700 font-semibold text-[11px]"><i class="fa-solid fa-check mr-1"></i>${esc(fmtDate(d.reapplied_at))}</span>`
+                : (!CURRENT_ME.is_platform_admin
+                    ? `<button onclick="reapplyDeletion('${d.id}')" class="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-semibold text-[11px]">Đánh dấu Reapply</button>`
+                    : `<span class="text-[11px] text-slate-400">Chờ Sub-Admin</span>`)}
+            </td>
+          </tr>
+        `).join("");
+    }
+
+    async function editRetention(id, tbl, curDays, curAction) {
+      const daysStr = prompt(`Nhập số ngày lưu trữ mới cho bảng '${tbl}' (hiện tại: ${curDays} ngày):`, String(curDays));
+      if (!daysStr) return;
+      const days = parseInt(daysStr, 10);
+      if (!days || days < 1) return showAlert("Số ngày lưu trữ phải >= 1.", "err");
+      const reason = prompt("Nhập lý do thay đổi chính sách lưu trữ (ghi vào Audit SEC 05):", "Cập nhật chính sách lưu trữ theo phê duyệt G1");
+      if (!reason || reason.trim().length < 5) return;
+      try {
+        await api(`/api/admin/governance/retention-policies/${id}`, {
+          method: "PUT",
+          body: JSON.stringify({ retention_days: days, action_on_expiry: curAction, is_active: true, reason: reason.trim() }),
+        });
+        showAlert(`Đã cập nhật thời hạn lưu trữ bảng '${tbl}' thành ${days} ngày.`);
+        await loadGovernanceRetention();
+      } catch (err) { showAlert(err.message, "err"); }
+    }
+
+    async function createLegalHold(e) {
+      e.preventDefault();
+      try {
+        await api("/api/admin/governance/legal-holds", {
+          method: "POST",
+          body: JSON.stringify({
+            hold_code: document.getElementById("lh-code").value.trim().toUpperCase(),
+            target_table: document.getElementById("lh-table").value,
+            target_record_id: document.getElementById("lh-record-id").value.trim(),
+            review_date: document.getElementById("lh-review-date").value,
+            hold_reason: document.getElementById("lh-reason").value.trim(),
+          }),
+        });
+        e.target.reset();
+        const d90 = new Date(Date.now() + 90 * 86400 * 1000).toISOString().slice(0, 10);
+        document.getElementById("lh-review-date").value = d90;
+        showAlert("Đã kích hoạt Legal Hold và ghi vết Audit (SEC 06).");
+        await loadGovernanceRetention();
+      } catch (err) { showAlert(err.message, "err"); }
+    }
+
+    async function releaseLegalHold(id, code) {
+      const reason = prompt(`Nhập lý do giải phóng Legal Hold '${code}':`, "Hoàn tất rà soát pháp lý / kiểm toán");
+      if (!reason || reason.trim().length < 5) return;
+      try {
+        await api(`/api/admin/governance/legal-holds/${id}/release`, { method: "POST", body: JSON.stringify({ reason: reason.trim() }) });
+        showAlert(`Đã giải phóng Legal Hold '${code}'.`);
+        await loadGovernanceRetention();
+      } catch (err) { showAlert(err.message, "err"); }
+    }
+
+    async function createDeletionEntry(e) {
+      e.preventDefault();
+      try {
+        await api("/api/admin/governance/deletion-ledger", {
+          method: "POST",
+          body: JSON.stringify({
+            target_table: document.getElementById("dl-table").value,
+            original_record_id: document.getElementById("dl-record-id").value.trim(),
+            requested_by: document.getElementById("dl-requested-by").value.trim(),
+            erasure_category: document.getElementById("dl-category").value,
+            deletion_reason: document.getElementById("dl-reason").value.trim(),
+          }),
+        });
+        e.target.reset();
+        showAlert("Đã ghi nhận vào Deletion Ledger (VN_PDPL_91_2025_QH15).");
+        await loadGovernanceRetention();
+      } catch (err) { showAlert(err.message, "err"); }
+    }
+
+    async function reapplyDeletion(id) {
+      try {
+        await api(`/api/admin/governance/deletion-ledger/${id}/reapply`, { method: "POST" });
+        showAlert("Đã ghi nhận thời điểm Reapply sau Restore backup (SEC 06).");
+        await loadGovernanceRetention();
+      } catch (err) { showAlert(err.message, "err"); }
+    }
+
+    // ==================== TAB 4: OPERATIONS & POLICIES ====================
+    async function loadOperations() {
+      const data = await api("/api/admin/governance/operations");
+
+      document.getElementById("ops-sources-tbody").innerHTML = !data.sources.length
+        ? `<tr><td colspan="5" class="py-6 text-center text-slate-400">Chưa có nguồn CRM nào.</td></tr>`
+        : data.sources.map((s) => {
+          const freshBadge = s.freshness_status === "FRESH"
+            ? `<span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-bold text-[10px]">FRESH</span>`
+            : s.freshness_status === "STALE"
+              ? `<span class="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold text-[10px]">STALE (&gt; 2 ngày)</span>`
+              : `<span class="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 font-semibold text-[10px]">${esc(s.freshness_status)}</span>`;
+          return `
+            <tr class="hover:bg-slate-50">
+              <td class="py-3 px-4"><span class="mono font-bold text-slate-900">${esc(s.source_code)}</span><div class="text-[11px] text-slate-500">${esc(s.source_name)}</div></td>
+              <td class="py-3 px-3 mono text-slate-700">${esc(s.entity_type)}</td>
+              <td class="py-3 px-3"><div class="mono text-[11px] text-slate-700">${esc(s.latest_batch_code || "—")}</div><div class="text-[10px] text-slate-400">${esc(fmtDate(s.latest_extraction_at))}</div></td>
+              <td class="py-3 px-3 font-mono">${s.rows_valid} / <span class="text-amber-700">${s.rows_quarantined}</span></td>
+              <td class="py-3 px-4">${freshBadge}</td>
+            </tr>
+          `;
+        }).join("");
+
+      document.getElementById("ops-runs-tbody").innerHTML = !data.matching_runs.length
+        ? `<tr><td colspan="4" class="py-6 text-center text-slate-400">Chưa có phiên chạy Matching Run nào.</td></tr>`
+        : data.matching_runs.map((r) => `
+          <tr class="hover:bg-slate-50">
+            <td class="py-2.5 px-3 mono font-semibold text-slate-800">${esc(r.run_code)}</td>
+            <td class="py-2.5 px-3 mono text-[11px]">${esc(r.entity_pool)}</td>
+            <td class="py-2.5 px-3">
+              <span class="px-2 py-0.5 rounded-full font-bold text-[10px] ${r.status === "COMPLETED" ? "bg-emerald-100 text-emerald-700" : r.status === "HELD" ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-700"}">${esc(r.status)}</span>
+            </td>
+            <td class="py-2.5 px-3">
+              ${r.ceiling_breached
+                ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-bold text-[10px]">BREACHED</span>`
+                : `<span class="text-emerald-700 font-semibold text-[11px]">OK</span>`}
+            </td>
+          </tr>
+        `).join("");
+
+      document.getElementById("ops-policies-list").innerHTML = !data.normalization_policies.length
+        ? `<div class="text-slate-400">Chưa có Normalization Policy nào trong DB.</div>`
+        : data.normalization_policies.map((p) => `
+          <div class="flex items-center justify-between p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
+            <div>
+              <div class="font-bold text-slate-900">${esc(p.policy_name)} <span class="mono text-blue-600">v${p.version_number}</span></div>
+              <div class="text-[11px] text-slate-500">Hiệu lực từ: ${esc(fmtDate(p.effective_from))}</div>
+            </div>
+            <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold ${p.status === "ACTIVE" ? "bg-emerald-100 text-emerald-700" : "bg-slate-200 text-slate-600"}">${esc(p.status)}</span>
+          </div>
+        `).join("");
+
+      document.getElementById("ops-exports-list").innerHTML = !data.export_jobs.length
+        ? `<div class="text-slate-400">Chưa có Export Job nào.</div>`
+        : data.export_jobs.map((e) => `
+          <div class="flex items-center justify-between p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
+            <div>
+              <div class="mono font-bold text-slate-900">${esc(e.job_code)}</div>
+              <div class="text-[11px] text-slate-500">${esc(e.export_type)} · ${e.total_items_exported} dòng · ${esc(fmtDate(e.created_at))}</div>
+            </div>
+            <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold ${e.status === "SUPERSEDED" ? "bg-rose-100 text-rose-700" : e.status === "COMPLETED" ? "bg-emerald-100 text-emerald-700" : "bg-slate-200 text-slate-600"}">${esc(e.status)}</span>
+          </div>
+        `).join("");
+    }
+
+    // ==================== BOOTSTRAP ====================
+    (async function init() {
+      try {
+        CURRENT_ME = await api("/api/auth/me");
+        if (CURRENT_ME.must_change_password) {
+          window.location.replace("/login");
+          return;
+        }
+        if (!(CURRENT_ME.roles || []).includes("ADMINISTRATOR")) {
+          window.location.replace("/");
+          return;
+        }
+        document.getElementById("sb-avatar").textContent = initials(CURRENT_ME.full_name || CURRENT_ME.username);
+        document.getElementById("sb-user-name").textContent = CURRENT_ME.full_name || CURRENT_ME.username;
+        document.getElementById("sb-user-meta").textContent = `${CURRENT_ME.username} · ${CURRENT_ME.tenant_code}`;
+        document.getElementById("hdr-scope-pill").textContent = CURRENT_ME.is_platform_admin
+          ? "PLATFORM ADMIN (TOÀN HỆ THỐNG)"
+          : `ADMIN CÔNG TY · ${CURRENT_ME.tenant_code}`;
+
+        if (CURRENT_ME.is_platform_admin) {
+          document.getElementById("sb-role-tag").textContent = "Admin Chính (Platform)";
+          document.getElementById("nav-org-label").textContent = "Công ty & Admin phụ";
+          document.getElementById("main-admin-panel").classList.remove("hidden");
+          // Main Admin only manages Platform-level retention policies; Legal Hold & Deletion Ledger belong to Sub-Admins
+          document.getElementById("platform-retention-note").classList.remove("hidden");
+          document.getElementById("lh-form-card").classList.add("hidden");
+          document.getElementById("dl-form-card").classList.add("hidden");
+          document.getElementById("lh-table-card").classList.replace("xl:col-span-8", "xl:col-span-12");
+          document.getElementById("dl-table-card").classList.replace("xl:col-span-8", "xl:col-span-12");
+        } else {
+          document.getElementById("sb-role-tag").textContent = `Admin phụ (${CURRENT_ME.tenant_code})`;
+          document.getElementById("nav-org-label").textContent = "Nhân sự công ty";
+          document.getElementById("sub-admin-panel").classList.remove("hidden");
+        }
+
+        const d90 = new Date(Date.now() + 90 * 86400 * 1000).toISOString().slice(0, 10);
+        const lhDate = document.getElementById("lh-review-date");
+        if (lhDate) lhDate.value = d90;
+
+        // Preload sidebar counters in parallel with Tab 1
+        await refreshCurrentTab();
+        Promise.all([
+          api("/api/admin/governance/audit-events?limit=1").then((d) => {
+            document.getElementById("badge-audit").textContent = d.total_events_in_db;
+          }),
+          api("/api/admin/governance/legal-holds").then((h) => {
+            document.getElementById("badge-holds").textContent = h.filter((x) => x.status === "ACTIVE").length;
+          }),
+        ]).catch(() => {});
+      } catch (err) {
+        showAlert(err.message, "err");
+      }
+    })();
+  </script>
+</body>
+
+</html>

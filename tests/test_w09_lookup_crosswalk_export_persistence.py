@@ -482,11 +482,15 @@ def _make_correction_decision(
 def test_w09_01_schema_0017_stability_no_duplicate_tables_or_migrations(w09_db):
     _, eng, session = w09_db
     rev = session.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-    assert rev == "0017", "W09 must reuse Alembic baseline 0017 without unnecessary new migrations"
+    assert rev in {"0017", "0018"}, f"Expected Alembic baseline 0017 or W10 multi-tenant head 0018, got {rev}"
 
     insp = inspect(eng)
     tables = set(insp.get_table_names())
-    assert len(tables) == 44
+    if rev == "0018":
+        assert {"tenants", "tenant_memberships", "tenant_source_bindings"}.issubset(tables)
+        assert len(tables) == 47
+    else:
+        assert len(tables) == 44
 
     required_indexes = {
         "source_records": {"uq_source_entity_key"},

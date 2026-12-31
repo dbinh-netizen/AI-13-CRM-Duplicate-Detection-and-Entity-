@@ -103,15 +103,42 @@ cp .env.example .env
   docker-compose up -d postgres
   ```
 
-### 3.4. Chạy ứng dụng Backend (FastAPI):
+### 3.4. Khởi tạo Tài khoản Admin Chính & Đăng nhập (RFP SEC 01–05):
+
+Trước khi đăng nhập lần đầu, đảm bảo đã chạy migration mới nhất:
+```bash
+python -m alembic upgrade head
+```
+
+**Cách A — Tạo Admin Chính an toàn (Khuyến nghị cho Production / Server dùng chung):**
+- Trên **Windows**: nhấp đúp trực tiếp vào file `create_admin.bat` ở thư mục gốc.
+- Trên **macOS / Linux**: chạy `bash create_admin.sh` (hoặc `chmod +x create_admin.sh && ./create_admin.sh`).
+- Cả hai script đều tự nhận `venv`/Python, tự chạy `alembic upgrade head` và mở trình nhập tài khoản bảo mật (`scripts/create_platform_admin.py`).
+- Hoặc chạy trực tiếp bằng Python:
+```bash
+python scripts/create_platform_admin.py
+```
+- Terminal sẽ yêu cầu nhập `Username`, `Email`, `Họ tên` và `Mật khẩu` (ẩn ký tự khi gõ; tối thiểu 10 ký tự gồm chữ HOA, chữ thường và chữ số). Mật khẩu được băm bằng `PBKDF2-SHA256` trước khi lưu vào DB và ghi vết vào `audit_events`.
+- Thêm cờ `--must-change-password` nếu muốn ép đổi mật khẩu ngay lần đăng nhập đầu tiên.
+- *Lưu ý cho nhóm 10 người:* Nếu dùng chung 1 DB (PostgreSQL/Docker), chỉ cần chạy lệnh trên **1 lần duy nhất**, sau đó đăng nhập vào `/admin` để tạo Công ty, Admin phụ và cấp tài khoản riêng (`DATA_STEWARD`, `APPROVER`, `AUDITOR`) cho từng thành viên. Nếu mỗi người chạy SQLite local (`data/songnhat_crm.db`) trên máy riêng thì mỗi máy chạy 1 lần (dữ liệu lưu bền vững trong file `.db`, tắt server không mất).
+
+**Cách B — Tạo nhanh bộ tài khoản mẫu (Chỉ dùng cho Local Dev / Test):**
+```bash
+python scripts/seed_demo_users.py
+```
+Tự động tạo sẵn `platform_admin` cùng 2 công ty cô lập (`COMP_A`, `COMP_B`) gồm Admin phụ, Data Steward và Approver để kiểm thử nhanh.
+
+### 3.5. Chạy ứng dụng Backend (FastAPI):
 ```bash
 uvicorn main:app --reload --host 127.0.0.1 --port 8000
 ```
-- Truy cập Swagger API Documentation: `http://127.0.0.1:8000/docs`
-- Truy cập Giao diện Dashboard: `http://127.0.0.1:8000/`
-- Truy cập Giao diện Đối chiếu Trùng lặp: `http://127.0.0.1:8000/review`
+- Trang Đăng nhập: `http://127.0.0.1:8000/login`
+- Cổng Quản trị (Admin Chính & Admin phụ): `http://127.0.0.1:8000/admin`
+- Giao diện Dashboard (Steward / Approver): `http://127.0.0.1:8000/`
+- Giao diện Đối chiếu Trùng lặp (Steward Review): `http://127.0.0.1:8000/review`
+- Swagger API Documentation: `http://127.0.0.1:8000/docs`
 
-### 3.5. Chạy Kiểm thử tự động (Testing):
+### 3.6. Chạy Kiểm thử tự động (Testing):
 ```bash
 # Chạy toàn bộ test suite
 pytest

@@ -40,9 +40,9 @@ def test_w08_017_migration_roundtrip_and_downgrade_guard(tmp_path, sqlite_migrat
     """0016 -> 0017 -> 0016 -> 0017 preserves existing triggers, creates 0017 schema, and blocks lossy downgrade."""
     db_path = tmp_path / "w08_017_mig.db"
     sqlite_migrate(db_path, "0016", foreign_keys=True)
-    sqlite_migrate(db_path, "head", foreign_keys=True)
+    sqlite_migrate(db_path, "0017", foreign_keys=True)
     sqlite_migrate(db_path, "0016", downgrade=True, foreign_keys=True)
-    sqlite_migrate(db_path, "head", foreign_keys=True)
+    sqlite_migrate(db_path, "0017", foreign_keys=True)
 
     eng = _sqlite_engine(db_path)
     Session = sessionmaker(autocommit=False, autoflush=False, bind=eng)

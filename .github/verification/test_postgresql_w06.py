@@ -184,7 +184,8 @@ def _historical_database(postgres, engine):
 def test_fresh_database(postgres):
     graph = ScriptDirectory.from_config(postgres.config())
     heads = graph.get_heads()
-    assert heads == ["0017"]
+    assert heads == ["0018"]
+    assert graph.get_revision("0018").down_revision == "0017"
     assert graph.get_revision("0017").down_revision == "0016"
     assert graph.get_revision("0016").down_revision == "0015"
     assert graph.get_revision("0015").down_revision == "0014"
@@ -196,7 +197,7 @@ def test_fresh_database(postgres):
     with postgres.database() as engine:
         assert _revision(engine) is None
         postgres.migrate(engine, heads[0])
-        assert _revision(engine) == "0017"
+        assert _revision(engine) == "0018"
         with engine.connect() as db:
             verify_revision(db, graph)
         catalog = inspect(engine)
@@ -2690,7 +2691,7 @@ def test_pg_w09_temporal_lookup_crosswalk_and_explain_plans(postgres, tmp_path):
 
     with postgres.database() as engine:
         postgres.migrate(engine, "head")
-        assert _revision(engine) == "0017"
+        assert _revision(engine) == "0018"
 
         with Session(engine) as session:
             fx = _seed_w09_fixture(session, "PG01")

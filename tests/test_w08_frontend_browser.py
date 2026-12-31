@@ -2,6 +2,7 @@
 The backend-only CI does not provision Playwright. The PM checkpoint runner
 requires this module to run in full, with no skips.
 """
+import json
 import os
 import secrets
 from pathlib import Path
@@ -70,7 +71,28 @@ def page(browser, server):
     # No CDN or outbound writes. Only explicitly intercepted POSTs may succeed.
     tab.route("**/*", lambda r: r.continue_() if r.request.method == "GET"
               and r.request.url.startswith(server + "/") else r.abort())
-    tab.add_init_script("window.tailwind={}")
+    # W10 Protected Route compatibility: satisfy /api/auth/me bootstrap for legacy W08 UI tests
+    tab.route(
+        "**/api/auth/me",
+        lambda r: r.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps({
+                "user_id": "00000000-0000-4000-8000-000000000808",
+                "username": "w08_fixture",
+                "full_name": "W08 Fixture User",
+                "tenant_code": "W08_TEST",
+                "roles": ["AUDITOR"],
+                "permissions": ["RECORD_VIEW"],
+                "must_change_password": False,
+            }),
+        ),
+    )
+    tab.add_init_script(
+        "window.tailwind={};"
+        "if (!localStorage.getItem('ai13-w06-bearer-token')) "
+        "localStorage.setItem('ai13-w06-bearer-token', 'w08.bootstrap.fixture');"
+    )
     tab.goto(server + "/")
     try:
         yield tab
@@ -112,7 +134,9 @@ def submit(page, action="APPROVE"):
 
 
 def test_unauthenticated_real_api(page):
-    state = page.evaluate("""async()=>{isLiveApiMode=true; await loadApproverQueue();
+    state = page.evaluate("""async()=>{
+        localStorage.removeItem(APPROVER_TOKEN_KEY);
+        isLiveApiMode=true; await loadApproverQueue();
         return [approverState,APPROVER_QUEUE.length,isLiveApiMode,
                 document.querySelector('#approver-unauth-msg').textContent]}""")
     assert state[:3] == ["UNAUTHORIZED", 0, True]
