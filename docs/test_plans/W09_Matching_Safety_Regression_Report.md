@@ -1,7 +1,8 @@
 # W09 Matching Safety Regression Report
 
-**Task:** `[W09][AI] Matching Evidence Traceability and Canonical Crosswalk Consistency`  
-**Baseline:** `main` at `0a11f53` (PR #37 integrated)  
+**Task:** `[W09][AI] Matching Evidence Traceability and Canonical Crosswalk Consistency`
+
+**Baseline:** `main` at `0a11f53` (PR #37 integrated)
 **Scope:** Matching evidence lineage, replay/correction safety, operational lookup, crosswalk, export, and carry-over regressions from W05–W08.
 
 ## Summary
