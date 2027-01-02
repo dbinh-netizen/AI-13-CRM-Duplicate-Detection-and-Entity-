@@ -16,6 +16,7 @@ Candidate detail and evidence responses now include a typed `matching_evidence.e
 |---|---|
 | PAIR-002 hierarchy/tax-root conflict is incorrectly treated as a merge | `tests/test_pair002_reconciliation.py`: end-to-end synthetic ingest, matching, evidence persistence, and candidate list/detail/evidence APIs; score remains 85.9 and category remains `HOLD_CONFLICT`. |
 | Evidence detached from its source version or rule version | PAIR-002 test asserts pair source-version pins, each evidence row's provenance and policy version, and API snapshot IDs/fingerprint against the persisted evidence snapshot. |
+| Same records/policy produce a different matching outcome on replay | PAIR-002 regression runs the matching pipeline twice without changing either source record or the default scoring policy; it compares score, hold outcome, source versions, and complete evidence content across runs. |
 | Matching snapshot inconsistent with canonical mapping | `test_w09_matching_evidence_snapshot_versions_match_current_crosswalk` verifies both approved fixture memberships point to the same current source versions pinned by the matching evidence snapshot. |
 | Stale evidence or invalid mappings used operationally | W08 stale-source and correction tests, W09 current lookup/crosswalk/export exclusion tests, and fixture exclusion assertions. |
 | Rejected/distinct pairs or suppressed candidates reappear | W08 matching safety tests cover effective protection after a later matching assessment, rejected decisions, and no duplicate active review task. |
@@ -25,6 +26,7 @@ Candidate detail and evidence responses now include a typed `matching_evidence.e
 ## Execution result
 
 The focused traceability checks passed: **2 passed**.
+The final replay assertion and crosswalk consistency test were rerun together: **2 passed**.
 
 The broader W05–W09 regression selection passed: **136 passed, 62 deprecation warnings, 0 failed** (324.48 seconds).
 

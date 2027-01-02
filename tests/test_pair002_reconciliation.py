@@ -223,3 +223,50 @@ def test_pair002_reconcile_backend_mapping_and_hold_identity_conflict(
     assert evidence_body["candidate_version"] == 1
     assert evidence_body["matching_evidence"]["conflict_flags"] == ["parent_branch_relationship"]
     assert evidence_body["matching_evidence"]["evidence_snapshot"] == snapshot
+
+    replay_res = client.post("/api/canonical/match-all", headers=headers)
+    assert replay_res.status_code == 200, replay_res.text
+    replay_pairs = (
+        db_session.query(CandidatePair)
+        .filter(
+            CandidatePair.left_source_record_id == db_pair.left_source_record_id,
+            CandidatePair.right_source_record_id == db_pair.right_source_record_id,
+        )
+        .order_by(CandidatePair.matching_run_id)
+        .all()
+    )
+    assert len(replay_pairs) == 2
+    replay_pair = next(item for item in replay_pairs if item.id != db_pair.id)
+    assert replay_pair.total_score == db_pair.total_score
+    assert replay_pair.proposed_category == db_pair.proposed_category
+    assert replay_pair.same_entity_blocked is db_pair.same_entity_blocked
+    assert replay_pair.left_source_record_version_id == db_pair.left_source_record_version_id
+    assert replay_pair.right_source_record_version_id == db_pair.right_source_record_version_id
+
+    def evidence_content(pair_id):
+        rows = (
+            db_session.query(CandidatePairEvidence)
+            .filter_by(candidate_pair_id=pair_id)
+            .all()
+        )
+        return sorted(
+            (
+                item.rule_name,
+                item.field_name,
+                item.left_raw_value,
+                item.right_raw_value,
+                item.left_normalized_value,
+                item.right_normalized_value,
+                item.similarity_score,
+                item.evidence_direction,
+                item.evidence_weight,
+                item.blocks_same_entity,
+                item.sufficient_alone,
+                item.explanation,
+                item.policy_version,
+                item.provenance,
+            )
+            for item in rows
+        )
+
+    assert evidence_content(db_pair.id) == evidence_content(replay_pair.id)
