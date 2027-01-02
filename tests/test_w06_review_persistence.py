@@ -2122,8 +2122,32 @@ def test_ai31_06_current_assessment_history_and_constraint_filters(snapshot_db, 
     assert not old["is_current_assessment"] and not old["is_actionable"]
     assert old["evidence"]
     old_evidence = governance_http.get(f"/api/candidates/{prior.id}/evidence", headers=headers).json()
-    assert old_evidence["matching_evidence"] == old["matching_evidence"]
+    list_matching_evidence = old["matching_evidence"]
+    detail_matching_evidence = old_evidence["matching_evidence"]
+    assert list_matching_evidence["evidence_snapshot"] is None
+    assert {**detail_matching_evidence, "evidence_snapshot": None} == list_matching_evidence
     assert old_evidence["evidence_is_stale"] is True
+    expected_snapshot = build_pair_evidence_snapshot(session, prior.id)
+    detail_snapshot = detail_matching_evidence["evidence_snapshot"]
+    assert detail_snapshot == {
+        "candidate_pair_id": expected_snapshot["candidate_pair_id"],
+        "candidate_version": expected_snapshot["candidate_version"],
+        "matching_run_id": expected_snapshot["matching_run_id"],
+        "entity_pool": expected_snapshot["entity_pool"],
+        "source_record_ids": [str(prior.left_source_record_id), str(prior.right_source_record_id)],
+        "matching_source_record_versions": expected_snapshot["matching_source_record_versions"],
+        "matching_evidence_freshness": {
+            "status": expected_snapshot["matching_evidence_freshness"]["status"],
+            "is_fresh": expected_snapshot["matching_evidence_freshness"]["is_fresh"],
+        },
+        "evidence_ids": expected_snapshot["evidence_ids"],
+        "policy_versions": expected_snapshot["policy_versions"],
+        "snapshot_fingerprint": expected_snapshot["snapshot_fingerprint"],
+    }
+    assert detail_snapshot["matching_evidence_freshness"] == {
+        "status": "STALE_SOURCE_UPDATED_SINCE_MATCHING",
+        "is_fresh": False,
+    }
     old_version = next(old_evidence[f"{side}_source_record_version"] for side in ("left", "right")
                        if old_evidence[f"{side}_source_record_id"] == str(updated_id))
     assert old_version["id"] == str(_pair_version_map(prior)[updated_id])
@@ -2151,11 +2175,23 @@ def test_ai31_06_current_assessment_history_and_constraint_filters(snapshot_db, 
     assert summary(has_conflicts=True)["held_and_conflict_counts"]["with_conflicts_count"] == 1
     assert list_rows(has_conflicts=True, offset=1)["candidates"] == []
     assert list_rows(has_conflicts=False)["candidates"][0]["id"] == str(unrelated.id)
+    current_snapshot = build_pair_evidence_snapshot(session, current.id)
     for suffix in ("", "/evidence"):
         response = governance_http.get(f"/api/candidates/{current.id}{suffix}", headers=headers)
         assert response.status_code == 200, response.text
         for field in ("matching_evidence", "hold_reasons", "has_conflicts", "is_actionable"):
-            assert response.json()[field] == held[field]
+            response_field = response.json()[field]
+            if field == "matching_evidence":
+                assert {**response_field, "evidence_snapshot": None} == held[field]
+                detail_snapshot = response_field["evidence_snapshot"]
+                assert detail_snapshot["candidate_pair_id"] == str(current.id)
+                assert detail_snapshot["matching_evidence_freshness"] == {
+                    "status": "VERIFIED_FRESH",
+                    "is_fresh": True,
+                }
+                assert detail_snapshot["snapshot_fingerprint"] == current_snapshot["snapshot_fingerprint"]
+            else:
+                assert response_field == held[field]
     assert governance_http.get("/api/candidates/summary").status_code == 401
     assert governance_http.get(f"/api/candidates/{current.id}/evidence").status_code == 401
 
