@@ -35,7 +35,15 @@ The broader W05–W09 regression selection passed: **136 passed, 62 deprecation 
 python -m pytest -q tests/test_w05_verification.py tests/test_pair002_reconciliation.py tests/test_kan76_regression_and_canonical.py tests/test_w06_matching_safety.py tests/test_w06_approval_safety_audit.py tests/test_w07_canonical_activation_api.py tests/test_w07_canonical_registry_api.py tests/test_w08_matching_safety.py tests/test_w08_temporal_reversal_persistence.py tests/test_w08_reversible_resolution_api.py tests/test_w09_lookup_crosswalk_export_api.py tests/test_w09_lookup_crosswalk_export_persistence.py tests/test_kan96_lookup_crosswalk_export_dataset.py
 ```
 
-PostgreSQL 15 staging/CI and the original external PAIR-002 source extract are not available in this local environment and are not claimed as tested. The PR CI result is pending until GitHub Actions completes.
+The initial GitHub Actions run on head `91bd5f31a15a7413907067eb8adf138893eaf7d0` exposed an outdated W06 regression assertion that treated paginated candidate rows and detailed evidence responses as identical. Paginated rows intentionally omit the snapshot; candidate detail/evidence responses include it. The regression now verifies both contracts and checks the stale snapshot lineage/fingerprint. The focused follow-up passed: **3 passed, 3 deprecation warnings**.
+
+```powershell
+python -m pytest -q tests/test_w06_review_persistence.py::test_ai31_06_current_assessment_history_and_constraint_filters tests/test_pair002_reconciliation.py tests/test_w09_lookup_crosswalk_export_persistence.py::test_w09_matching_evidence_snapshot_versions_match_current_crosswalk
+```
+
+GitHub Actions for the follow-up commit is pending at report generation; the preceding head's `verify-integration` and PostgreSQL governance jobs failed on the outdated assertion described above.
+
+PostgreSQL 15 is not available in the local environment, and the original external PAIR-002 source extract was not present; neither is claimed as locally tested.
 
 ![W09 Canonical Crosswalk and PAIR-002 hold UI, Mock Adapter only](./W09_PAIR002_Crosswalk_UI_Mock_Evidence.png)
 
