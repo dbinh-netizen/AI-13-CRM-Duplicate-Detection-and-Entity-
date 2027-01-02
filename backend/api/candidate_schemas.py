@@ -29,6 +29,33 @@ class CandidateEvidenceResponse(BaseModel):
     created_at: datetime | None = None
 
 
+class MatchingSourceVersionProvenance(BaseModel):
+    source: str
+    left_version_id: UUID | None = None
+    right_version_id: UUID | None = None
+    left_complete: bool
+    right_complete: bool
+    provenance_truncated: bool
+
+
+class MatchingEvidenceFreshnessOutput(BaseModel):
+    status: str
+    is_fresh: bool
+
+
+class MatchingEvidenceSnapshotOutput(BaseModel):
+    candidate_pair_id: UUID
+    candidate_version: int
+    matching_run_id: UUID
+    entity_pool: str
+    source_record_ids: list[UUID]
+    matching_source_record_versions: MatchingSourceVersionProvenance
+    matching_evidence_freshness: MatchingEvidenceFreshnessOutput
+    evidence_ids: list[UUID] = Field(default_factory=list)
+    policy_versions: list[str] = Field(default_factory=list)
+    snapshot_fingerprint: str
+
+
 class MatchingEvidenceOutput(BaseModel):
     rule_version: list[str] = Field(default_factory=list)
     score_components: list[CandidateEvidenceResponse] = Field(default_factory=list)
@@ -40,6 +67,7 @@ class MatchingEvidenceOutput(BaseModel):
     freshness_status: str | None = None
     hold_reasons: list[str] = Field(default_factory=list)
     source_versions: dict[str, Any] = Field(default_factory=dict)
+    evidence_snapshot: MatchingEvidenceSnapshotOutput | None = None
 
 
 class CandidateReviewTaskResponse(BaseModel):

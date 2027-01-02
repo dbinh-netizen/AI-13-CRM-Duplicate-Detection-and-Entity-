@@ -3,10 +3,11 @@
 from backend.canonical.matching_pipeline_service import build_source_record_input
 from backend.matching.evidence_builder import EvidenceBuilder
 from backend.matching.similarity_scorer import AttributeStatus, SimilarityScorer
-from backend.models.intake import SourceRecord, SourceSystem
+from backend.models.intake import SourceRecord, SourceRecordVersion, SourceSystem
 from backend.models.matching import CandidatePair, CandidatePairEvidence
 from backend.review.security import create_access_token, get_password_hash
 from backend.models.access_control import Permission, Role, RolePermission, User, UserRole
+from backend.review.evidence_snapshot import build_pair_evidence_snapshot
 from backend.services.matcher import generate_exact_candidate_pairs
 
 
@@ -101,10 +102,29 @@ def test_pair002_reconcile_backend_mapping_and_hold_identity_conflict(
     assert match_res.json()["status"] == "SUCCESS"
 
     db_pair = db_session.query(CandidatePair).one()
+    db_session.refresh(db_pair)
     assert str(db_pair.left_source_record_id) < str(db_pair.right_source_record_id)
     assert db_pair.total_score == 85.9
     assert db_pair.proposed_category == "HOLD_CONFLICT"
     assert db_pair.same_entity_blocked is True
+    source_versions = {
+        str(rec_2010.id): str(
+            db_session.query(SourceRecordVersion).filter_by(
+                source_record_id=rec_2010.id, is_current=True
+            ).one().id
+        ),
+        str(rec_2015.id): str(
+            db_session.query(SourceRecordVersion).filter_by(
+                source_record_id=rec_2015.id, is_current=True
+            ).one().id
+        ),
+    }
+    assert source_versions[str(db_pair.left_source_record_id)] == str(
+        db_pair.left_source_record_version_id
+    )
+    assert source_versions[str(db_pair.right_source_record_id)] == str(
+        db_pair.right_source_record_version_id
+    )
 
     # Regression Backend fix: explanation từ EvidenceBuilder được lưu đầy đủ xuống DB
     db_evidences = (
@@ -122,6 +142,12 @@ def test_pair002_reconcile_backend_mapping_and_hold_identity_conflict(
     )
     assert hierarchy_conflict.blocks_same_entity is True
     assert hierarchy_conflict.left_raw_value != hierarchy_conflict.right_raw_value
+    expected_provenance = (
+        f"left={db_pair.left_source_record_version_id}:"
+        f"right={db_pair.right_source_record_version_id}:norm_ver=1.0"
+    )
+    assert {item.provenance for item in db_evidences} == {expected_provenance}
+    assert {item.policy_version for item in db_evidences} == {"1.0-EXPERIMENTAL"}
 
     # 5. Candidate List API mapping source_system_code, record_type, entity_subtype, explanation
     api_res = client.get("/api/candidates")
@@ -173,6 +199,22 @@ def test_pair002_reconcile_backend_mapping_and_hold_identity_conflict(
     assert detail_body["matching_evidence"]["source_versions"]["matching"]
     assert detail_body["matching_evidence"]["source_versions"]["current_left"]
     assert detail_body["matching_evidence"]["source_versions"]["current_right"]
+    snapshot = detail_body["matching_evidence"]["evidence_snapshot"]
+    expected_snapshot = build_pair_evidence_snapshot(db_session, db_pair.id)
+    assert snapshot["candidate_pair_id"] == str(db_pair.id)
+    assert snapshot["source_record_ids"] == [
+        str(db_pair.left_source_record_id),
+        str(db_pair.right_source_record_id),
+    ]
+    assert snapshot["matching_source_record_versions"]["left_version_id"] == str(
+        db_pair.left_source_record_version_id
+    )
+    assert snapshot["matching_source_record_versions"]["right_version_id"] == str(
+        db_pair.right_source_record_version_id
+    )
+    assert snapshot["evidence_ids"] == expected_snapshot["evidence_ids"]
+    assert snapshot["policy_versions"] == ["1.0-EXPERIMENTAL"]
+    assert snapshot["snapshot_fingerprint"] == expected_snapshot["snapshot_fingerprint"]
 
     ev_res = client.get(f"/api/candidates/{db_pair.id}/evidence", headers=headers)
     assert ev_res.status_code == 200, ev_res.text
@@ -180,3 +222,4 @@ def test_pair002_reconcile_backend_mapping_and_hold_identity_conflict(
     assert evidence_body["evidence_count"] == 6
     assert evidence_body["candidate_version"] == 1
     assert evidence_body["matching_evidence"]["conflict_flags"] == ["parent_branch_relationship"]
+    assert evidence_body["matching_evidence"]["evidence_snapshot"] == snapshot

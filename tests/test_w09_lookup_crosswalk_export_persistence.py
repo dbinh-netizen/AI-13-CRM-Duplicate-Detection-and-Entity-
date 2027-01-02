@@ -63,9 +63,11 @@ from backend.canonical.reversal_persistence import (
     correction_membership_pins,
     correction_snapshot_fingerprint,
 )
+from backend.review.evidence_snapshot import build_pair_evidence_snapshot
 from backend.models import (
     AuditEvent,
     CandidatePair,
+    CandidatePairEvidence,
     CanonicalEntity,
     CanonicalField,
     CanonicalFieldProvenance,
@@ -417,6 +419,57 @@ def _seed_w09_fixture(session, suffix: str = "01"):
         "mem_b1": mem_b1,
         "dec_merge": dec_merge,
     }
+
+
+def test_w09_matching_evidence_snapshot_versions_match_current_crosswalk(w09_db):
+    """Matching snapshot source versions must resolve to the same active crosswalk pins."""
+    _, _, session = w09_db
+    fx = _seed_w09_fixture(session, suffix="TRACE")
+    pair = fx["pair"]
+    versions_by_record = {
+        str(fx["rec_a1"].id): str(fx["ver_a1"].id),
+        str(fx["rec_b1"].id): str(fx["ver_b1"].id),
+    }
+    pair.left_source_record_version_id = UUID(versions_by_record[str(pair.left_source_record_id)])
+    pair.right_source_record_version_id = UUID(versions_by_record[str(pair.right_source_record_id)])
+    evidence = CandidatePairEvidence(
+        candidate_pair_id=pair.id,
+        rule_name="RULE_TAX_ID",
+        field_name="tax_id",
+        left_raw_value="0319000001",
+        right_raw_value="0319000001-001",
+        similarity_score=100.0,
+        evidence_direction="POSITIVE",
+        evidence_weight=1.0,
+        policy_version="1.0-EXPERIMENTAL",
+        provenance=(
+            f"left={pair.left_source_record_version_id}:"
+            f"right={pair.right_source_record_version_id}:norm_ver=1.0"
+        ),
+    )
+    session.add(evidence)
+    session.commit()
+
+    snapshot = build_pair_evidence_snapshot(session, pair.id)
+    assert snapshot["matching_evidence_freshness"]["is_fresh"] is True
+    assert snapshot["evidence_ids"] == [str(evidence.id)]
+    assert snapshot["policy_versions"] == ["1.0-EXPERIMENTAL"]
+    assert snapshot["snapshot_fingerprint"] == build_pair_evidence_snapshot(
+        session, pair.id
+    )["snapshot_fingerprint"]
+
+    crosswalk = TemporalReversalPersistence().query_temporal_crosswalk(
+        session,
+        entity_type="ACCOUNT",
+        actor_user_id=fx["approver"].id,
+    )
+    rows_by_record = {row.source_record_id: row for row in crosswalk.rows}
+    assert set(versions_by_record).issubset(rows_by_record)
+    for record_id, version_id in versions_by_record.items():
+        row = rows_by_record[record_id]
+        assert row.canonical_entity_id == str(fx["canon"].id)
+        assert row.pinned_source_record_version_id == version_id
+        assert row.current_source_record_version_id == version_id
 
 
 def _make_correction_decision(

@@ -25,6 +25,7 @@ from backend.models.matching import (
 )
 from backend.models.review import PairDecisionConstraint, ReviewTask
 from backend.review.evidence_snapshot import (
+    build_pair_evidence_snapshot,
     evaluate_matching_version_freshness,
     extract_matching_version_provenance,
     source_version_info,
@@ -167,6 +168,7 @@ def _matching_evidence_output(
     freshness: dict[str, Any] | None = None,
     hold_reasons: list[str] | None = None,
     extra_conflict_flags: list[str] | None = None,
+    evidence_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the Review Workspace contract from persisted evidence, not prose guesses."""
     versions = sorted(
@@ -206,6 +208,7 @@ def _matching_evidence_output(
             if freshness
             else {}
         ),
+        evidence_snapshot=evidence_snapshot,
     ).model_dump()
 
 
@@ -615,6 +618,19 @@ def _load_candidate_pair_bundle(
         is_protected=bool(protected_pairs(db, {endpoints})),
         review_state=review_tasks[0].status if review_tasks else None,
     )
+    snapshot = build_pair_evidence_snapshot(db, pair.id)
+    evidence_snapshot = {
+        "candidate_pair_id": snapshot["candidate_pair_id"],
+        "candidate_version": snapshot["candidate_version"],
+        "matching_run_id": snapshot["matching_run_id"],
+        "entity_pool": snapshot["entity_pool"],
+        "source_record_ids": [str(pair.left_source_record_id), str(pair.right_source_record_id)],
+        "matching_source_record_versions": snapshot["matching_source_record_versions"],
+        "matching_evidence_freshness": snapshot["matching_evidence_freshness"],
+        "evidence_ids": snapshot["evidence_ids"],
+        "policy_versions": snapshot["policy_versions"],
+        "snapshot_fingerprint": snapshot["snapshot_fingerprint"],
+    }
 
     return {
         "pair": pair,
@@ -631,6 +647,7 @@ def _load_candidate_pair_bundle(
         "matching_evidence": _matching_evidence_output(
             evidence, conflicts, blocking_paths, freshness=freshness,
             hold_reasons=assessment["hold_reasons"], extra_conflict_flags=flags,
+            evidence_snapshot=evidence_snapshot,
         ),
         "blocking_paths": blocking_paths,
         "assessment": assessment,
