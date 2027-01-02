@@ -41,7 +41,7 @@ The initial GitHub Actions run on head `91bd5f31a15a7413907067eb8adf138893eaf7d0
 python -m pytest -q tests/test_w06_review_persistence.py::test_ai31_06_current_assessment_history_and_constraint_filters tests/test_pair002_reconciliation.py tests/test_w09_lookup_crosswalk_export_persistence.py::test_w09_matching_evidence_snapshot_versions_match_current_crosswalk
 ```
 
-GitHub Actions for the follow-up commit is pending at report generation; the preceding head's `verify-integration` and PostgreSQL governance jobs failed on the outdated assertion described above.
+GitHub Actions passed on code/test head `7b12b73e4848bdc88f047055553ae303cc829093`: **3/3 PR checks successful** (`verify-integration`, `postgres-w06-governance`, and `postgres-intake-concurrency`). See the [PR validation run](https://github.com/dbinh-netizen/AI-13-CRM-Duplicate-Detection-and-Entity-/actions/runs/53261266392).
 
 PostgreSQL 15 is not available in the local environment, and the original external PAIR-002 source extract was not present; neither is claimed as locally tested.
 
